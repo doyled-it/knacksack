@@ -13,15 +13,22 @@ mod native;
 pub mod parts;
 pub mod state;
 pub mod support;
+pub(crate) mod tree_compare;
 pub mod types;
 pub(crate) mod version;
 
+#[cfg(test)]
+pub(crate) use native::fixture_plugin;
 pub(crate) use native::same_project;
 pub use native::{Native, NativePlugin, NativeScope, NativeSource};
+pub(crate) use native::{short_revision, version_label};
 pub use types::{PackageKind, PartId, Parts};
 
-use std::fmt;
 use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use knacksack_index::names::validate_package_name;
 use semver::Version;
@@ -510,6 +517,13 @@ pub enum AdapterWarning {
         /// Each hook's lock-format ID and its first unsupported expression.
         hooks: Vec<(String, String)>,
     },
+    /// Hooks whose events are unavailable in the agent.
+    HookEventUnsupported {
+        /// Package containing the hooks.
+        package: String,
+        /// Original event keys by lock-format hook ID.
+        hooks: BTreeMap<String, String>,
+    },
     /// The detected version is outside the real-agent proof.
     UntestedAgentVersion {
         /// Agent reporting the version.
@@ -544,8 +558,19 @@ impl AdapterWarning {
     pub(crate) fn diagnostic_with_details(&self, verbose: bool) -> Diagnostic {
         match self {
             Self::AgentsIgnored { package, names } => {
-                Diagnostic::warning(format!("agent definitions in {package:?} were ignored"))
-                    .cause(names.join(", "))
+                let count = names.len();
+                let (noun, verb) = if count == 1 {
+                    ("definition", "is")
+                } else {
+                    ("definitions", "are")
+                };
+                let mut note = Diagnostic::note(format!(
+                    "{count} agent {noun} in {package} {verb} Claude Code only"
+                ));
+                if verbose {
+                    note.causes.extend(names.iter().cloned());
+                }
+                note
             }
             Self::PartIgnored { package, part } => {
                 Diagnostic::warning(format!("a component in {package:?} was ignored"))
@@ -553,6 +578,9 @@ impl AdapterWarning {
             }
             Self::HookCommandUnsupported { package, hooks } => {
                 Self::hook_command_diagnostic(package, hooks, verbose)
+            }
+            Self::HookEventUnsupported { package, hooks } => {
+                Self::hook_event_diagnostic(package, hooks, verbose)
             }
             Self::UntestedAgentVersion { agent, version } => {
                 Diagnostic::warning(format!("untested {} version", agent.as_str()))
@@ -577,28 +605,55 @@ impl AdapterWarning {
         }
     }
 
+    fn hook_event_diagnostic(
+        package: &str,
+        hooks: &BTreeMap<String, String>,
+        verbose: bool,
+    ) -> Diagnostic {
+        let count = hooks.len();
+        let (subject, verb, hint) = if count == 1 {
+            ("hook", "does", " (-v lists it)")
+        } else {
+            ("hooks", "do", " (-v lists them)")
+        };
+        let hint = if verbose { "" } else { hint };
+        let mut note = Diagnostic::note(format!(
+            "{count} {subject} in {package} {verb} not run on Codex{hint}"
+        ));
+        let mut counts = BTreeMap::new();
+        for event in hooks.values() {
+            *counts.entry(event.as_str()).or_insert(0) += 1;
+        }
+        let tested = version::tested_versions(Agent::Codex);
+        note.causes.extend(counts.into_iter().map(|(event, count)| {
+            let label = match event {
+                "PostToolUseFailure" => "post tool use failure".into(),
+                "UserPromptExpansion" => "user prompt expansion".into(),
+                _ => format!("`{}`", crate::output::sanitize::entry(event)),
+            };
+            let noun = if count == 1 { "hook" } else { "hooks" };
+            format!("Codex {tested} has no {label} hook ({count} {noun})")
+        }));
+        if verbose {
+            note.causes.extend(hooks.keys().cloned());
+        }
+        note
+    }
+
     fn hook_command_diagnostic(
         package: &str,
         hooks: &[(String, String)],
         verbose: bool,
     ) -> Diagnostic {
         let count = hooks.len();
-        let (noun, verb, hint) = if count == 1 {
-            ("hook", "it uses", "; -v lists it")
+        let (noun, pronoun, verb, hint) = if count == 1 {
+            ("hook", "it", "does", "; -v lists it")
         } else {
-            ("hooks", "they use", "; -v lists them")
-        };
-        let reason = if hooks
-            .iter()
-            .all(|(_, expression)| expression == "${CLAUDE_PLUGIN_DATA}")
-        {
-            "${CLAUDE_PLUGIN_DATA}"
-        } else {
-            "unsupported variable substitutions"
+            ("hooks", "they", "do", "; -v lists them")
         };
         let hint = if verbose { "" } else { hint };
         let mut diagnostic = Diagnostic::note(format!(
-            "{count} {noun} in {package} cannot run on Codex ({verb} {reason}){hint}"
+            "ks did not approve {count} {noun} in {package} for Codex, so {pronoun} {verb} not run{hint}"
         ))
         .help("use ${PLUGIN_ROOT} or ${CLAUDE_PLUGIN_ROOT} for the plugin folder in the hook command, then run ks lock");
         if verbose {
@@ -702,6 +757,8 @@ pub struct Verification {
     pub issues: Vec<VerifyIssue>,
     /// Diagnostic notes about intentionally unsupported components.
     pub warnings: Vec<AdapterWarning>,
+    /// Package names and relative cache paths ignored during the comparison.
+    pub skipped_bytecode: BTreeSet<(String, String)>,
 }
 
 impl Verification {
@@ -711,6 +768,7 @@ impl Verification {
             findings: issues.iter().map(|issue| issue.detail.clone()).collect(),
             issues,
             warnings: Vec::new(),
+            skipped_bytecode: BTreeSet::new(),
         }
     }
 }
@@ -734,6 +792,8 @@ pub enum VerifyKind {
     PartMissing,
     /// A check could not be completed.
     CouldNotCheck,
+    /// The agent reports a hook event newer than the supported list.
+    UntestedHookEvent,
     /// Another difference in observed state.
     Other,
 }
@@ -757,6 +817,29 @@ impl VerifyIssue {
             detail,
         }
     }
+
+    pub(crate) fn into_detail(self) -> (String, Vec<String>) {
+        if self.kind == VerifyKind::UntestedHookEvent {
+            return (self.detail, vec![UPDATE_HOOK_EVENT_LIST.into()]);
+        }
+        if self.kind == VerifyKind::Other
+            && let Some((detail, help)) = self.detail.split_once("\nhelp: ")
+        {
+            return (
+                detail.into(),
+                help.split("\nhelp: ").map(str::to_owned).collect(),
+            );
+        }
+        (self.detail, Vec::new())
+    }
+
+    pub(crate) fn untrusted_hook_key(&self) -> Option<&str> {
+        if self.kind != VerifyKind::HookUntrusted {
+            return None;
+        }
+        let (key, _) = self.detail.rsplit_once(" is ")?;
+        Some(key)
+    }
 }
 
 /// Findings from inspecting installed state without an agent process.
@@ -770,6 +853,8 @@ pub struct Inspection {
     pub orphaned_scopes: Vec<String>,
     /// Conditions discovered without running the agent.
     pub warnings: Vec<AdapterWarning>,
+    /// Package names and relative cache paths ignored during the comparison.
+    pub skipped_bytecode: BTreeSet<(String, String)>,
 }
 
 /// An owned hook still awaiting agent-side trust.
@@ -903,6 +988,11 @@ pub enum AdapterError {
         /// Reason for the failure.
         message: String,
     },
+    /// The installed plugins for one marketplace could not be read.
+    MarketplaceInventory {
+        /// Marketplace name and failure detail.
+        message: String,
+    },
     /// The agent rejected a generated plugin during adoption.
     PluginValidation {
         /// Diagnostics from the validator.
@@ -929,6 +1019,8 @@ pub enum AdapterError {
         /// Operation requested by the caller.
         what: String,
     },
+    /// The agent reports an event outside the hook event list for this build.
+    UntestedHookEvent,
     /// State or input conflicts with the requested operation.
     Conflict {
         /// Reason the operation cannot proceed.
@@ -951,6 +1043,9 @@ impl AdapterError {
         }
     }
 }
+
+const UPDATE_HOOK_EVENT_LIST: &str =
+    "update ks to use a hook event list tested with your Codex version";
 
 impl fmt::Display for AdapterError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -993,7 +1088,12 @@ impl fmt::Display for AdapterError {
             }
             Self::Io { path, message } => write!(output, "{}: {message}", path.display()),
             Self::Unsupported { what } => write!(output, "unsupported agent operation: {what}"),
-            Self::Conflict { message } => output.write_str(message),
+            Self::UntestedHookEvent => output.write_str(
+                "Codex reported a hook event outside the list supported by this build of ks",
+            ),
+            Self::Conflict { message } | Self::MarketplaceInventory { message } => {
+                output.write_str(message)
+            }
         }
     }
 }
@@ -1064,6 +1164,10 @@ impl From<AdapterError> for Diagnostic {
                 message,
                 format!("run {command} to diagnose the failure"),
             ),
+            AdapterError::MarketplaceInventory { message } => {
+                return Self::problem(message)
+                    .help("check the registrations with `codex plugin marketplace list --json`");
+            }
             AdapterError::PluginValidation { message } => (
                 "plugin validation failed",
                 message,
@@ -1109,6 +1213,11 @@ impl From<AdapterError> for Diagnostic {
                 "unsupported agent operation",
                 what,
                 "choose an agent that supports this operation".into(),
+            ),
+            AdapterError::UntestedHookEvent => (
+                "cannot verify a Codex hook event",
+                error.to_string(),
+                UPDATE_HOOK_EVENT_LIST.into(),
             ),
             AdapterError::Conflict { message } => {
                 let help = if message.starts_with("timed out waiting for ") {
@@ -1168,11 +1277,22 @@ pub trait Adapter {
         Ok(current)
     }
 
+    /// Check whether the installation itself needs to change before applying.
+    /// A review for an already installed hook does not require another install.
+    fn current_installation(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+    ) -> Result<Current, AdapterError> {
+        self.current(env, scope, desired)
+    }
+
     /// Compare the supplied scope, desired packages, marker and detection.
     ///
     /// Planning reads only these inputs. It performs no filesystem I/O and
     /// launches no processes. The steps describe changes against the marker.
-    /// Call `current` before skipping apply because drift repair is outside the plan.
+    /// Call `current_installation` before skipping apply because drift repair is outside the plan.
     /// Version warnings come from `detection`.
     fn plan(
         &self,
@@ -1244,6 +1364,19 @@ pub trait Adapter {
         })
     }
 
+    /// Resolve sources in inventory order for one read-only adoption preview.
+    fn native_sources(&self, env: &AgentEnv, plugins: &[NativePlugin]) -> Vec<NativeSource> {
+        plugins
+            .iter()
+            .map(|plugin| {
+                self.native_source(env, plugin)
+                    .unwrap_or_else(|error| NativeSource::Unknown {
+                        why: error.to_string(),
+                    })
+            })
+            .collect()
+    }
+
     /// Remove a native install after the caller verifies its managed replacement.
     fn remove_native(&self, _env: &AgentEnv, _plugin: &NativePlugin) -> Result<(), AdapterError> {
         Err(AdapterError::Unsupported {
@@ -1260,6 +1393,17 @@ pub trait Adapter {
 /// store checksum and is checked by [HookTrust::grant]. Sync records both
 /// confirmations from the same acceptance.
 pub trait HookTrust {
+    /// Read the missing settings keys for the current marker's hooks without starting the agent.
+    fn missing_grants(
+        &self,
+        _env: &AgentEnv,
+        _scope: &ScopeId,
+        _owner: &marker::Owner,
+        _include_revoked: bool,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+        Ok(BTreeSet::new())
+    }
+
     /// Identify owned hooks that the agent still refuses to run.
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError>;
 

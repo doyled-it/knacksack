@@ -3,6 +3,8 @@
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 
+use sha2::{Digest, Sha256};
+
 use super::{CacheRepo, Commit, GitError};
 use crate::checksum::{Entry, EntryKind};
 use crate::source::{SourceError, normalize_subdir};
@@ -139,11 +141,11 @@ impl From<ReadError> for Diagnostic {
     }
 }
 
-struct Blob {
-    path: String,
+pub(crate) struct Blob {
+    pub(crate) path: String,
     oid: Commit,
-    kind: EntryKind,
-    size: usize,
+    pub(crate) kind: EntryKind,
+    pub(crate) size: usize,
 }
 
 /// The Git index and working tree play no part in reading a commit.
@@ -153,6 +155,20 @@ pub fn read_entries(
     subdir: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<Entry>, ReadError> {
+    let blobs = list_blobs(repo, commit, subdir, limits)?;
+    read_blobs(repo, blobs, |blob, bytes| Entry {
+        path: blob.path,
+        kind: blob.kind,
+        bytes,
+    })
+}
+
+pub(crate) fn list_blobs(
+    repo: &CacheRepo,
+    commit: &Commit,
+    subdir: Option<&str>,
+    limits: &Limits,
+) -> Result<Vec<Blob>, ReadError> {
     let subdir = subdir
         .map(normalize_subdir)
         .transpose()
@@ -162,12 +178,15 @@ pub fn read_entries(
         .map_or_else(|| commit.to_string(), |subdir| format!("{commit}:{subdir}"));
     // Allow for the record that exceeds the entry budget and for long paths.
     let cap = limits.max_entries.saturating_add(1).saturating_mul(8192);
-    let listing = repo.git.run_tree(
-        repo.path(),
-        &["ls-tree", "-r", "-l", "-z", "--full-tree", &treeish, "--"],
-        cap,
-        limits.max_entries,
-    );
+    let listing = repo
+        .git
+        .run_tree(
+            repo.path(),
+            &["ls-tree", "-r", "-l", "-z", "--full-tree", &treeish, "--"],
+            cap,
+            limits.max_entries,
+        )
+        .map_err(|error| repo.classify_read_error(error, subdir.is_none()));
     let tree = match listing {
         Err(error @ GitError::CommandFailed { .. }) if subdir.is_some() => {
             let subdir = subdir.unwrap();
@@ -175,7 +194,24 @@ pub fn read_entries(
         }
         result => result?,
     };
-    let blobs = select_blobs(&tree, limits)?;
+    select_blobs(&tree, limits).map_err(|error| match error {
+        ReadError::Git(error) => repo.classify_read_error(error, true).into(),
+        other => other,
+    })
+}
+
+pub(crate) fn blob_fingerprints(
+    repo: &CacheRepo,
+    blobs: Vec<Blob>,
+) -> Result<Vec<[u8; 32]>, ReadError> {
+    read_blobs(repo, blobs, |_, bytes| Sha256::digest(bytes).into())
+}
+
+fn read_blobs<T: Send + 'static>(
+    repo: &CacheRepo,
+    blobs: Vec<Blob>,
+    map: impl Fn(Blob, Vec<u8>) -> T + Send + 'static,
+) -> Result<Vec<T>, ReadError> {
     if blobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -183,9 +219,12 @@ pub fn read_entries(
     for blob in &blobs {
         writeln!(requests, "{}", blob.oid).expect("writing to Vec cannot fail");
     }
-    Ok(repo.git.batch(repo.path(), requests, move |stdout| {
-        read_blobs(BufReader::new(stdout), blobs)
-    })?)
+    Ok(repo
+        .git
+        .batch(repo.path(), requests, move |stdout| {
+            read_batch(stdout, blobs, map)
+        })
+        .map_err(|error| repo.classify_read_error(error, true))?)
 }
 
 fn subdir_error(
@@ -195,32 +234,38 @@ fn subdir_error(
     original: GitError,
 ) -> Result<ReadError, GitError> {
     let pathspec = format!(":(top,literal){subdir}");
-    let object = repo.git.run(
-        repo.path(),
-        &[
-            "ls-tree",
-            "-z",
-            "--full-tree",
-            commit.as_str(),
-            "--",
-            &pathspec,
-        ],
-        false,
-    )?;
+    let object = repo
+        .git
+        .run(
+            repo.path(),
+            &[
+                "ls-tree",
+                "-z",
+                "--full-tree",
+                commit.as_str(),
+                "--",
+                &pathspec,
+            ],
+            false,
+        )
+        .map_err(|error| repo.classify_read_error(error, true))?;
     if object.starts_with(b"160000 ") {
         return Ok(ReadError::Submodule(subdir));
     }
     if object.starts_with(b"040000 ") {
-        return Ok(original.into());
+        return Ok(repo.classify_read_error(original, true).into());
     }
     if !object.is_empty() {
         return Ok(ReadError::SubdirIsFile(subdir));
     }
-    let dirs = repo.git.run(
-        repo.path(),
-        &["ls-tree", "-d", "-z", "--full-tree", commit.as_str(), "--"],
-        false,
-    )?;
+    let dirs = repo
+        .git
+        .run(
+            repo.path(),
+            &["ls-tree", "-d", "-z", "--full-tree", commit.as_str(), "--"],
+            false,
+        )
+        .map_err(|error| repo.classify_read_error(error, true))?;
     let available = tree_rows(&dirs)?
         .filter_map(|row| row.ok())
         .filter(|(metadata, _)| metadata.starts_with(b"040000 "))
@@ -307,7 +352,13 @@ fn parse_blob(metadata: &[u8], path: &str) -> Result<Blob, ReadError> {
         .ok_or(GitError::InvalidOutput("missing blob object ID"))?;
     let size = fields
         .next()
-        .and_then(|size| size.parse().ok())
+        .ok_or(GitError::InvalidOutput("missing blob size"))?;
+    if matches!(size, "-" | "BAD") {
+        return Err(GitError::InvalidOutput("missing cached blob").into());
+    }
+    let size = size
+        .parse()
+        .ok()
         .ok_or(GitError::InvalidOutput("missing blob size"))?;
     if fields.next().is_some() {
         return Err(invalid.into());
@@ -331,30 +382,16 @@ fn check_limit(path: &str, name: &'static str, value: usize, max: usize) -> Resu
     Ok(())
 }
 
-fn read_blobs(mut stream: BufReader<impl Read>, blobs: Vec<Blob>) -> Result<Vec<Entry>, GitError> {
+fn read_batch<T>(
+    stream: &mut BufReader<impl Read>,
+    blobs: Vec<Blob>,
+    map: impl Fn(Blob, Vec<u8>) -> T,
+) -> Result<Vec<T>, GitError> {
     let mut entries = Vec::with_capacity(blobs.len());
     let mut header = Vec::with_capacity(80);
     for blob in blobs {
-        header.clear();
-        stream.by_ref().take(128).read_until(b'\n', &mut header)?;
-        let expected = format!("{} blob {}\n", blob.oid, blob.size);
-        if header != expected.as_bytes() {
-            return Err(GitError::InvalidOutput(
-                "cat-file returned an unexpected blob or size",
-            ));
-        }
-        let mut bytes = vec![0; blob.size];
-        stream.read_exact(&mut bytes)?;
-        let mut separator = [0];
-        stream.read_exact(&mut separator)?;
-        if &separator != b"\n" {
-            return Err(GitError::InvalidOutput("missing cat-file blob separator"));
-        }
-        entries.push(Entry {
-            path: blob.path,
-            kind: blob.kind,
-            bytes,
-        });
+        let bytes = read_batch_blob(stream, &blob.oid, blob.size, &mut header)?;
+        entries.push(map(blob, bytes));
     }
     if !stream.buffer().is_empty() {
         return Err(GitError::InvalidOutput(
@@ -362,4 +399,31 @@ fn read_blobs(mut stream: BufReader<impl Read>, blobs: Vec<Blob>) -> Result<Vec<
         ));
     }
     Ok(entries)
+}
+
+pub(super) fn read_batch_blob(
+    stream: &mut BufReader<impl Read>,
+    oid: &Commit,
+    size: usize,
+    header: &mut Vec<u8>,
+) -> Result<Vec<u8>, GitError> {
+    header.clear();
+    stream.by_ref().take(128).read_until(b'\n', header)?;
+    if header.ends_with(b" missing\n") {
+        return Err(GitError::InvalidOutput("missing cached blob"));
+    }
+    let expected = format!("{oid} blob {size}\n");
+    if *header != expected.as_bytes() {
+        return Err(GitError::InvalidOutput(
+            "cat-file returned an unexpected blob or size",
+        ));
+    }
+    let mut bytes = vec![0; size];
+    stream.read_exact(&mut bytes)?;
+    let mut separator = [0];
+    stream.read_exact(&mut separator)?;
+    if &separator != b"\n" {
+        return Err(GitError::InvalidOutput("missing cat-file blob separator"));
+    }
+    Ok(bytes)
 }

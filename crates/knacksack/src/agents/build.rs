@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use knacksack_index::{
     Agent,
-    executable::{ExecutableParts, PartKind, PartSource},
+    executable::{ExecutableParts, PartKind, PartSource, module_path},
     names::validate_package_name,
 };
 use semver::Version;
@@ -259,6 +259,15 @@ impl From<&BuildError> for Diagnostic {
 ///
 /// The caller serializes installation into the destination's scope.
 pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, BuildError> {
+    build_retained(spec, dest, &BTreeSet::new())
+}
+
+/// Copy a previously checked generation without carrying its runtime caches forward.
+pub(super) fn build_retained(
+    spec: &BuildSpec<'_>,
+    dest: &Path,
+    skipped: &BTreeSet<String>,
+) -> Result<BuildOutput, BuildError> {
     require_absent(dest)?;
     let parent = dest
         .parent()
@@ -277,7 +286,7 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
 
     fs::create_dir_all(parent).map_err(|error| BuildError::io(parent, error))?;
     sweep_stages(parent)?;
-    let source = TreePaths::read(spec.tree)?;
+    let source = TreePaths::read_ignoring(spec.tree, skipped)?;
     let excluded = exclusions(spec.tree, spec.without)?;
     let stage = Stage::create(parent)?;
     let dir = stage.0.join("plugin");
@@ -369,6 +378,14 @@ pub(crate) fn commands_after_without(
     without: &[String],
 ) -> Result<Vec<parts::ExecutableCommand>, BuildError> {
     Ok(exclusions(tree, without)?.executable_commands()?)
+}
+
+/// Read the executable digests of the file view left after exclusions.
+pub(crate) fn executable_after_without(
+    tree: &Path,
+    without: &[String],
+) -> Result<ExecutableParts, BuildError> {
+    Ok(exclusions(tree, without)?.executable()?)
 }
 
 pub(crate) fn package_kind(is_file: impl Fn(&str) -> bool) -> PackageKind {
@@ -652,6 +669,10 @@ struct TreePaths {
 
 impl TreePaths {
     fn read(root: &Path) -> Result<Self, BuildError> {
+        Self::read_ignoring(root, &BTreeSet::new())
+    }
+
+    fn read_ignoring(root: &Path, skipped: &BTreeSet<String>) -> Result<Self, BuildError> {
         let mut tree = Self::default();
         let mut leaves = Vec::new();
         let mut total = 0;
@@ -669,6 +690,9 @@ impl TreePaths {
                 return Err(BuildError::Symlink { path });
             }
             if meta.is_dir() {
+                if skipped.contains(&entry_name) {
+                    continue;
+                }
                 let children = fs::read_dir(&path).map_err(|error| BuildError::io(&path, error))?;
                 let before = pending.len();
                 for child in children {
@@ -1020,8 +1044,8 @@ fn exclude_executable(
             PartKind::Module => {
                 if let Some(modules) = json.get_mut("modules").and_then(Value::as_array_mut) {
                     modules.retain(|value| {
-                        value.as_str().is_none_or(|path| {
-                            crate::manifest::normalize_plugin_path(path).as_deref() != Ok(id)
+                        value.as_str().is_none_or(|relative| {
+                            !module_path(path, relative).is_ok_and(|resolved| resolved == id)
                         })
                     });
                 }

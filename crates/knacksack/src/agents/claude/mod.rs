@@ -53,9 +53,7 @@ impl ClaudeAdapter {
                 package.name
             ));
         }
-        if !market.is_dir()
-            || package.generated_checksum.as_ref() != Some(&marketplace::tree_checksum(&dir)?)
-        {
+        if !market.is_dir() || !marketplace::check_generated(env, &dir, package)?.0 {
             findings.push(format!(
                 "the generated plugin {} has changed",
                 dir.display()
@@ -223,6 +221,7 @@ impl Adapter for ClaudeAdapter {
             next.generation = next_generation(Some(&previous))?;
             let marketplace = marketplace::Stage::new(&dir, next.generation)?;
             let built = marketplace.build(
+                env,
                 scope,
                 desired,
                 &previous.packages,
@@ -416,17 +415,7 @@ impl Adapter for ClaudeAdapter {
         };
         if let Some(owner) = &owned {
             inspection.drift.extend(file_findings(env, scope, owner));
-            let root = market(env, scope, owner.generation).join("plugins");
-            for package in &owner.packages {
-                let dir = root.join(&package.name);
-                match marketplace::tree_checksum(&dir) {
-                    Ok(checksum) if package.generated_checksum.as_ref() == Some(&checksum) => (),
-                    Ok(_) => inspection
-                        .drift
-                        .push(format!("generated plugin {} has changed", dir.display())),
-                    Err(error) => inspection.drift.push(error.to_string()),
-                }
-            }
+            inspect_generated(env, scope, owner, &mut inspection);
         } else {
             inspection.drift.extend(
                 marketplace::stray_stages(&state::scope_dir(&env.state_dir, AGENT, scope))?
@@ -535,14 +524,25 @@ impl Adapter for ClaudeAdapter {
         env: &AgentEnv,
         plugin: &NativePlugin,
     ) -> Result<NativeSource, AdapterError> {
-        let rows = native_marketplaces(env)?;
-        Ok(rows
-            .into_iter()
-            .find(|row| row.name == plugin.marketplace)
-            .map_or_else(
-                || NativeSource::unknown("the marketplace is no longer registered"),
-                |row| row.source(plugin.subdir.as_deref()),
-            ))
+        Ok(listed_native_source(&native_marketplaces(env)?, plugin))
+    }
+
+    fn native_sources(&self, env: &AgentEnv, plugins: &[NativePlugin]) -> Vec<NativeSource> {
+        if plugins.is_empty() {
+            return Vec::new();
+        }
+        match native_marketplaces(env) {
+            Ok(rows) => plugins
+                .iter()
+                .map(|plugin| listed_native_source(&rows, plugin))
+                .collect(),
+            Err(error) => vec![
+                NativeSource::Unknown {
+                    why: error.to_string()
+                };
+                plugins.len()
+            ],
+        }
     }
 
     fn remove_native(&self, env: &AgentEnv, plugin: &NativePlugin) -> Result<(), AdapterError> {
@@ -709,6 +709,26 @@ fn current(env: &AgentEnv, scope: &ScopeId, desired: &Desired, owned: &Owned) ->
     }
 }
 
+fn inspect_generated(env: &AgentEnv, scope: &ScopeId, owner: &Owner, inspection: &mut Inspection) {
+    let root = market(env, scope, owner.generation).join("plugins");
+    for package in &owner.packages {
+        let dir = root.join(&package.name);
+        match marketplace::check_generated(env, &dir, package) {
+            Ok((matches, skipped)) => {
+                inspection
+                    .skipped_bytecode
+                    .extend(skipped.into_iter().map(|path| (package.name.clone(), path)));
+                if !matches {
+                    inspection
+                        .drift
+                        .push(format!("generated plugin {} has changed", dir.display()));
+                }
+            }
+            Err(error) => inspection.drift.push(error.to_string()),
+        }
+    }
+}
+
 fn file_findings(env: &AgentEnv, scope: &ScopeId, owner: &Owner) -> Vec<String> {
     let mut findings = Vec::new();
     if owner.pending.is_some() {
@@ -813,24 +833,33 @@ struct NativeMarketplace {
 }
 
 impl NativeMarketplace {
-    fn source(self, subdir: Option<&str>) -> NativeSource {
+    fn source(&self, subdir: Option<&str>) -> NativeSource {
         match self.source.as_str() {
-            "directory" | "file" if self.path.is_some() => NativeSource::Local {
-                path: self.path.unwrap(),
-            },
-            "github" if let Some(repo) = self.repo => {
+            "directory" | "file" if let Some(path) = &self.path => {
+                NativeSource::Local { path: path.clone() }
+            }
+            "github" if let Some(repo) = &self.repo => {
                 let address = if repo.contains("://") || repo.contains(':') {
-                    repo
+                    repo.clone()
                 } else {
                     format!("https://github.com/{repo}")
                 };
-                NativeSource::git(&address, self.ref_, subdir)
+                NativeSource::git(&address, self.ref_.clone(), subdir)
             }
-            "git" if let Some(url) = self.url => NativeSource::git(&url, self.ref_, subdir),
-            "url" if let Some(url) = self.url => NativeSource::https(&url),
+            "git" if let Some(url) = &self.url => NativeSource::git(url, self.ref_.clone(), subdir),
+            "url" if let Some(url) = &self.url => NativeSource::https(url),
             _ => NativeSource::unknown("the marketplace has an unsupported source"),
         }
     }
+}
+
+fn listed_native_source(rows: &[NativeMarketplace], plugin: &NativePlugin) -> NativeSource {
+    rows.iter()
+        .find(|row| row.name == plugin.marketplace)
+        .map_or_else(
+            || NativeSource::unknown("the marketplace is no longer registered"),
+            |row| row.source(plugin.subdir.as_deref()),
+        )
 }
 
 fn native_marketplaces(env: &AgentEnv) -> Result<Vec<NativeMarketplace>, AdapterError> {

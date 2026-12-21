@@ -11,14 +11,14 @@ HOME=<scratch>
 ks: knacksack 0.1.0
 $ claude --version
 HOME=<scratch>
-2.1.347 (Claude Code)
+2.1.353 (Claude Code)
 [real-home audit: agent config identical]
 $ codex --version
 HOME=<scratch>
 codex-cli 0.170.0
 [real-home audit: agent config identical]
 git: git version 2.54.0 (Apple Git-157)
-machine: Darwin arm64, load averages 56.89 57.84 50.08
+machine: Darwin arm64, load averages 15.75 16.12 13.41
 scratch HOME: <scratch>
 ```
 
@@ -29,17 +29,47 @@ scratch HOME: <scratch>
 ```text
 HOME=<scratch>
 $ ks add hooky --git https://example.test/hooky.git   (terminal, answer: n)
-hooky 1.0.0, for Claude Code and Codex:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] n
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.8s
+Preparing packages  1.0s
+hooky 1.0.0   new source
+  from git+https://example.test/hooky. You have not installed anything from it
+    before.
+  for Claude Code and Codex
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  "${PLUGIN_ROOT}/bin/demo-hook.sh"  1 hook
+    On Claude Code:
+      runs at session start, can add hidden text Claude reads, and make later
+        shell commands start with code it chooses
+    On Codex:
+      runs when a session starts, and can add hidden text Codex reads
+  demo-mcp  1 MCP server
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits
+  it yet.
+  ks cannot verify this code.
+
+? Let hooky run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let hooky run this code? no
 error: installation declined
-  help: leave a part out with `without = [...]` in ks.toml
+  help: choose parts to leave out at the prompt, or pass `--without <part>`
 [exit 1]
 [real-home audit: agent config identical]
 --- files after the decline
@@ -65,25 +95,58 @@ Answering yes installs into both agents.
 ```text
 HOME=<scratch>
 $ ks add hooky --git https://example.test/hooky.git   (terminal, answer: y)
-hooky 1.0.0, for Claude Code and Codex:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] y
-Installed 1 package in 8.82s
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
-warning: Codex does not start MCP servers from project plugins
-  cause: demo-mcp from hooky will not run in Codex
-  help: run `ks add -g hooky --git https://example.test/hooky` to use it in
-        Codex
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.3s
+Preparing packages  0.4s
+hooky 1.0.0   new source
+  from git+https://example.test/hooky. You have not installed anything from it
+    before.
+  for Claude Code and Codex
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  "${PLUGIN_ROOT}/bin/demo-hook.sh"  1 hook
+    On Claude Code:
+      runs at session start, can add hidden text Claude reads, and make later
+        shell commands start with code it chooses
+    On Codex:
+      runs when a session starts, and can add hidden text Codex reads
+  demo-mcp  1 MCP server
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits
+  it yet.
+  ks cannot verify this code.
+
+? Let hooky run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let hooky run this code? yes
+Applying  0.5s
+Resolved 1 package in 446ms
+Installed 1 package in 1.53s
+ + hooky 1.0.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to load the changes
+
+Problem  Codex does not start MCP servers from project plugins
+         cause: demo-mcp from hooky will not run in Codex
+         help: run
+               `ks add -g hooky --agent codex --git https://example.test/hooky`
+               to use it in Codex
 note: created <scratch>/work/proj/ks.toml
-note: hooky's hook: session_start (hooks/hooks.json) is new
-note: hooky's MCP server: demo-mcp is new
 [exit 0]
 [real-home audit: agent config identical]
 --- ks.toml
@@ -99,7 +162,7 @@ version = 1
 name = "hooky"
 version = "1.0.0"
 source = "git+https://example.test/hooky"
-commit = "3a4818d47c10e0df6d24be599fa5883ec729e631"
+commit = "178ea6c5396c39923e175f60fa8f271f87daac3d"
 checksum = "sha256:dedba13087f7e716de9c58c699a18f27ce1c7f4404f10738eb0a401d167a0352"
 
 [[package.approval]]
@@ -120,44 +183,38 @@ What the agents were told (settings the adapters wrote in the scratch HOME):
 ```text
 HOME=<scratch>
 --- <scratch>/.claude: no project settings file in the user folder is rewritten except the marketplace registration
-{"extraKnownMarketplaces": {"ks-p-b974cdd9": {"source":{"source":"directory","path":"<scratch>/state/agents/claude/p-b974cdd9/marketplace-1"}}}}
+{"extraKnownMarketplaces": {"ks-p-d1fe76fb": {"source":{"source":"directory","path":"<scratch>/state/agents/claude/p-d1fe76fb/marketplace-1"}}}}
 
 --- project .claude/settings.local.json
-{"enabledPlugins": {"hooky@ks-p-b974cdd9": true}}
+{"enabledPlugins": {"hooky@ks-p-d1fe76fb": true}}
 
 --- <scratch>/.codex/config.toml
 [projects."<scratch>/work/proj"]
 trust_level = "trusted"
 
-[marketplaces.ks-p-b974cdd9]
+[marketplaces.ks-p-d1fe76fb]
 source_type = "local"
-source = "<scratch>/state/agents/codex/p-b974cdd9/marketplace-1"
+source = "<scratch>/state/agents/codex/p-d1fe76fb/marketplace-1"
 
-[plugins."hooky@ks-p-b974cdd9"]
+[plugins."hooky@ks-p-d1fe76fb"]
 enabled = false
 
-[hooks.state."hooky@ks-p-b974cdd9:hooks/hooks.json:session_start:0:0"]
+[hooks.state."hooky@ks-p-d1fe76fb:hooks/hooks.json:session_start:0:0"]
 trusted_hash = "sha256:3d9ef310c59420ca20ea3c251071c43cef8f2aa7cd726de60d49882536e09f50"
 trusted_content_hash = "sha256:0408fa9316677cdcedc7e1a8a0992afc3135ebc8bd3ec16fb652291cb114af84"
 --- project .codex/config.toml
-[plugins."hooky@ks-p-b974cdd9"]
+[plugins."hooky@ks-p-d1fe76fb"]
 enabled = true
 ```
 
 ```text
 HOME=<scratch>
---- agent config in the real home, before and after (expect identical) ---
-identical
---- files under <home> newer than the stamp, minus other applications (expect none) ---
-pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.config/claude-handoff/state.json
-<home>/.claude/policy-limits.json.signature.json
-<home>/.claude/policy-limits.json.stamp.json
+--- files under <home> newer than the stamp (informational) ---
+pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/history.jsonl,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/policy-limits*,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
-<home>/Library/Keychains
-<home>/Library/Keychains/login.keychain-db
-<home>/Library/Keychains/<id>/keychain-2.db-wal
 --- end of list ---
+--- agent config hashes and plugin directory counts in the real home ---
+PASS: agent config hashes and plugin directory counts match
 ```
 
 ## 2. A no-op sync, and its timing
@@ -165,7 +222,7 @@ pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,
 ```text
 HOME=<scratch>
 $ ks sync
-Audited 1 package in 2ms
+Audited 1 package in 1ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -174,11 +231,11 @@ Thirty consecutive runs of the no-op `ks sync`, with two baselines measured in t
 
 ```text
 HOME=<scratch>
-load averages at start: 40.44 51.81 48.79
-ks sync (no-op)    runs 30  min 22.8  median 72.4  p90 131.0  worst 233.6
-ks --version       runs 30  min 35.3  median 46.3  p90 58.5  worst 65.4
-/usr/bin/true      runs 30  min 8.6  median 15.0  p90 19.1  worst 23.3
-load averages at end: 40.40 51.62 48.73
+load averages at start: 14.34 15.81 13.33
+ks sync (no-op)    runs 30  min 11.8  median 14.0  p90 16.9  worst 22.6
+ks --version       runs 30  min 9.6  median 11.5  p90 13.1  worst 14.9
+/usr/bin/true      runs 30  min 2.8  median 2.9  p90 4.1  worst 5.0
+load averages at end: 14.34 15.81 13.33
 ```
 
 ## 3. add a skill, then tree, why and list
@@ -186,9 +243,11 @@ load averages at end: 40.40 51.62 48.73
 ```text
 HOME=<scratch>
 $ ks add plain --git https://example.test/plain.git
-Installed 1 package in 5.62s
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
+Resolved 2 packages in 899ms
+Installed 1 package in 1.81s
+ + plain 1.0.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to load the changes
 [exit 0]
 [real-home audit: agent config identical]
 $ ks tree
@@ -211,15 +270,43 @@ A second scratch HOME gets only `ks.toml` and `ks.lock`. The lock holds the appr
 ```text
 HOME=<scratch>
 $ ks sync   (terminal, answer: n)
-hooky 1.0.0, for Claude Code and Codex:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
-    the lock approves this; confirm it on this machine
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    the lock approves this; confirm it on this machine
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] n
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Fetching packages  0.0s
+Preparing packages  0.4s
+hooky 1.0.0   new source
+  from git+https://example.test/hooky. You have not installed anything from it
+    before.
+  for Claude Code and Codex
+  the lock approves this; confirm it on this machine
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  "${PLUGIN_ROOT}/bin/demo-hook.sh"  1 hook
+    On Claude Code:
+      runs at session start, can add hidden text Claude reads, and make later
+        shell commands start with code it chooses
+    On Codex:
+      runs when a session starts, and can add hidden text Codex reads
+  demo-mcp  1 MCP server
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits
+  it yet.
+  ks cannot verify this code.
+
+? Let hooky run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let hooky run this code? no
 error: installation declined
   help: leave a part out with `without = [...]` in ks.toml
 [exit 1]
@@ -238,18 +325,23 @@ Unattended, with `--trust`, as CI would run it. The lock is not edited.
 ```text
 HOME=<scratch>
 $ ks sync --locked --trust
-Installed 2 packages in 2.30s
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
-warning: Codex does not start MCP servers from project plugins
-  cause: demo-mcp from hooky will not run in Codex
-  help: run `ks add -g hooky --git https://example.test/hooky` to use it in
-        Codex
+Resolved 2 packages in 0ms
+Installed 2 packages in 1.12s
+ + hooky 1.0.0 (Claude Code, Codex)
+ + plain 1.0.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to load the changes
+
+Problem  Codex does not start MCP servers from project plugins
+         cause: demo-mcp from hooky will not run in Codex
+         help: run
+               `ks add -g hooky --agent codex --git https://example.test/hooky`
+               to use it in Codex
 [exit 0]
 [real-home audit: agent config identical]
 ks.lock unchanged
 $ ks sync
-Audited 2 packages in 8ms
+Audited 2 packages in 1ms
 [exit 0]
 [real-home audit: agent config identical]
 $ ks list
@@ -260,19 +352,12 @@ plain  1.0.0  git+https://example.test/plain  claude: installed  codex: installe
 
 ```text
 HOME=<scratch>
---- agent config in the real home, before and after (expect identical) ---
-identical
---- files under <home> newer than the stamp, minus other applications (expect none) ---
-pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.config/claude-handoff/state.json
-<home>/.claude/policy-limits.json.signature.json
-<home>/.claude/policy-limits.json.stamp.json
+--- files under <home> newer than the stamp (informational) ---
+pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/history.jsonl,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/policy-limits*,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
-<home>/Library/Keychains
-<home>/Library/Keychains/login.keychain-db
-<home>/Library/Keychains/<id>/keychain-2.db-wal
-<home>/Library/Keychains/<id>/keychain-2.db
 --- end of list ---
+--- agent config hashes and plugin directory counts in the real home ---
+PASS: agent config hashes and plugin directory counts match
 ```
 
 ## 5. update, with a diff and an approvals diff
@@ -289,16 +374,36 @@ plain    1.0.0    1.1.0       1.1.0   -
 $ ks update --dry-run
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
-hooky's hook: session_start (hooks/hooks.json) (the code it runs and its definition changed since you approved 1.0.0)
-hooky's MCP server: demo-mcp (the code it runs changed since you approved 1.0.0)
+hooky's hook: session_start (hooks/hooks.json) (code shipped with this package and the part's definition changed since you approved 1.0.0)
+hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.0)
 Hooks and MCP servers that need your confirmation
-hooky 1.1.0, for Claude Code and Codex:
-  hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    the code it runs and its definition changed since you approved 1.0.0
-    does not say what it may do: assume it can read and write anything and reach any server
-  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    the code it runs changed since you approved 1.0.0
-    does not say what it may do: assume it can read and write anything and reach any server
+hooky 1.1.0   known source
+  from git+https://example.test/hooky.
+  for Claude Code and Codex
+  Changed since you approved 1.0.0: code shipped with this package and the
+    part's definition changed
+  Changed since you approved 1.0.0: code shipped with this package changed
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  "${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet  1 hook
+    On Claude Code:
+      runs at session start, can add hidden text Claude reads, and make later
+        shell commands start with code it chooses
+    On Codex:
+      runs when a session starts, and can add hidden text Codex reads
+  demo-mcp  1 MCP server
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits
+  it yet.
+  ks cannot verify this code.
 [exit 0]
 [real-home audit: agent config identical]
 --- dry run wrote nothing:
@@ -310,19 +415,51 @@ Declining leaves the lock and the agents as they were.
 ```text
 HOME=<scratch>
 $ ks update   (terminal, answer: n)
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.9s
+Preparing packages  1.0s
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
-hooky's hook: session_start (hooks/hooks.json) (the code it runs and its definition changed since you approved 1.0.0)
-hooky's MCP server: demo-mcp (the code it runs changed since you approved 1.0.0)
-hooky 1.1.0, for Claude Code and Codex:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    the code it runs and its definition changed since you approved 1.0.0
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    the code it runs changed since you approved 1.0.0
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] n
+hooky's hook: session_start (hooks/hooks.json) (code shipped with this package and the part's definition changed since you approved 1.0.0)
+hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.0)
+hooky 1.1.0   known source
+  from git+https://example.test/hooky.
+  for Claude Code and Codex
+  Changed since you approved 1.0.0: code shipped with this package and the
+    part's definition changed
+  Changed since you approved 1.0.0: code shipped with this package changed
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  "${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet  1 hook
+    On Claude Code:
+      runs at session start, can add hidden text Claude reads, and make later
+        shell commands start with code it chooses
+    On Codex:
+      runs when a session starts, and can add hidden text Codex reads
+  demo-mcp  1 MCP server
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits
+  it yet.
+  ks cannot verify this code.
+
+? Let hooky run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let hooky run this code? no
 error: installation declined
   help: leave a part out with `without = [...]` in ks.toml
 [exit 1]
@@ -335,30 +472,66 @@ Accepting updates the lock, the generated marketplaces and Codex.
 ```text
 HOME=<scratch>
 $ ks update   (terminal, answer: y)
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.6s
+Preparing packages  0.8s
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
-hooky's hook: session_start (hooks/hooks.json) (the code it runs and its definition changed since you approved 1.0.0)
-hooky's MCP server: demo-mcp (the code it runs changed since you approved 1.0.0)
-hooky 1.1.0, for Claude Code and Codex:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    the code it runs and its definition changed since you approved 1.0.0
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    the code it runs changed since you approved 1.0.0
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] y
-Updated 2 packages in 2.93s
-warning: restart Claude Code to load the changes
-  cause: the previous version of a hook or MCP server may run once more
-  help: two restarts may be needed to load the new version
-warning: restart Codex to load the changes
-  cause: the previous version of a hook or MCP server may run once more
-  help: two restarts may be needed to load the new version
-warning: Codex does not start MCP servers from project plugins
-  cause: demo-mcp from hooky will not run in Codex
-  help: run `ks add -g hooky --git https://example.test/hooky` to use it in
-        Codex
+hooky's hook: session_start (hooks/hooks.json) (code shipped with this package and the part's definition changed since you approved 1.0.0)
+hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.0)
+hooky 1.1.0   known source
+  from git+https://example.test/hooky.
+  for Claude Code and Codex
+  Changed since you approved 1.0.0: code shipped with this package and the
+    part's definition changed
+  Changed since you approved 1.0.0: code shipped with this package changed
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  "${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet  1 hook
+    On Claude Code:
+      runs at session start, can add hidden text Claude reads, and make later
+        shell commands start with code it chooses
+    On Codex:
+      runs when a session starts, and can add hidden text Codex reads
+  demo-mcp  1 MCP server
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits
+  it yet.
+  ks cannot verify this code.
+
+? Let hooky run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let hooky run this code? yes
+Applying  0.9s
+Resolved 2 packages in 827ms
+Updated 2 packages in 1.87s
+ ~ hooky 1.1.0 (Claude Code, Codex)
+ ~ plain 1.1.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to load the changes
+         help: the previous version of a hook or MCP server may run once more
+         help: two restarts may be needed to load the new version
+
+Problem  Codex does not start MCP servers from project plugins
+         cause: demo-mcp from hooky will not run in Codex
+         help: run
+               `ks add -g hooky --agent codex --git https://example.test/hooky`
+               to use it in Codex
 [exit 0]
 [real-home audit: agent config identical]
 $ ks list
@@ -366,20 +539,19 @@ hooky  1.1.0  git+https://example.test/hooky  claude: installed  codex: installe
 plain  1.1.0  git+https://example.test/plain  claude: installed  codex: installed
 [exit 0]
 $ ks sync
-Audited 2 packages in 2ms
+Audited 2 packages in 1ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
 
 ```text
 HOME=<scratch>
---- agent config in the real home, before and after (expect identical) ---
-identical
---- files under <home> newer than the stamp, minus other applications (expect none) ---
-pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.codex/history.jsonl
+--- files under <home> newer than the stamp (informational) ---
+pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/history.jsonl,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/policy-limits*,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 --- end of list ---
+--- agent config hashes and plugin directory counts in the real home ---
+PASS: agent config hashes and plugin directory counts match
 ```
 
 ## 6. --locked exits 4 when the lock would change
@@ -399,30 +571,30 @@ ks.lock unchanged
 ```text
 HOME=<scratch>
 $ ks remove plain
-Removed 1 dependency in 2.01s
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
+Resolved 1 package in 0ms
+Removed 1 dependency in 820ms
+ - plain 1.1.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to stop the removed plugins
 [exit 0]
 [real-home audit: agent config identical]
 $ ks list
 hooky  1.1.0  git+https://example.test/hooky  claude: installed  codex: installed
 [exit 0]
 $ ks sync
-Audited 1 package in 6ms
+Audited 1 package in 1ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
 
 ```text
 HOME=<scratch>
---- agent config in the real home, before and after (expect identical) ---
-identical
---- files under <home> newer than the stamp, minus other applications (expect none) ---
-pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.config/claude-handoff/state.json
-<home>/.codex/history.jsonl
+--- files under <home> newer than the stamp (informational) ---
+pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/history.jsonl,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/policy-limits*,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 --- end of list ---
+--- agent config hashes and plugin directory counts in the real home ---
+PASS: agent config hashes and plugin directory counts match
 ```
 
 ## 8. A registry package offline: fail closed, then --skip-registry-check
@@ -440,7 +612,7 @@ name = "regplain"
 version = "1.1.0"
 source = "git+https://github.com/team/regplain"
 via = "registry:team/regplain"
-commit = "ca2a8033b716e7344c2418c3d9540743e7d079cc"
+commit = "47fe33f71b8a9e5c1f76c04b525cdb8a90dda7c7"
 checksum = "sha256:d6dd211445cc43ae4bbf406ed16574047b0e5131fdf0efb6c6c9c5f961cf3fdd"
 $ ks sync
 error: could not reach the registry
@@ -457,11 +629,14 @@ hooky     1.1.0  git+https://example.test/hooky        claude: installed  codex:
 regplain  1.1.0  git+https://github.com/team/regplain  claude: missing    codex: missing
 [exit 0]
 $ ks sync --skip-registry-check
-Installed 1 package in 2.67s
-warning: registry recheck skipped
-  cause: not checked for yanks: regplain
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
+Resolved 2 packages in 0ms
+Installed 1 package in 937ms
+ + regplain 1.1.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to load the changes
+
+Problem  registry recheck skipped
+         cause: not checked for yanks: regplain
 [exit 0]
 [real-home audit: agent config identical]
 $ ks list
@@ -488,28 +663,59 @@ A third scratch HOME installs `hooky` with `--global`. Codex loads a plugin's MC
 ```text
 HOME=<scratch>
 $ ks add --global hooky --git https://example.test/hooky.git   (terminal, answer: y)
-hooky 1.1.0, for Claude Code and Codex:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] y
-Installed 1 package in 3.09s
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.5s
+Preparing packages  0.6s
+hooky 1.1.0   new source
+  from git+https://example.test/hooky. You have not installed anything from it
+    before.
+  for Claude Code and Codex
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  "${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet  1 hook
+    On Claude Code:
+      runs at session start, can add hidden text Claude reads, and make later
+        shell commands start with code it chooses
+    On Codex:
+      runs when a session starts, and can add hidden text Codex reads
+  demo-mcp  1 MCP server
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits
+  it yet.
+  ks cannot verify this code.
+
+? Let hooky run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let hooky run this code? yes
+Applying  0.7s
+Resolved 1 package in 665ms
+Installed 1 package in 1.78s
+ + hooky 1.1.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to load the changes
 note: created <scratch>/config/ks.toml
-note: hooky's hook: session_start (hooks/hooks.json) is new
-note: hooky's MCP server: demo-mcp is new
 [exit 0]
 [real-home audit: agent config identical]
 $ ks list --global
 hooky  1.1.0  git+https://example.test/hooky  claude: installed  codex: installed
 [exit 0]
 $ ks sync --global
-Audited 1 package in 5ms
+Audited 1 package in 1ms
 [exit 0]
 [real-home audit: agent config identical]
 --- what Codex reports for the MCP server (mcpServerStatus/list, no model, no login):
@@ -522,14 +728,12 @@ server: demo-mcp from hooky tools: ['ping']
 
 ```text
 HOME=<scratch>
---- agent config in the real home, before and after (expect identical) ---
-identical
---- files under <home> newer than the stamp, minus other applications (expect none) ---
-pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.claude/skills/synced/<id>_<id>/manifest.json
-<home>/.claude/skills/synced/<id>_<id>/.last-complete-round
+--- files under <home> newer than the stamp (informational) ---
+pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/history.jsonl,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/policy-limits*,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 --- end of list ---
+--- agent config hashes and plugin directory counts in the real home ---
+PASS: agent config hashes and plugin directory counts match
 ```
 
 Each one-line audit compares real-home agent config hashes and directory counts around the preceding command. The broader mtime scans also pick up writes from other live sessions and the OS. Every agent command uses the scratch HOME and runs without signing in.

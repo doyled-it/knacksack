@@ -44,7 +44,7 @@ impl PathCatalog {
         git: &GitCatalog,
     ) -> Result<Vec<Edge>, CatalogError> {
         let (rel, directory) = self.directory(src)?;
-        git.read_file_dependencies(src, Some(rel), |manifest, limit| {
+        let mut edges = git.read_file_dependencies(src, Some(rel), |manifest, limit| {
             // The resolver already reads the root ks.toml. Reading it again
             // as a package manifest would turn path = "." into a self-edge.
             if rel == "." && manifest == "ks.toml" {
@@ -57,7 +57,9 @@ impl PathCatalog {
                 );
             })
             .map_err(|error| candidate_error(src, format!("{manifest}: {error}")))
-        })
+        })?;
+        git.entry_dependencies(src, &mut edges)?;
+        Ok(edges)
     }
 
     fn directory<'a>(&self, src: &'a SourceRef) -> Result<(&'a str, PathBuf), CatalogError> {
@@ -66,10 +68,25 @@ impl PathCatalog {
             .as_str()
             .strip_prefix("path+")
             .ok_or_else(|| candidate_error(src, "expected a path source"))?;
-        let directory = package_directory(&self.base_dir, rel)
+        let directory = source_directory(&self.base_dir, &src.id, src.via_marketplace.as_deref())
             .map_err(|message| candidate_error(src, message))?;
         Ok((rel, directory))
     }
+}
+
+pub(super) fn source_directory(
+    base: &Path,
+    source: &crate::source::SourceId,
+    via: Option<&str>,
+) -> Result<PathBuf, String> {
+    if let Some(folder) = via.and_then(|via| via.strip_prefix("path+")) {
+        return crate::marketplace::folder::package_directory(base, folder, source);
+    }
+    let relative = source
+        .as_str()
+        .strip_prefix("path+")
+        .ok_or("expected a path source")?;
+    package_directory(base, relative)
 }
 
 /// Locate a local package without allowing it to escape the manifest directory.

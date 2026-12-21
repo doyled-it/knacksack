@@ -145,7 +145,7 @@ pub(super) fn hooks(
                     let relative = entry.as_str().ok_or_else(|| {
                         ExecutableError::loader(path, "modules must contain string paths")
                     })?;
-                    let id = component_path(path, relative)?;
+                    let id = module_path(path, relative)?;
                     let definition = Value::String(id.clone());
                     modules.push(Definition::new(PartSource::Module, &id, path, definition));
                 }
@@ -505,6 +505,52 @@ pub(super) fn component_path(path: &str, relative: &str) -> Result<String, Execu
         .ok_or_else(|| {
             ExecutableError::loader(path, format!("invalid component path {relative:?}. Expected a relative file path inside the plugin"))
         })
+}
+
+/// Resolve a module entry from its hooks file to a path relative to the plugin root.
+pub fn module_path(loader: &str, relative: &str) -> Result<String, ExecutableError> {
+    let invalid =
+        |rule| ExecutableError::loader(loader, format!("invalid module path {relative:?}. {rule}"));
+    let outside =
+        || invalid("Expected a path relative to the hooks file that stays inside the plugin");
+    if relative.is_empty()
+        || relative.starts_with('/')
+        || relative.contains([':', '?', '#', '\\'])
+        || relative.chars().any(char::is_control)
+    {
+        return Err(outside());
+    }
+    if relative.contains(['$', '~', '%']) {
+        return Err(invalid("Module paths cannot contain '$', '~', or '%'"));
+    }
+    if relative.ends_with('/') {
+        return Err(invalid("Module paths cannot end with '/'"));
+    }
+    let mut segments: Vec<_> = loader
+        .rsplit_once('/')
+        .map_or_else(Vec::new, |(parent, _)| parent.split('/').collect());
+    let mut seen_name = false;
+    for segment in relative.split('/') {
+        match segment {
+            "" | "." => (),
+            ".." if seen_name => {
+                return Err(invalid(
+                    "Parent segments ('..') must precede all named segments",
+                ));
+            }
+            ".." => {
+                segments.pop().ok_or_else(outside)?;
+            }
+            name => {
+                segments.push(name);
+                seen_name = true;
+            }
+        }
+    }
+    if segments.is_empty() {
+        return Err(outside());
+    }
+    Ok(segments.join("/"))
 }
 
 fn components(

@@ -15,6 +15,12 @@ It checks the selected lock for yanked versions and malware takedowns.
 Terminal output groups findings under `This project` or `Global scope` and
 `Machine-wide checks` when those groups have findings.
 
+Doctor and adopt skip only regular `.pyc` files directly inside a
+`__pycache__` folder the package does not ship. Python can load a planted or
+edited bytecode file in such a folder without doctor or adopt detecting it.
+Run `ks doctor -v` to list the skipped folders.
+Codex hook trust grants still compare the full cache contents.
+
 Doctor starts agent processes to list installed plugins and to read marketplace
 details for duplicate checks and verbose output. For
 each agent with ks-owned packages in the selected scope, it also runs the
@@ -25,6 +31,13 @@ Verification has a 60-second budget. One note lists each detected agent's
 installed version and exact tested versions. The note marks versions outside
 coverage. Coverage includes newer stable patches on a tested major and minor
 version. If detection fails, doctor reports the command failure.
+
+Doctor and adopt read the Codex inventory one marketplace at a time. They skip
+registrations that report a source type other than `local` or `git`, ignoring
+case, and name the skipped catalogs in one note. Verification checks only the
+marketplace recorded for the managed scope.
+A stale or broken registration or a failed marketplace read makes the entire
+Codex inventory fail in both commands.
 
 | Option | Effect |
 | --- | --- |
@@ -41,6 +54,11 @@ deadline. It stops on a transport failure. If a package record is missing or
 fails verification, doctor checks the remaining records and lists the packages
 it could not check.
 An absent agent is a problem when a locked package explicitly targets it.
+When plugins are installed both outside ks and by ks, doctor counts them for
+each agent. Use `-v` for the package names. Run the `ks adopt --dry-run`
+command shown in the warning to review how to bring the native copies under
+ks management. For removal, use the individual remove commands shown with
+`-v`. JSON includes each duplicate finding.
 
 Without `--fix`, doctor leaves ks and agent state unchanged. With `--fix`, it
 prints each action before it runs unless `--quiet` is set. After a managed
@@ -50,9 +68,14 @@ folder by plugin and shows other missing generated files relative to the state
 directory. Use `-v` to see the underlying filesystem error. Repair uses cached
 trees and can fetch missing trees when online.
 If repair requires trust approval, doctor gives the sync command that can ask
-for it. Doctor preserves user enablement choices and previous marketplace
-generations during repair. It leaves native installations and unowned settings
-for the user to manage.
+for it. For a missing Codex hook grant, doctor suggests `ks sync` for a
+project install or `ks sync -g` for a global install. It includes `--trust`
+for revoked grants and unattended sessions. When Codex rejects a hash in
+settings, doctor directs you to review the hook in Codex.
+
+Doctor preserves user enablement choices and previous marketplace generations
+during repair. It leaves native installations and unowned settings for the
+user to manage.
 
 Stale-project cleanup removes the project's ks-owned settings before discarding
 its ownership record. If cleanup fails, doctor keeps the record and reports the
@@ -70,6 +93,8 @@ JSON `status` is `ok` or `problems`. Each finding has an `id`, `severity`
 (`problem`, `warning`, or `note`), `agent`, `scope`, `headline`, `causes`,
 and `fix`. `agent` and `scope` are null when the finding does not identify a
 specific agent or scope. `causes` and `fix` are arrays.
+Notes with the ID `skipped_python_bytecode` also include `package` (the package
+name) and `folder` (the cache folder path relative to the plugin root).
 
 ## `ks adopt`
 
@@ -82,6 +107,13 @@ Adopt selects Claude Code project and local installations in the current project
 `-g` selects user-scope installations, including Codex. Supply a plugin name
 or `name@marketplace` to limit the selection. Built-in and managed copies are
 excluded from native inventory.
+
+If `ks adopt` cannot read a selected agent's native plugin list, it stops
+before changing `ks.toml`, `ks.lock`, or any installations. A dry run marks
+proposed entries as unwritten and leaves out their agent targets. The retry
+command keeps your scope, agent selection, and plugin names. If only one list
+fails while checking both installed agents in user scope, the error also gives
+the `--agent` command to adopt from the other agent alone.
 
 | Option | Effect |
 | --- | --- |
@@ -122,30 +154,71 @@ the revision comparison a separate 20-second budget. It selects the newer
 revision for both when it can finish the comparison. If it times out, the
 preview shows the known native revisions and adoption locks the source tip.
 
-The preview lists proposed `[marketplaces]` entries after the plugin blocks.
-A plugin excluded by a rule has a `not adopted` note with the reason. All
-version or revision changes appear before the confirmation prompt. The prompt
-counts packages and native plugin copies separately. The result counts adopted
-packages, including entries already in `ks.toml`, and reports native removals
-separately.
+The dry-run preview lists proposed `[marketplaces]` entries after the plugin blocks.
+For a re-export, the plugin block shows the upstream repository and package
+directory, followed by the marketplace it came through.
+A plugin excluded by a rule has a `not adopted` note with the reason. The
+result gives one count of skipped copies. Use `--dry-run -v` for the names and
+details behind the interactive counts, including the installed and selected
+versions and revisions when known. The result counts adopted packages,
+including entries already in `ks.toml`, and reports native removals separately.
 
-Adopt requires approval for every hook or MCP server in its trust prompt.
-Declining leaves the native copy and the project files intact. Per-part
+In an interactive run, the first question names the packages whose executable
+parts match the enabled native copies. Press `c` to choose packages to leave
+out. In a terminal that supports [full-screen reviews](environment.md#variables),
+the adoption counts appear above the Decision box. After acceptance, scrollback
+shows the selected and excluded names and a `ks adopt --dry-run -v` command
+for the detailed preview. A disabled native copy gets a separate review and
+a question that defaults to No. Codex's native inventory omits hook trust status, so adoption also
+reviews each Codex plugin with native hooks separately, even if the files
+match.
+
+Each review shows the selected source, its marketplace when applicable, and
+the target agents. Changed parts, an unknown or different revision for a
+plugin with executable parts, unreadable native files, and a timeout that
+selects the source tip can also trigger a separate review. An abbreviated
+revision needs at least seven hexadecimal digits to match the start of the
+selected revision.
+
+Adopt skips copies on an agent that cannot load the package because it contains
+only agent definitions or uses hooks in more than one file. These copies stay
+installed and are left out of the confirmation count. If no eligible copies
+remain for a package, adopt leaves it out of the proposed manifest and lock
+edits. When a new declaration loses its Codex copy and keeps its Claude Code
+copy, adopt writes `agents = ["claude"]`. The skip is informational in an
+unnamed scan. A named request for the skipped copy exits 1.
+
+Adopt lists parts that need approval in the executable review. This includes
+installed hooks that sync can review for a missing grant. Use
+`--dry-run --json` to get them in the `target_reviews` field.
+`--yes` confirms adoption and does not
+approve executable parts. Approve the parts at the separate trust prompt or
+pass `--trust` to accept them in an unattended run.
+
+Adopt requires approval for every executable part in its trust prompt.
+Declining a plugin's individual review leaves its native copies in place.
+Declining the matching group cancels adoption. A Codex native copy with hooks
+always gets its own review, because the native inventory cannot show whether
+its hooks are trusted. Declining that review prints `Nothing changed.` and
+leaves the copy in place. If a hook still has no recorded trust when removal is
+checked, the native copy stays installed and adoption exits 1. Per-part
 skipping is unavailable during adoption because it changes the managed copy.
 If the prompt includes an unrelated dependency already in `ks.toml`, run
 `ks sync` first to review or skip its parts.
 
 Adopt publishes `ks.toml`, writes `ks.lock`, then syncs. It checks the managed
 copy before removing the native copy. Codex verification checks the installed
-plugin and its expected parts through the app-server. Claude Code has no
-loaded-plugin query. Its gate checks the managed settings, generated
-marketplace and plugin files, and `claude plugin validate`. The managed
-plugin must be enabled. When the validator reports only that the plugin's
+plugin and its expected parts through the app-server. For Claude Code, ks
+checks the managed settings and files and validates the plugin manifest.
+The managed plugin must be enabled. These checks cannot confirm what the
+agent actually loaded. When the validator reports only that the plugin's
 exact name is reserved, adopt records a note and can remove the native copy.
 Other validation errors are reported and the native copy stays installed.
-If adoption was interrupted after the manifest was written, rerun the command to finish sync
-before the removal checks. If the matching managed copy is already installed,
-the rerun goes directly to those checks.
+If adoption was interrupted after writing the manifest, rerun the command to
+finish sync before the removal checks. Once the managed copy is installed and
+eligible missing hook grants are resolved, the rerun goes directly to those
+checks. If Codex reports an untrusted hook there, adopt keeps the native copy.
+It suggests sync when a missing grant can be reviewed through sync.
 
 Removing a Claude Code project-scope plugin edits `.claude/settings.json`.
 Approve that removal for each plugin at the terminal or pass
@@ -155,9 +228,12 @@ A user-scope copy of the same plugin stays installed alongside the project copy.
 If you leave the project-scope copy in place, adopt gives the command to
 remove it later.
 When matching source files are available, adopt checks for local edits and
-asks separately before removing a modified copy. It reports when the check
-could not be made in the preview. The reinstall journal cannot restore
-edits made to the native cached files.
+asks separately before removing a modified copy. In native Claude Code installs,
+this check ignores the top-level `.in_use` folder that holds one small file per
+running session.
+The preview counts copies whose local edits could not be checked. Use `-v` for
+the reason for each copy.
+The reinstall journal cannot restore edits made to the native cached files.
 
 Before each removal, adopt records the reinstall command in
 `adopt-journal.jsonl` in the [state directory](environment.md#folders).
@@ -165,13 +241,14 @@ Adopt prints the journal path when it adds a record. Run the recorded command
 to reinstall the native copy. Claude Code is invoked with
 `--keep-data` to preserve persistent plugin data. Codex removes the agent's
 cached copy and offers no `--keep-data` flag. Marketplace registrations stay
-in place. If a removal fails, adopt leaves both copies, records
+in place. After removal, restart the agent named in the warning to stop the
+removed plugins. If a removal fails, adopt leaves both copies, records
 `"event":"removal_failed"` in the journal, and prints how to finish.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Adoption succeeded, there was nothing to adopt, you declined adoption with no named plugin blocked, you deferred shared-settings removal, or an unnamed local-directory or credentialed marketplace plugin was skipped. |
-| 1 | A named plugin was blocked or a removal or verification failed. Unregistered marketplaces, alias conflicts, unreachable sources, and resolution failures count even for unnamed plugins. Without a terminal, adoption requires `--yes`. |
+| 0 | Adoption succeeded, there was nothing to adopt, or you declined adoption with no named plugin blocked. In an unnamed scan, copies with unavailable native source information are informational. Deferring shared-settings removal is also informational. |
+| 1 | A named plugin was blocked, inventory could not be read, a source was unreachable, resolution failed, or a removal or verification failed. Without a terminal, adoption requires `--yes` unless you use `--dry-run`. |
 | 2 | Invalid command-line usage. |
 | 4 | `--locked` prevented a change to the lockfile. |
 

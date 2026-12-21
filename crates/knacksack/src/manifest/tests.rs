@@ -3,6 +3,48 @@ use crate::{ExitCode, output::diagnostic::Diagnostic};
 use std::fmt::Write as _;
 
 #[test]
+fn folder_marketplace_paths_are_portable() {
+    for path in [
+        "/work/skills",
+        "C:/work/skills",
+        "./skills",
+        "../skills",
+        "../../team/skills",
+    ] {
+        let text = format!("[marketplaces]\nwork = {{ path = '{path}' }}\n");
+        assert!(parse(&text).is_ok(), "{path}: {:?}", parse(&text));
+    }
+    for path in [
+        "",
+        ".",
+        "skills",
+        "~/skills",
+        "./$SKILLS",
+        "./%USERPROFILE%/skills",
+        r"\\host\share",
+        "//host/share",
+        r"\\.\C:\skills",
+        r"\\?\C:\skills",
+        "C:skills",
+        r".\skills",
+        r"C:\work\skills",
+    ] {
+        let text = format!("[marketplaces]\nwork = {{ path = '{path}' }}\n");
+        let error = parse(&text).unwrap_err();
+        assert_eq!(
+            error.problems[0].headline, "invalid marketplace folder path",
+            "{path}"
+        );
+    }
+    for text in [
+        "[marketplaces.work]\npath = './skills'",
+        "[marketplaces]\nwork = { path = './skills', url = 'https://example.org/marketplace.json' }",
+    ] {
+        assert!(parse(text).is_err());
+    }
+}
+
+#[test]
 fn executable_powers_tables_parse_validate_and_survive_edits() {
     for table in [
         "lsp.pyright",
@@ -198,11 +240,11 @@ fn marketplaces_allow_at_most_64_entries() {
 }
 
 #[test]
-fn marketplaces_require_string_values() {
+fn marketplaces_reject_values_other_than_a_git_string_or_location_table() {
     assert_marketplaces_diagnostic(
         "[marketplaces]\nrepo = 42\n",
         "marketplaces.repo: invalid TOML manifest: TOML error at line 2, column 8: \
-         invalid type: integer `42`, expected a Git URL string or a table with one `url` key",
+         invalid type: integer `42`, expected a Git URL string or a table with a `url` or `path` key",
         r#"use `marketplaces.<name> = "https://host/owner/repo"`"#,
     );
 }

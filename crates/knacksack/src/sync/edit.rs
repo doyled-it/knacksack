@@ -2,6 +2,7 @@
 
 use semver::VersionReq;
 
+use crate::resolve::directory::BUILT_IN_NAME;
 use crate::{
     ExitCode,
     lock::Lock,
@@ -53,10 +54,7 @@ impl Operation<'_> {
             Self::Sync => vec!["sync".to_owned()],
             Self::Add(add) => {
                 let mut args = vec!["add".to_owned()];
-                args.extend(add.specs.iter().map(|(name, req)| match req {
-                    Some(req) => format!("{name}@{req}"),
-                    None => name.clone(),
-                }));
+                args.extend(add.specs.iter().map(spec_argument));
                 let spec = add.overrides;
                 for (flag, value) in [
                     ("--git", &spec.git),
@@ -69,7 +67,14 @@ impl Operation<'_> {
                     ("--tag", &spec.tag),
                 ] {
                     if let Some(value) = value {
-                        let argument = if matches!(flag, "--git" | "--marketplace") {
+                        let argument = if flag == "--marketplace" {
+                            match marketplace_declaration(value) {
+                                Some((alias, url)) => {
+                                    format!("{alias}={}", crate::git::remote::retry_argument(url))
+                                }
+                                None => crate::git::remote::retry_argument(value),
+                            }
+                        } else if flag == "--git" {
                             crate::git::remote::retry_argument(value)
                         } else {
                             value.clone()
@@ -129,6 +134,13 @@ pub(crate) fn quote_argument(arg: &str) -> String {
     }
 }
 
+fn spec_argument((name, requirement): &(String, Option<VersionReq>)) -> String {
+    match requirement {
+        Some(requirement) => format!("{name}@{requirement}"),
+        None => name.clone(),
+    }
+}
+
 /// Parse the name and optional semver requirement for a dependency argument.
 pub fn parse_spec(spec: &str) -> Result<(String, Option<VersionReq>), String> {
     let (name, req) = spec
@@ -180,12 +192,44 @@ pub(super) fn add(
     text: &str,
     add: &Add<'_>,
     manifest_dir: &std::path::Path,
+    global: bool,
 ) -> Result<PreparedEdit, Diagnostic> {
     let manifest = manifest::parse(text)?;
     let mut document = ManifestDoc::parse(text)?;
     if manifest.package.is_some() && !document.has_dependencies_table() {
         return Err(package_folder());
     }
+    let marketplace = add.overrides.marketplace.as_deref();
+    let alias = if let Some((alias, url)) = marketplace.and_then(marketplace_declaration) {
+        let location = MarketplaceLocation::Git(url.to_owned());
+        if let Some(existing) = manifest.marketplaces.get(alias)
+            && existing != &location
+        {
+            return Err(Diagnostic::new(
+                format!("{alias} is already declared with another address"),
+                ExitCode::Failure,
+            )
+            .help(format!(
+                "edit `marketplaces.{alias}` in ks.toml before running `ks add`"
+            )));
+        }
+        document.add_marketplace(alias, &location)?;
+        Some(alias)
+    } else {
+        if let Some(alias) = marketplace
+            && validate_package_name(alias)
+            && alias != BUILT_IN_NAME
+            && !manifest.marketplaces.contains_key(alias)
+            && !add.specs.is_empty()
+        {
+            return Err(
+                Diagnostic::new(format!("{alias} is not declared"), ExitCode::Failure).help(
+                    marketplace_add_help(add.specs.iter().map(spec_argument), Some(alias), global),
+                ),
+            );
+        }
+        marketplace
+    };
     let mut notes = Vec::new();
     for (name, req) in add.specs {
         let mut spec = spec_of(&manifest, name);
@@ -195,8 +239,8 @@ pub(super) fn add(
             spec.marketplace = None;
             spec.registry = None;
             spec.path = None;
-        } else if let Some(marketplace) = &overrides.marketplace {
-            spec.marketplace = Some(marketplace.clone());
+        } else if let Some(marketplace) = alias {
+            spec.marketplace = Some(marketplace.to_owned());
             spec.git = None;
             spec.subdir = None;
             spec.registry = None;
@@ -244,6 +288,30 @@ pub(super) fn add(
         }
     }
     Ok(PreparedEdit { document, notes })
+}
+
+fn marketplace_declaration(value: &str) -> Option<(&str, &str)> {
+    value
+        .split_once('=')
+        .filter(|(alias, _)| validate_package_name(alias))
+}
+
+pub(crate) fn marketplace_add_help(
+    specs: impl IntoIterator<Item = impl AsRef<str>>,
+    alias: Option<&str>,
+    global: bool,
+) -> String {
+    let scope = if global { " -g" } else { "" };
+    let specs = specs
+        .into_iter()
+        .map(|spec| quote_argument(spec.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let marketplace = match alias {
+        Some(alias) => format!("{alias}=https://github.com/example-org/{alias}"),
+        None => "<alias>=<url>".to_owned(),
+    };
+    format!("`ks add{scope} {specs} --marketplace {marketplace}`")
 }
 
 fn invalid_add(name: &str, spec: &DependencySpec, error: impl std::fmt::Display) -> Diagnostic {
@@ -416,6 +484,63 @@ mod option_tests {
     use super::*;
 
     #[test]
+    fn marketplace_add_edits_every_spec_in_one_document() {
+        let input = "# Project settings
+[marketplaces]
+other = 'https://example.org/other/catalog' # Existing catalog
+
+[dependencies]
+first = '*' # Keep this dependency
+a = { version = '1', without = ['skills/old'] }
+last = '*'
+";
+        let specs = [parse_spec("a@2").unwrap(), parse_spec("b@3").unwrap()];
+        let overrides = DependencySpec {
+            marketplace: Some("team=https://example.org/team/skills".into()),
+            without: vec!["commands".into()],
+            agents: vec![manifest::Agent::Claude],
+            ..Default::default()
+        };
+        let edited = add(
+            input,
+            &Add {
+                specs: &specs,
+                overrides: &overrides,
+            },
+            std::path::Path::new("."),
+            false,
+        )
+        .unwrap();
+        let text = edited.document.to_string();
+        assert!(text.starts_with(
+            "# Project settings\n[marketplaces]\nother = 'https://example.org/other/catalog' # Existing catalog\n"
+        ));
+        assert!(text.contains("first = '*' # Keep this dependency\n"));
+        assert_eq!(text.matches("team = ").count(), 1);
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
+        let keys = |table: &str| {
+            doc[table]
+                .as_table()
+                .unwrap()
+                .iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys("marketplaces"), ["other", "team"]);
+        assert_eq!(keys("dependencies"), ["first", "a", "last", "b"]);
+        let manifest = manifest::parse(&text).unwrap();
+        for (name, requirement) in specs {
+            let spec = spec_of(&manifest, &name);
+            assert_eq!(spec.marketplace.as_deref(), Some("team"));
+            assert_eq!(spec.version, requirement);
+            assert_eq!(spec.agents, [manifest::Agent::Claude]);
+        }
+        assert_eq!(spec_of(&manifest, "a").without, ["skills/old", "commands"]);
+        assert_eq!(spec_of(&manifest, "b").without, ["commands"]);
+        assert_eq!(edited.notes, ["updated dependency \"a\""]);
+    }
+
+    #[test]
     fn add_unions_component_and_agent_options() {
         let specs = [("demo".into(), None)];
         let overrides = DependencySpec {
@@ -431,6 +556,7 @@ mod option_tests {
                 overrides: &overrides,
             },
             std::path::Path::new("."),
+            false,
         )
         .unwrap();
         let manifest = manifest::parse(&edited.document.to_string()).unwrap();

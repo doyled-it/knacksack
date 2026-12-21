@@ -1,6 +1,12 @@
 //! Coordinate scope inputs, locked trees, and agent adapters.
 
-use std::{cell::RefCell, collections::BTreeSet, fs, path::Path};
+use std::{
+    cell::RefCell,
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::{
     ExitCode,
@@ -65,6 +71,8 @@ pub struct Request<'a> {
     pub locked: bool,
     /// Include the solver derivation in diagnostics.
     pub verbose: bool,
+    /// Include raw hook IDs in structured recovery warnings.
+    pub raw_hook_ids: bool,
 }
 
 /// The result of planning or syncing a single agent.
@@ -85,8 +93,12 @@ pub struct Report {
     pub agents: Vec<AgentResult>,
     /// All selected agent installations were current on the stamped fast path.
     pub audited: bool,
+    pub(crate) manifest_written: bool,
+    pub(crate) lock_written: bool,
     /// This invocation committed at least one Codex hook grant.
     pub hook_trust_updated: bool,
+    /// Sync finished without applying changes because review of missing grants was deferred.
+    pub(crate) hook_trust_pending: bool,
     /// Diagnostics for individual failed operations.
     pub failed: Vec<Diagnostic>,
     /// Deduplicated warnings from resolution and the adapters.
@@ -107,6 +119,8 @@ pub struct Report {
     pub installed: BTreeSet<String>,
     /// Removed packages counted from ownership markers.
     pub removed: usize,
+    pub(crate) resolution_elapsed: Duration,
+    pub(crate) package_changes: notices::PackageChanges,
 }
 
 /// Inject the adapter and network-facing dependencies so the fast path can be tested in isolation.
@@ -123,6 +137,12 @@ pub struct Engine<'a> {
     pub stamp: &'a Path,
     /// Git and store fetch settings.
     pub fetch: &'a FetchOptions,
+}
+
+pub(crate) struct AdoptionLock<'a> {
+    pub reviewed: &'a [LockedPackage],
+    pub excluded: &'a BTreeSet<String>,
+    pub preview: &'a Lock,
 }
 
 /// What one adapter applies, and the lock the scope had before this run.
@@ -152,7 +172,7 @@ impl Engine<'_> {
         } else {
             Ok(guard?)
         };
-        self.sync_inner(request, guard, &[], None, load, make_catalog)
+        self.sync_inner(request, guard, None, load, make_catalog)
     }
 
     /// Reconcile an adoption using its reviewed lock while the caller holds the command lock.
@@ -160,30 +180,25 @@ impl Engine<'_> {
         &self,
         request: &Request<'_>,
         guard: &ScopeLock,
-        reviewed: &[LockedPackage],
-        preview: &Lock,
+        adoption: AdoptionLock<'_>,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
-        self.sync_inner(
-            request,
-            Ok(Some(guard)),
-            reviewed,
-            Some(preview),
-            load,
-            make_catalog,
-        )
+        self.sync_inner(request, Ok(Some(guard)), Some(adoption), load, make_catalog)
     }
 
     fn sync_inner(
         &self,
         request: &Request<'_>,
         guard: Result<Option<impl Sized>, Diagnostic>,
-        reviewed: &[LockedPackage],
-        preview: Option<&Lock>,
+        adoption: Option<AdoptionLock<'_>>,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
+        let reviewed = adoption
+            .as_ref()
+            .map_or(&[][..], |adoption| adoption.reviewed);
+        let preview = adoption.as_ref().map(|adoption| adoption.preview);
         let (original_manifest, lock_bytes) = load()?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
         let is_remove = matches!(request.operation, Operation::Remove(_));
@@ -199,6 +214,7 @@ impl Engine<'_> {
                 &original_manifest,
                 add,
                 self.session.manifest_dir(),
+                self.session.scope.root().is_none(),
             )?),
             Operation::AddMany(specs) => Some(edit::PreparedEdit {
                 document: edit::batch_document(&original_manifest, specs)?,
@@ -217,6 +233,7 @@ impl Engine<'_> {
             .unwrap_or_else(|| original_manifest.clone());
         let mut edited = manifest_bytes != original_manifest;
         let manifest = manifest::parse(&manifest_bytes)?;
+        manifest.check_marketplace_scope(self.session.scope.root().is_none())?;
         crate::progress::phase("Checking agents", None);
         let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
@@ -246,6 +263,7 @@ impl Engine<'_> {
             if current
                 && !(agents.iter().any(|adapter| adapter.agent() == Agent::Codex)
                     && self.session.grant_evidence_path().exists())
+                && !(request.trust && self.has_revoked_grants(&agents)?)
             {
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
@@ -301,10 +319,13 @@ impl Engine<'_> {
             preview.or(pruned.as_ref()).or(existing.as_ref())
         };
         let valid = !is_update
-            && ((preview.is_none() && !edited && stamped.is_some())
+            && (((preview.is_none() || preview == existing.as_ref())
+                && !edited
+                && stamped.is_some())
                 || (manifest.marketplaces.is_empty()
                     && base.is_some_and(|lock| {
                         lock.marketplaces.is_empty()
+                            && lock.path_marketplaces.is_empty()
                             && lockgen::lock_satisfies(&manifest, lock)
                             && lockgen::paths_match(lock, self.session.manifest_dir())
                                 .unwrap_or(false)
@@ -316,6 +337,7 @@ impl Engine<'_> {
             installed,
             checked: RefCell::new(BTreeSet::new()),
         };
+        let resolution_start = Instant::now();
         let lock = if request.repair {
             existing.clone().ok_or_else(no_lock)?
         } else if valid {
@@ -371,6 +393,21 @@ impl Engine<'_> {
             );
             result.lock
         };
+        let resolution_elapsed = resolution_start.elapsed();
+        if let Some(adoption) = adoption
+            && let Some(package) = lock
+                .packages
+                .iter()
+                .find(|package| adoption.excluded.contains(&package.name))
+        {
+            return Err(Diagnostic::new(
+                format!(
+                    "the selected adoptions require {}, which was left out",
+                    package.name
+                ),
+                ExitCode::Failure,
+            ));
+        }
 
         let mut changed = existing
             .as_ref()
@@ -506,10 +543,13 @@ impl Engine<'_> {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(adapter_error)?;
             let mut report = Report::new(lock.clone(), notes.clone());
+            report.resolution_elapsed = resolution_elapsed;
             report.absent_agents = absent.clone();
             report.warnings.clone_from(&warnings);
             let mut planned = Vec::new();
             let mut trees_to_verify = BTreeSet::new();
+            let mut installing = BTreeSet::new();
+            let mut installations_current = true;
             let skipped = desired::skips(&report.lock, &prepared);
             for &adapter in &agents {
                 let agent = adapter.agent();
@@ -574,27 +614,39 @@ impl Engine<'_> {
                 };
                 if let Some(excluded) = skipped.get(agent.as_str()) {
                     for (name, reason) in excluded {
+                        let package = prepared
+                            .iter()
+                            .find(|package| &package.name == name)
+                            .expect("skips come from prepared packages");
                         match reason {
                             SkipReason::HookFiles => add_warning(
                                 &mut report,
-                                Diagnostic::warning(format!(
-                                    "Codex skipped {name:?} because its hooks use multiple files"
-                                ))
-                                .help("move the hooks to one file and run `ks lock`"),
+                                notices::hooks_in_multiple_files(package, request.verbose),
                             ),
-                            SkipReason::AgentsOnly => report.notes.push(format!(
-                                "{name} is not installed for Codex: it only has agent definitions, which Codex does not load"
-                            )),
+                            SkipReason::AgentsOnly => {
+                                let note = AdapterWarning::AgentsIgnored {
+                                    package: name.clone(),
+                                    names: package.parts.agents.clone(),
+                                }
+                                .diagnostic_with_details(request.verbose);
+                                report.notes.push(format!(
+                                    "{}. {name} is not installed for Codex",
+                                    note.headline
+                                ));
+                                report.notes.extend(
+                                    note.causes.into_iter().map(|name| format!("  {name}")),
+                                );
+                            }
                         }
                     }
                 }
                 match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
                     Ok(plan) => {
-                        let repairing = plan.is_empty()
-                            && !request.dry_run
-                            && adapter
-                                .current(self.env, &self.session.scope, &wanted)
-                                .is_ok_and(|value| value != Current::Yes);
+                        let current = (plan.is_empty() && !request.dry_run).then(|| {
+                            adapter.current_installation(self.env, &self.session.scope, &wanted)
+                        });
+                        let repairing = matches!(current, Some(Ok(Current::No(_))));
+                        installations_current &= matches!(current, Some(Ok(Current::Yes)));
                         if repairing || !plan.is_empty() {
                             // Building a generation can reuse trees of packages that
                             // do not need another registry check.
@@ -616,14 +668,37 @@ impl Engine<'_> {
                                 || plan.steps.iter().any(|step| matches!(step,
                                     Step::InstallPlugin { plugin } | Step::EnablePlugin { plugin } if plugin == &key))
                             {
+                                installing.insert(package.name.clone());
                                 materialising.insert(package.name.clone());
                             }
                         }
+                        let missing_grants = trust::reviewable_missing_grants(
+                            adapter,
+                            self.env,
+                            &self.session.scope,
+                            &owned,
+                            request.trust,
+                        )?;
+                        trees_to_verify.extend(
+                            missing_grants
+                                .iter()
+                                .filter(|(_, checksum)| {
+                                    wanted
+                                        .packages
+                                        .iter()
+                                        .any(|package| &package.checksum == checksum)
+                                })
+                                .map(|(_, checksum)| checksum.clone()),
+                        );
                         trust::prepare(
                             &self.session.scope,
                             &mut wanted,
                             agent,
-                            &report.lock,
+                            trust::ReviewState {
+                                lock: &report.lock,
+                                owned: &owned,
+                                missing_grants: &missing_grants,
+                            },
                             &local,
                             &evidence,
                             &mut report.needed,
@@ -663,6 +738,25 @@ impl Engine<'_> {
             }
 
             let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
+            let unavailable_hooks = if new_approvals {
+                let packages_for = |agent| {
+                    planned
+                        .iter()
+                        .find(|(adapter, _, _, _)| adapter.agent() == agent)
+                        .map_or(&[][..], |(_, desired, _, _)| desired.packages.as_slice())
+                };
+                notices::unavailable_codex_hooks(
+                    packages_for(Agent::Codex),
+                    packages_for(Agent::Claude),
+                )?
+            } else {
+                Default::default()
+            };
+            trust::describe_folders(
+                &mut report.needed,
+                &report.lock,
+                self.session.manifest_dir(),
+            )?;
             trust::describe_history(&mut report.needed, previous, &report.lock, &mut trees);
             let mut prospective = report.lock.clone();
             trust::add_lock_approvals(&mut prospective, &report.needed);
@@ -670,12 +764,13 @@ impl Engine<'_> {
                 report.diff = diff::packages(previous, &prospective);
                 report.updated = report.diff.len();
                 report.diff.extend(marketplace_diff.iter().cloned());
-                report.diff.extend(diff::approvals(
+                report.diff.extend(diff::approvals_for_agents(
                     previous,
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
                     &[],
+                    &unavailable_hooks,
                 ));
                 if report.diff.is_empty() {
                     report.diff.push("No package changes".into());
@@ -710,6 +805,27 @@ impl Engine<'_> {
                     let direct = manifest::parse(&manifest_bytes)?;
                     let adopting =
                         !reviewed.is_empty() || matches!(request.operation, Operation::AddMany(_));
+                    if !adopting
+                        && matches!(request.operation, Operation::Sync | Operation::Add(_))
+                        && let Some(stamp) = Stamp::read(self.stamp, &self.session.scope)
+                    {
+                        let unowned = planned
+                            .iter()
+                            .flat_map(|(_, wanted, owned, _)| {
+                                wanted.packages.iter().filter_map(|package| {
+                                    (!package.approvals.is_empty()
+                                        && trust::needs_installation_review(
+                                            owned,
+                                            &package.name,
+                                            &package.source,
+                                        ))
+                                    .then_some(package.name.as_str())
+                                })
+                            })
+                            .collect();
+                        trust::describe_lock_review(&mut report.needed, previous, &stamp, &unowned);
+                    }
+                    let compact = trust::compact_packages(&report.needed);
                     let skippable: Vec<_> = if adopting || request.locked {
                         Vec::new()
                     } else {
@@ -717,6 +833,7 @@ impl Engine<'_> {
                             .needed
                             .iter()
                             .filter(|part| direct.dependencies.contains_key(&part.package))
+                            .filter(|part| !compact.contains(part.package.as_str()))
                             .map(Needed::key)
                             .filter(|key| manifest::valid_without(&key.selector))
                             .collect::<BTreeSet<_>>()
@@ -730,24 +847,40 @@ impl Engine<'_> {
                         &report.lock,
                     );
                     let answer = request.prompter.map_or(Answer::Unavailable, |prompter| {
-                        prompter.confirm(&report.needed, &skippable)
+                        crate::progress::wait_for_answer(|| {
+                            prompter.confirm(&report.needed, &skippable)
+                        })
                     });
                     match answer {
                         Answer::Accepted => {}
+                        Answer::Declined | Answer::Unavailable
+                            if matches!(request.operation, Operation::Sync)
+                                && !request.repair
+                                && !edited
+                                && !changed
+                                && installations_current
+                                && report.failed.is_empty()
+                                && trust::recovery_only(&report.needed) =>
+                        {
+                            report.hook_trust_pending = true;
+                            report.warnings.extend(trust::recovery_warnings(
+                                &report.needed,
+                                self.session.scope.root().is_none(),
+                                request.verbose || request.raw_hook_ids,
+                            ));
+                            return Ok(report);
+                        }
                         Answer::Declined | Answer::Skip(_) if adopting => {
                             let scope = if self.session.scope.root().is_none() {
                                 " -g"
                             } else {
                                 ""
                             };
-                            let mut diagnostic = Diagnostic::new(
+                            let diagnostic = Diagnostic::new(
                                     "adoption requires approval for all executable parts",
                                     ExitCode::Failure,
                                 )
-                                .cause("adoption keeps the native plugin's hooks, MCP servers and other parts that run code")
-                                .help(format!(
-                                    "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
-                                ));
+                                .cause("adoption keeps the native plugin's hooks, MCP servers and other parts that run code");
                             let mut adopted = direct.clone();
                             adopted.dependencies.retain(|name, _| {
                                 reviewed.iter().any(|package| package.name == *name)
@@ -755,18 +888,24 @@ impl Engine<'_> {
                                         if specs.iter().any(|spec| spec.name == *name))
                             });
                             let related = lockgen::prune(&adopted, &prospective);
-                            if report.needed.iter().any(|part| {
+                            let help = if report.needed.iter().any(|part| {
                                 direct.dependencies.contains_key(&part.package)
                                     && !related
                                         .packages
                                         .iter()
                                         .any(|package| package.name == part.package)
                             }) {
-                                diagnostic = diagnostic.help(format!(
+                                format!(
                                     "run `ks sync{scope}` first to review or skip the unrelated parts"
-                                ));
-                            }
-                            report.blocked = Some(diagnostic);
+                                )
+                            } else if trust::recovery_only(&report.needed) {
+                                format!("run `ks sync{scope}` to review the hook, then adopt again")
+                            } else {
+                                format!(
+                                    "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
+                                )
+                            };
+                            report.blocked = Some(diagnostic.help(help));
                             return Ok(report);
                         }
                         Answer::Skip(keys)
@@ -806,7 +945,7 @@ impl Engine<'_> {
                 }
             }
             if !is_update {
-                report.notes.extend(diff::approvals(
+                report.notes.extend(diff::approvals_for_agents(
                     previous,
                     &prospective,
                     request.verbose,
@@ -816,10 +955,18 @@ impl Engine<'_> {
                     } else {
                         &report.needed
                     },
+                    &unavailable_hooks,
                 ));
             }
             report.lock = prospective;
             changed |= new_approvals;
+            report.warnings.extend(notices::ignored_marketplace_files(
+                &self.fetch.git,
+                self.session.manifest_dir(),
+                &report.lock,
+                &installing,
+                request.verbose,
+            ));
             break (report, planned, prepared, skipped, targets);
         };
         let bytes = if request.dry_run {
@@ -829,8 +976,11 @@ impl Engine<'_> {
                 &mut report.warnings,
                 recheck.check(Phase::BeforeApply, &targets)?,
             );
-            self.write_scope(&manifest_bytes, edited, &report.lock, changed, reviewed)?
-                .or(lock_bytes)
+            let written =
+                self.write_scope(&manifest_bytes, edited, &report.lock, changed, reviewed)?;
+            report.manifest_written = edited;
+            report.lock_written = written.is_some();
+            written.or(lock_bytes)
         };
         if !request.dry_run {
             evidence
@@ -848,7 +998,7 @@ impl Engine<'_> {
         }
         let mut versions = Vec::new();
         if !request.dry_run && !planned.is_empty() {
-            crate::progress::phase("Applying agent changes", Some(planned.len()));
+            crate::progress::phase("Applying", Some(planned.len()));
         }
         for (adapter, wanted, owned, plan) in planned {
             if !request.dry_run {
@@ -935,6 +1085,30 @@ impl Engine<'_> {
         Ok(report)
     }
 
+    fn has_revoked_grants(&self, agents: &[&dyn Adapter]) -> Result<bool, Diagnostic> {
+        for &adapter in agents
+            .iter()
+            .filter(|adapter| adapter.hook_trust().is_some())
+        {
+            let owned = adapter.owned(self.env, &self.session.scope)?;
+            if owned
+                .as_ref()
+                .is_some_and(|owner| !owner.revoked.is_empty() || !owner.user_trusted.is_empty())
+                && !trust::reviewable_missing_grants(
+                    adapter,
+                    self.env,
+                    &self.session.scope,
+                    &owned,
+                    true,
+                )?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn current_registry_packages(
         &self,
         lock: Option<&Lock>,
@@ -1000,6 +1174,8 @@ impl Engine<'_> {
                     && selected.commit == reviewed.commit
                     && selected.version == reviewed.version
                     && selected.checksum == reviewed.checksum
+                    && selected.without == reviewed.without
+                    && selected.agents == reviewed.agents
             }) {
                 return Err(Diagnostic::new(
                     format!(
@@ -1147,7 +1323,7 @@ impl Engine<'_> {
         let apply = || -> Result<_, AdapterError> {
             if (!desired.repair || desired.packages.is_empty())
                 && plan.is_empty()
-                && adapter.current(self.env, scope, desired)? == Current::Yes
+                && adapter.current_installation(self.env, scope, desired)? == Current::Yes
             {
                 return Ok(None);
             }
@@ -1172,17 +1348,49 @@ impl Engine<'_> {
         let changed_here: BTreeSet<String> = packages
             .iter()
             .filter(|p| {
-                !before
-                    .iter()
-                    .any(|old| old.name == p.name && old.fingerprint == p.fingerprint)
+                !before.iter().any(|old| {
+                    old.name == p.name && old.source == p.source && old.fingerprint == p.fingerprint
+                })
             })
             .map(|p| p.name.clone())
             .collect();
         report.installed.extend(changed_here.iter().cloned());
-        report.removed += before
+        for package in packages
             .iter()
-            .filter(|p| !packages.iter().any(|next| next.name == p.name))
-            .count();
+            .filter(|package| changed_here.contains(&package.name))
+        {
+            let kind = if before.iter().any(|old| old.name == package.name) {
+                notices::ChangeKind::Updated
+            } else {
+                notices::ChangeKind::Added
+            };
+            report
+                .package_changes
+                .entry(notices::PackageChange {
+                    name: package.name.clone(),
+                    kind,
+                    version: package.version.clone(),
+                })
+                .or_default()
+                .push(adapter.agent());
+        }
+        let removed_packages = before
+            .iter()
+            .filter(|p| !packages.iter().any(|next| next.name == p.name));
+        let mut removed = 0;
+        for package in removed_packages {
+            removed += 1;
+            report
+                .package_changes
+                .entry(notices::PackageChange {
+                    name: package.name.clone(),
+                    kind: notices::ChangeKind::Removed,
+                    version: package.version.clone(),
+                })
+                .or_default()
+                .push(adapter.agent());
+        }
+        report.removed += removed;
         let mut restart = applied.needs_restart;
         for warning in applied.warnings {
             if matches!(
@@ -1194,7 +1402,13 @@ impl Engine<'_> {
                 add_warning(report, warning.diagnostic_with_details(verbose));
             }
         }
-        if restart {
+        if restart && removed > 0 {
+            add_warning(report, notices::restart_after_removal(adapter.agent()));
+        }
+        if restart && (removed == 0 || !changed_here.is_empty()) {
+            let retained = before
+                .iter()
+                .filter(|old| packages.iter().any(|next| next.name == old.name));
             add_warning(
                 report,
                 notices::restart(
@@ -1202,7 +1416,7 @@ impl Engine<'_> {
                     notices::executable_replaced(
                         previous,
                         &report.lock,
-                        before,
+                        retained,
                         |package, approval| {
                             trees.previous_part_runs(&package.checksum, approval, adapter.agent())
                         },
@@ -1276,7 +1490,10 @@ impl Report {
             lock,
             agents: Vec::new(),
             audited: false,
+            manifest_written: false,
+            lock_written: false,
             hook_trust_updated: false,
+            hook_trust_pending: false,
             failed: Vec::new(),
             warnings: Vec::new(),
             notes,
@@ -1287,6 +1504,8 @@ impl Report {
             updated: 0,
             installed: BTreeSet::new(),
             removed: 0,
+            resolution_elapsed: Duration::ZERO,
+            package_changes: notices::PackageChanges::new(),
         }
     }
 }

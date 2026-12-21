@@ -88,6 +88,23 @@ fn verify(gh: &FakeGitHub, existing: Option<&PackageFile>) -> Result<Verified, S
 }
 
 #[test]
+fn publish_service_rejects_a_folder_marketplace_source() {
+    let manifest = format!(
+        "{PACKAGE}\n[dependencies]\nhelper = {{ git = 'path+../skills/plugins/helper' }}\n"
+    );
+    let error = verify(&github(&manifest), None).err().unwrap();
+    assert_eq!(error.kind, "invalid_manifest");
+    assert!(error.to_string().contains("Git URL"), "{error}");
+    let manifest = format!(
+        "{PACKAGE}\n[marketplaces]\nwork = {{ path = '../skills' }}\n[dependencies]\nhelper = {{ marketplace = 'work' }}\n"
+    );
+    assert_eq!(
+        verify(&github(&manifest), None).err().unwrap().kind,
+        "invalid_dependency_source"
+    );
+}
+
+#[test]
 fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
     let manifest = format!(
         "{PACKAGE}\n[dependencies]\nhelper = {{ git = 'https://github.com/Team/Helper.git', version = '^2' }}\n{HOOK}"
@@ -1288,7 +1305,7 @@ fn moving_an_undeclared_mcp_server_changes_its_content_digest_and_holds() {
 fn new_executable_kinds_produce_records_flags_and_holds() {
     let files = [
         (".lsp.json", r#"{"pyright":{"command":"pyright"}}"#),
-        ("hooks/hooks.json", r#"{"modules":["./code/mod.js"]}"#),
+        ("hooks/hooks.json", r#"{"modules":["../code/mod.js"]}"#),
         ("code/mod.js", "export {};"),
         (
             "monitors/monitors.json",

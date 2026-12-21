@@ -11,6 +11,7 @@ use crate::agents::{
     build::{self, BuildSpec, MarketplaceEntry, NoRewrite},
     marker::{ExternalEntry, FileStamp, OwnedPackage, Owner, PackageFailure, Pending},
     state::{self, ScopeLock},
+    tree_compare,
 };
 
 use super::{
@@ -50,14 +51,16 @@ pub(super) fn reusable_layout(
         .packages
         .iter()
         .chain(owner.failures.iter().map(|failure| &failure.package))
-        .map(|package| (package.name.as_str(), &package.fingerprint))
+        .map(|package| (package.name.as_str(), package))
         .collect();
     if previous.len() != desired.packages.len() {
         return Ok(false);
     }
     for package in &desired.packages {
         let wanted = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
-        if previous.get(package.name.as_str()) != Some(&&wanted.fingerprint) {
+        if !previous.get(package.name.as_str()).is_some_and(|previous| {
+            previous.source == wanted.source && previous.fingerprint == wanted.fingerprint
+        }) {
             return Ok(false);
         }
     }
@@ -69,6 +72,28 @@ pub(super) fn drift(
     scope: &ScopeId,
     owner: &Owner,
     allow_enablement_override: bool,
+) -> Result<Vec<String>, AdapterError> {
+    let user = Settings::read(settings::user_path(env))?;
+    let project = settings::project_path(scope)
+        .map(Settings::read_project)
+        .transpose()?;
+    drift_with_settings(
+        env,
+        scope,
+        owner,
+        allow_enablement_override,
+        &user,
+        project.as_ref(),
+    )
+}
+
+pub(super) fn drift_with_settings(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    owner: &Owner,
+    allow_enablement_override: bool,
+    user: &Settings,
+    project: Option<&Settings>,
 ) -> Result<Vec<String>, AdapterError> {
     let mut findings = Vec::new();
     if owner.pending.is_some() {
@@ -88,19 +113,14 @@ pub(super) fn drift(
             findings.push(format!("{} changed or is missing", manifest.display()));
         }
     }
-    let user = Settings::read(settings::user_path(env))?;
-    let project = settings::project_path(scope)
-        .map(Settings::read_project)
-        .transpose()?;
     for entry in &owner.external {
-        let override_exists = allow_enablement_override
-            && [&user]
-                .into_iter()
-                .chain(project.as_ref())
-                .any(|doc| observed_enablement(doc, entry, owner).is_some());
+        let override_exists = [user].into_iter().chain(project).any(|doc| {
+            observed_enablement(doc, entry, owner)
+                .is_some_and(|enabled| allow_enablement_override || !enabled)
+        });
         if !override_exists
             && !user.matches(entry)
-            && !project.as_ref().is_some_and(|doc| doc.matches(entry))
+            && !project.is_some_and(|doc| doc.matches(entry))
         {
             findings.push(format!(
                 "{} in {} changed or is missing",
@@ -146,6 +166,7 @@ pub(super) fn apply(
             scope,
             desired,
             &CodexAdapter.owned(env, scope)?,
+            false,
         )? == Current::Yes
     {
         return Ok(Applied {
@@ -189,22 +210,21 @@ pub(super) fn apply(
         });
     }
     let mut ownership = owned_settings(&owner, &user_file, project_file.as_deref());
-    let preserved: Vec<_> = if desired.repair {
-        ownership
-            .iter()
-            .filter(|entry| owner.external.contains(entry))
-            .filter_map(|entry| {
-                let value = [&user]
-                    .into_iter()
-                    .chain(project.as_ref())
-                    .find_map(|doc| observed_enablement(doc, entry, &owner))?;
-                let keys = entry.path.iter().map(String::as_str).collect::<Vec<_>>();
-                Some(settings::entry(&entry.file, &keys, value))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let preserved: Vec<_> = ownership
+        .iter()
+        .filter(|entry| owner.external.contains(entry))
+        .filter_map(|entry| {
+            let value = [&user]
+                .into_iter()
+                .chain(project.as_ref())
+                .find_map(|doc| observed_enablement(doc, entry, &owner))?;
+            if value && !desired.repair {
+                return None;
+            }
+            let keys = entry.path.iter().map(String::as_str).collect::<Vec<_>>();
+            Some(settings::entry(&entry.file, &keys, value))
+        })
+        .collect();
     ownership.extend(preserved.iter().cloned());
     let mut owned_keys: BTreeSet<_> = owner
         .packages
@@ -226,12 +246,7 @@ pub(super) fn apply(
     for package in &desired.packages {
         let plugin = scope.plugin_key(&package.name)?;
         keys.insert(plugin.clone());
-        for part in package
-            .parts
-            .hooks
-            .iter()
-            .filter(|part| part.runs_on(Agent::Codex))
-        {
+        for part in package.parts.hooks_for_agent(Agent::Codex) {
             let key = format!("{plugin}:{}", part.id);
             user.check_table(&["hooks", "state", &key], &ownership)?;
         }
@@ -255,6 +270,7 @@ pub(super) fn apply(
             scope,
             desired,
             &CodexAdapter.owned(env, scope)?,
+            false,
         )? == Current::Yes
     {
         return Ok(applied);
@@ -269,11 +285,12 @@ pub(super) fn apply(
                 .generated_checksum
                 .as_ref()
                 .is_none_or(|hash| {
-                    generated::directory_checksum(
+                    tree_compare::generated_checksum(
+                        env,
                         &active.join("plugins").join(&failure.package.name),
+                        &failure.package,
                     )
-                    .as_ref()
-                        == Ok(hash)
+                    .is_ok_and(|(actual, _)| actual.as_ref() == Some(hash))
                 })
         });
     let generation = if reuse {
@@ -717,7 +734,12 @@ fn stage(
                         let tree = marketplace(env, scope, owner.generation)
                             .join("plugins")
                             .join(&previous.name);
-                        let output = build::build_plugin(
+                        let (actual, skipped) =
+                            tree_compare::generated_checksum(env, &tree, previous)?;
+                        if actual.is_none() || actual != previous.generated_checksum {
+                            return Err(AdapterError::io(&tree, "previous generation has changed"));
+                        }
+                        let output = build::build_retained(
                             &BuildSpec {
                                 name: &previous.name,
                                 version: previous.version.as_ref(),
@@ -729,6 +751,7 @@ fn stage(
                                 finish: &|_| Ok(()),
                             },
                             &dest,
+                            &skipped,
                         )
                         .map_err(|error| AdapterError::io(&dest, error))?;
                         if Some(output.generated_checksum) != previous.generated_checksum {

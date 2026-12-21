@@ -23,6 +23,7 @@ mod commands;
 pub mod exec_support;
 mod exit;
 pub mod fetch;
+mod fs_lock;
 pub mod git;
 pub mod https_marketplace;
 mod index_diagnostics;

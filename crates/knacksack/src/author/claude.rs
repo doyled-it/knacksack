@@ -54,7 +54,7 @@ pub fn marketplace(
             ("owner".into(), Value::Object(owner)),
             (
                 "plugins".into(),
-                merge_entries(document.get("plugins"), plugins),
+                merge_entries(document.get("plugins"), plugins, &["description"]),
             ),
         ]);
         if let Some(description) = &marketplace.description {

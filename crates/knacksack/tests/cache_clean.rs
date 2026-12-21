@@ -342,6 +342,7 @@ fn keeps_what_another_ks_holds_and_says_so_even_when_quiet() {
             .join("objects/pack")
             .exists()
     );
+    lock.unlock().unwrap();
     drop(lock);
     sandbox.ks().assert().success();
     assert!(

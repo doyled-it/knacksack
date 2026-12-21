@@ -48,7 +48,8 @@ Create marketplaces outside existing marketplace directories.
 The marketplace description is optional. Each local plugin path is relative
 to the marketplace folder and stays inside it. The build takes a local
 plugin's name, version, and optional description from its own `[package]`
-table.
+table. Removing a local plugin's description from `[package]` removes it from
+the generated Claude Code catalog entry.
 
 ### List a plugin from another Git repository
 
@@ -132,7 +133,7 @@ sets `installation` to `AVAILABLE` and `authentication` to `ON_INSTALL`.
 These defaults come from the local compatibility fixture. The build also
 derives `.codex-mcp.json` from a plugin's `.mcp.json`, using plugin-relative
 paths in place of `${CLAUDE_PLUGIN_ROOT}/` and setting `cwd` to `.` for
-servers with a command. The build leaves `hooks/hooks.json` alone. See the
+servers with a command. The generated hooks files omit the `modules` key. See the
 [compatibility proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/agent-assumptions.md#4-codex-plugin-parts-partial).
 
 Use `"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/my-hook.sh"` for shared hook
@@ -166,7 +167,7 @@ To declare powers, add a table keyed by the part's ID.
 | MCP server | `[mcp.<server>]` |
 | Language server | `[lsp.<server>]` |
 | Monitor | `[monitor.<name>]` |
-| Module | `[module."<path>"]`. Use the normalized path relative to the plugin root, such as `code/mod.js`. |
+| Module | `[module."<path>"]`. Resolve the entry from its hooks file's directory, then use the path relative to the plugin root. For example, `./live/register.js` in `hooks/hooks.json` uses `[module."hooks/live/register.js"]`. |
 | Command setting | `[setting.<key>]`, such as `[setting.statusLine]`. |
 
 Each table accepts `fs.read`, `fs.write`, `net`, `env` and `exec` lists.
@@ -195,7 +196,9 @@ common command lines. A string such as `/bin/sh script.sh` still passes.
 
 Both agents are targets by default. Use `agents` at the top level or in
 `[package]` to narrow the targets. Codex ignores a plugin's `agents/`
-directory. For a Claude-only plugin, set `agents = ["claude"]` in `[package]`.
+directory. If the plugin also has other loadable components, `ks check`
+reports this as a note. If only agent definitions and packaging files
+remain, it warns and suggests `agents = ["claude"]` in `[package]`.
 
 From the marketplace root, `ks check` checks each local plugin's components,
 skill frontmatter, and powers. It validates remote entries and warns about
@@ -220,6 +223,17 @@ command.
 
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
+
+Use a [folder marketplace](try-local-changes.md) to try unpushed changes.
+Folder installs include Git-ignored files inside the installed plugin
+trees. Sync warns once per marketplace when it installs such files.
+Use `-v` to list up to 20 paths.
+
+`ks check` warns about local marketplace dependencies and paths that escape
+a package. `ks release` refuses these dependencies. Both commands also check
+the dependency declarations in generated plugin manifests and catalogs for
+local path references. The marketplace build uses the authoring table
+`[marketplace]`.
 
 For a local plugin, `ks check` compares the `dependencies` list in the root
 `.claude-plugin/marketplace.json` entry with the list in the plugin's

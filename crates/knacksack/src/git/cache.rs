@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::thread;
@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::process::POLL;
+use super::process::{POLL, STDOUT_CAP};
+use super::reader::read_batch_blob;
 use super::{FetchUrl, Git, GitError};
-use crate::source::SourceId;
+use crate::{fs_lock::FileLock, source::SourceId};
 
 pub(crate) const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -473,18 +474,23 @@ impl CacheRepo {
         }
 
         let pathspec = format!(":(top,literal){path}");
-        let entries = self.git.run(
-            &self.path,
-            &[
-                "ls-tree",
-                "-z",
-                "--full-tree",
-                commit.as_str(),
-                "--",
-                &pathspec,
-            ],
-            false,
-        )?;
+        let entries = self
+            .git
+            .run_tree(
+                &self.path,
+                &[
+                    "ls-tree",
+                    "-l",
+                    "-z",
+                    "--full-tree",
+                    commit.as_str(),
+                    "--",
+                    &pathspec,
+                ],
+                STDOUT_CAP,
+                1,
+            )
+            .map_err(|error| self.classify_read_error(error, true))?;
         if entries.is_empty() {
             return Ok(None);
         }
@@ -495,33 +501,77 @@ impl CacheRepo {
         if entry_path != path {
             return Err(GitError::InvalidOutput("expected an exact Git tree path"));
         }
-        let oid = object
+        let metadata = object
             .strip_prefix("100644 blob ")
             .or_else(|| object.strip_prefix("100755 blob "))
             .ok_or(GitError::InvalidOutput(
                 "manifest path is not a regular file",
             ))?;
+        let (oid, size) = metadata
+            .split_once(' ')
+            .ok_or(GitError::InvalidOutput("expected a Git object size"))?;
         let oid = parse_output_oid(oid)?;
-        let size = self
-            .git
-            .run(&self.path, &["cat-file", "-s", "--", oid.as_str()], false)?;
-        let size = text(&size)?
-            .trim()
+        let size = size.trim();
+        if matches!(size, "-" | "BAD") {
+            return Err(
+                self.classify_read_error(GitError::InvalidOutput("missing cached blob"), true)
+            );
+        }
+        let size = size
             .parse::<u64>()
             .map_err(|_| GitError::InvalidOutput("expected a Git object size"))?;
         if size > max_bytes {
             return Err(GitError::OutputLimit("blob"));
         }
-
-        let blob = self
-            .git
-            .run(&self.path, &["cat-file", "blob", "--", oid.as_str()], false)?;
-        if blob.len() as u64 != size {
-            return Err(GitError::InvalidOutput(
-                "Git blob did not match its reported size",
-            ));
+        if size > STDOUT_CAP as u64 {
+            return Err(GitError::OutputLimit("stdout"));
         }
-        Ok(Some(blob))
+
+        let size = usize::try_from(size).map_err(|_| GitError::OutputLimit("blob"))?;
+        let request = format!("{oid}\n").into_bytes();
+        self.git
+            .batch(&self.path, request, move |stream| {
+                read_batch_blob(stream, &oid, size, &mut Vec::with_capacity(80))
+            })
+            .map(Some)
+            .map_err(|error| self.classify_read_error(error, true))
+    }
+
+    pub(super) fn classify_read_error(&self, error: GitError, expects_object: bool) -> GitError {
+        let missing_repository = ["HEAD", "objects"].iter().any(|name| {
+            self.path.join(name).symlink_metadata().is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                )
+            })
+        });
+        // A treeish with a subdirectory can legitimately be absent. Only
+        // interpret Git's object errors when the object itself was expected.
+        let missing_object = expects_object
+            && match &error {
+                GitError::CommandFailed { stderr, .. } => stderr.lines().any(|line| {
+                    [
+                        "fatal: Not a valid object name ",
+                        "fatal: not a tree object",
+                        "fatal: bad object ",
+                        "fatal: unable to read tree ",
+                        "fatal: git cat-file: could not get object info",
+                        "fatal: git cat-file: could not find object ",
+                    ]
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix))
+                }),
+                GitError::InvalidOutput("missing cached blob") => true,
+                _ => false,
+            };
+        if missing_repository || missing_object {
+            GitError::CacheChanged {
+                path: self.path.clone(),
+            }
+        } else {
+            error
+        }
     }
 
     fn mismatch(commit: &Commit, actual: Option<String>) -> GitError {
@@ -561,6 +611,27 @@ impl CacheRepo {
         options: &[&str],
         patterns: Option<&[&str]>,
     ) -> Result<Vec<u8>, GitError> {
+        if let Some(snapshot) = self.git.advertised_refs(url)? {
+            let mut selected = Vec::new();
+            for row in snapshot.split_inclusive(|&byte| byte == b'\n') {
+                let Some(name) = row
+                    .strip_suffix(b"\n")
+                    .unwrap_or(row)
+                    .splitn(2, |&byte| byte == b'\t')
+                    .nth(1)
+                else {
+                    continue;
+                };
+                let matches = match patterns {
+                    Some(patterns) => patterns.iter().any(|pattern| pattern.as_bytes() == name),
+                    None => name.starts_with(b"refs/tags/"),
+                };
+                if matches {
+                    selected.extend_from_slice(row);
+                }
+            }
+            return Ok(selected);
+        }
         let mut args = vec![OsStr::new("ls-remote")];
         args.extend(options.iter().map(OsStr::new));
         args.extend([OsStr::new("--"), url.as_arg()]);
@@ -570,7 +641,7 @@ impl CacheRepo {
         self.git.run_outside(&args, url.is_local())
     }
 
-    fn lock(&self) -> Result<File, GitError> {
+    fn lock(&self) -> Result<FileLock, GitError> {
         fs::create_dir_all(&self.path)?;
         let path = self.path.join("ks.lock");
         let file = OpenOptions::new()
@@ -582,7 +653,7 @@ impl CacheRepo {
         let start = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(file),
+                Ok(()) => return Ok(FileLock::from_locked(file)),
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(error)) => return Err(error.into()),
             }
@@ -671,6 +742,90 @@ fn ref_rows(output: &[u8]) -> impl Iterator<Item = Result<Option<(&str, Commit)>
 mod tests {
     use super::*;
     use crate::git::testutil::Fixture;
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_repository_lock_releases_it_while_a_child_holds_the_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = SourceId::parse_git("https://example.org/repo", None).unwrap();
+        let repo = CacheRepo::new(root.path(), &identity, Git::default())
+            .with_lock_timeout(Duration::ZERO);
+        let lock = repo.lock().unwrap();
+        let mut child = crate::fs_lock::spawn_lock_holder(lock.file());
+        drop(lock);
+        let reacquired = repo.lock();
+        assert!(child.wait().unwrap().success());
+        assert!(reacquired.is_ok(), "{reacquired:?}");
+    }
+
+    #[test]
+    fn reports_a_missing_blob_with_its_tree_still_cached() {
+        use crate::git::reader::{Limits, ReadError, read_entries};
+
+        let fixture = Fixture::new();
+        let commit = fixture.commit_files(&[("ks.toml", b"data", false)]);
+        let oid = fixture.run_at(fixture.work(), ["rev-parse", "HEAD:ks.toml"]);
+        let mut cache = fixture.cache().0;
+        cache.path = fixture.work().join(".git");
+        let (shard, rest) = oid.trim().split_at(2);
+        fs::rename(
+            cache.path.join("objects").join(shard).join(rest),
+            fixture.work().join("moved-blob"),
+        )
+        .unwrap();
+
+        let blob = cache.read_blob(&commit, "ks.toml", 10);
+        assert!(
+            matches!(blob, Err(GitError::CacheChanged { .. })),
+            "{blob:?}"
+        );
+        let tree = read_entries(&cache, &commit, None, &Limits::default());
+        assert!(
+            matches!(tree, Err(ReadError::Git(GitError::CacheChanged { .. }))),
+            "{tree:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_a_repository_deleted_during_blob_and_tree_reads() {
+        use crate::git::reader::{Limits, read_entries};
+        use crate::output::diagnostic::Diagnostic;
+
+        for read_tree in [false, true] {
+            let fixture = Fixture::new();
+            let commit = fixture.commit_files(&[("ks.toml", b"data", false)]);
+            fixture.publish();
+            let (mut cache, url) = fixture.cache();
+            cache.ensure_commit(&url, &commit).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let shim = dir.path().join("git");
+            crate::exec_support::write_executable(
+                &shim,
+                "#!/bin/sh\nset -eu\n[ \"$#\" -gt 0 ] || exit 0\ncase \" $* \" in *' --version '*) echo 'git version 2.40.0'; exit 0;; esac\nrepo=$PWD\ncd /\n/bin/rm -r -- \"$repo\"\nexit 1\n",
+            );
+            cache.git = cache.git.with_executable(shim);
+            let error = if read_tree {
+                Diagnostic::from(
+                    read_entries(&cache, &commit, None, &Limits::default()).unwrap_err(),
+                )
+            } else {
+                Diagnostic::from(cache.read_blob(&commit, "ks.toml", 10).unwrap_err())
+            };
+            assert_eq!(
+                error.headline,
+                "the package cache changed while ks was reading it"
+            );
+            assert_eq!(
+                error.causes,
+                [format!(
+                    "another ks command (for example ks cache clean) changed {}",
+                    cache.path().display()
+                )]
+            );
+            assert_eq!(error.help, ["run `ks lock` again"]);
+        }
+    }
 
     #[test]
     fn reads_only_the_requested_commit_blob_within_the_limit() {

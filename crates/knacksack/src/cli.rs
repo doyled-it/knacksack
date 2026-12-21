@@ -1,6 +1,10 @@
 use clap::{ArgAction, ArgGroup, Parser, Subcommand, ValueEnum, builder::Styles, error::ErrorKind};
 
-use crate::output::colour::ColorChoice;
+use crate::{
+    manifest::DependencySpec,
+    output::{colour::ColorChoice, sanitize, theme::Theme},
+    sync::edit::{Add, Operation},
+};
 
 fn parse_agent(name: &str) -> Result<crate::agents::Agent, &'static str> {
     use crate::agents::Agent;
@@ -80,16 +84,27 @@ impl Cli {
             && args.pkg.len() != 1
             && (args.git.is_some()
                 || args.subdir.is_some()
-                || args.marketplace.is_some()
                 || args.registry.is_some()
                 || args.path.is_some()
                 || args.rev.is_some()
                 || args.branch.is_some()
                 || args.tag.is_some())
         {
+            let mut example = Operation::Add(Add {
+                specs: &args.pkg[..1],
+                overrides: &args.overrides(),
+            })
+            .invocation(false);
+            if self.global {
+                example.insert_str("ks".len(), " -g");
+            }
+            let example = sanitize::text(&example);
+            let help = Theme::coloured(0).paint(Theme::help_label(), "help");
             return Err(command.error(
                 ErrorKind::ArgumentConflict,
-                "source and pin options require exactly one package",
+                format!(
+                    "source and pin options require exactly one package\n  {help}: run one command per package, for example `{example}`"
+                ),
             ));
         }
         Ok(self)
@@ -139,6 +154,8 @@ fn help_section(name: &str) -> &'static str {
           group(ArgGroup::new("pin").args(["rev", "branch", "tag"])))]
 pub(crate) struct AddArgs {
     /// Package names with optional semver requirements.
+    ///
+    /// Several packages can share one marketplace.
     #[arg(required = true, value_name = "SPEC", value_parser = crate::sync::edit::parse_spec)]
     pub pkg: Vec<(String, Option<semver::VersionReq>)>,
     /// Read from this Git repository.
@@ -147,8 +164,8 @@ pub(crate) struct AddArgs {
     /// Read the package from this repository subdirectory.
     #[arg(long)]
     pub subdir: Option<String>,
-    /// Read from this declared marketplace.
-    #[arg(long)]
+    /// Read all packages from one marketplace, or declare it with ALIAS=URL.
+    #[arg(long, value_name = "ALIAS[=URL]")]
     pub marketplace: Option<String>,
     /// Read the full registry package name.
     #[arg(long, value_name = "OWNER/NAME")]
@@ -165,14 +182,14 @@ pub(crate) struct AddArgs {
     /// Pin this tag.
     #[arg(long)]
     pub tag: Option<String>,
-    /// Exclude a package part. Use hook:<event> (snake_case), mcp:<name>,
+    /// Exclude a part from every package. Use hook:<event> (snake_case), mcp:<name>,
     /// lsp:<name>, monitor:<name>, module:<path>, or setting:<name>.
     /// For containers, use skills/<name>, commands/<name>, agents/<name>,
     /// hooks, commands, or agents.
     /// Repeat to exclude more parts.
     #[arg(long, value_name = "PART")]
     pub without: Vec<String>,
-    /// Record the agents targeted by the dependency.
+    /// Record the target agents for every package.
     #[arg(long, value_delimiter = ',', value_parser = parse_agent)]
     pub agent: Vec<crate::agents::Agent>,
     /// Confirm the listed executable parts without a prompt.
@@ -181,6 +198,24 @@ pub(crate) struct AddArgs {
     /// Skip the online registry safety check for locked packages.
     #[arg(long)]
     pub skip_registry_check: bool,
+}
+
+impl AddArgs {
+    pub(crate) fn overrides(&self) -> DependencySpec {
+        DependencySpec {
+            git: self.git.clone(),
+            subdir: self.subdir.clone(),
+            marketplace: self.marketplace.clone(),
+            registry: self.registry.clone(),
+            path: self.path.clone(),
+            rev: self.rev.clone(),
+            branch: self.branch.clone(),
+            tag: self.tag.clone(),
+            without: self.without.clone(),
+            agents: self.agent.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -511,5 +546,47 @@ mod tests {
         assert!(!globals.locked);
         assert!(!globals.global);
         assert_eq!(globals.color, ColorChoice::Auto);
+    }
+
+    #[test]
+    fn marketplace_alias_and_declaration_accept_several_specs() {
+        for marketplace in ["team", "team=https://example.org/team/skills"] {
+            Cli::try_parse_from(["ks", "add", "--marketplace", marketplace, "a@^1", "b"])
+                .unwrap()
+                .validate(&mut Cli::command())
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn other_source_and_pin_options_require_one_spec() {
+        use clap::error::ErrorKind;
+
+        for (flag, value) in [
+            ("--git", "https://example.org/team/skills"),
+            ("--subdir", "plugins/a"),
+            ("--registry", "team/a"),
+            ("--path", "./plugins/a"),
+            ("--rev", "abc"),
+            ("--branch", "main"),
+            ("--tag", "v1.0.0"),
+        ] {
+            for marketplace in [
+                None,
+                Some("team"),
+                Some("team=https://example.org/team/skills"),
+            ] {
+                let mut args = vec!["ks", "add", "a", "b", flag, value];
+                if let Some(marketplace) = marketplace {
+                    args.extend(["--marketplace", marketplace]);
+                }
+                let Err(error) =
+                    Cli::try_parse_from(&args).and_then(|cli| cli.validate(&mut Cli::command()))
+                else {
+                    panic!("accepted {args:?}");
+                };
+                assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{args:?}");
+            }
+        }
     }
 }

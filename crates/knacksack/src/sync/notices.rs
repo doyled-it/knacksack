@@ -1,20 +1,135 @@
 //! Warnings a sync prints after it changes an agent, worded for people.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use crate::{
-    agents::{Agent, Desired, DesiredPackage, RestartCode, marker::OwnedPackage},
+    agents::{
+        Agent, Desired, DesiredPackage, RestartCode, build::commands_after_without,
+        codex::supports_hook_command, marker::OwnedPackage,
+    },
+    git::Git,
     lock::{Approval, Lock, LockedPackage},
-    output::diagnostic::Diagnostic,
+    marketplace::folder,
+    output::{diagnostic::Diagnostic, sanitize},
+    source::SourceId,
 };
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum ChangeKind {
+    Added,
+    Updated,
+    Removed,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct PackageChange {
+    pub name: String,
+    pub kind: ChangeKind,
+    pub version: Option<semver::Version>,
+}
+
+pub(crate) type PackageChanges = BTreeMap<PackageChange, Vec<Agent>>;
+
+pub(crate) const LOAD_CHANGES: &str = "to load the changes";
+pub(crate) const STOP_REMOVED: &str = "to stop the removed plugins";
+
+pub(super) fn ignored_marketplace_files(
+    git: &Git,
+    base: &Path,
+    lock: &Lock,
+    installing: &BTreeSet<String>,
+    verbose: bool,
+) -> Vec<Diagnostic> {
+    let mut notices = Vec::new();
+    let mut checked = BTreeSet::new();
+    for record in &lock.path_marketplaces {
+        let Ok(identity) = SourceId::marketplace_path(&record.path) else {
+            continue;
+        };
+        let subdirs: Vec<_> = lock
+            .packages
+            .iter()
+            .filter(|package| {
+                package.via.as_deref() == Some(identity.as_str())
+                    && installing.contains(&package.name)
+            })
+            .filter_map(|package| folder::plugin_subdir(&identity, &package.source))
+            .collect();
+        if subdirs.is_empty() || !checked.insert(identity) {
+            continue;
+        }
+        let Ok(directory) = folder::directory(base, &record.path) else {
+            continue;
+        };
+        if !directory
+            .ancestors()
+            .any(|parent| parent.join(".git").symlink_metadata().is_ok())
+        {
+            continue;
+        }
+        let output = git
+            .ignored_files(&directory, &subdirs)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())
+            });
+        let output = match output {
+            Ok(output) => output,
+            Err(reason) => {
+                notices.push(
+                    Diagnostic::warning(format!(
+                        "could not count Git-ignored files in marketplace `{}`",
+                        sanitize::text(&record.path)
+                    ))
+                    .cause(sanitize::text(&reason).into_owned()),
+                );
+                continue;
+            }
+        };
+        let files: BTreeSet<_> = output
+            .split_terminator('\0')
+            .filter(|file| {
+                subdirs.iter().any(|subdir| {
+                    let relative = if *subdir == "." {
+                        Some(*file)
+                    } else {
+                        file.strip_prefix(subdir)
+                            .and_then(|rest| rest.strip_prefix('/'))
+                    };
+                    relative.is_some_and(|relative| {
+                        relative != "ks.lock" && !relative.split('/').any(|part| part == ".git")
+                    })
+                })
+            })
+            .collect();
+        let count = files.len();
+        if count > 0 {
+            let noun = if count == 1 { "file" } else { "files" };
+            let mut warning = Diagnostic::warning(format!(
+                "{count} Git-ignored {noun} will be installed from marketplace `{}`",
+                sanitize::text(&record.path)
+            ));
+            if verbose {
+                warning.causes.extend(
+                    files
+                        .into_iter()
+                        .take(20)
+                        .map(|file| sanitize::text(file).into_owned()),
+                );
+            }
+            notices.push(warning);
+        }
+    }
+    notices
+}
 
 /// Ask for one restart of one agent. The `previous version` cause appears only when a
 /// executable part that was already installed changed or went away for this agent.
 pub(super) fn restart(agent: Agent, executable_replaced: Option<RestartCode>) -> Diagnostic {
-    let warning = Diagnostic::warning(format!(
-        "restart {} to load the changes",
-        agent.display_name()
-    ));
+    let warning = Diagnostic::warning(format!("restart {} {LOAD_CHANGES}", agent.display_name()));
     if let Some(code) = executable_replaced {
         warning
             .cause(code.cause())
@@ -24,18 +139,69 @@ pub(super) fn restart(agent: Agent, executable_replaced: Option<RestartCode>) ->
     }
 }
 
+pub(crate) fn restart_after_removal(agent: Agent) -> Diagnostic {
+    Diagnostic::warning(format!("restart {} {STOP_REMOVED}", agent.display_name()))
+}
+
+pub(super) fn hooks_in_multiple_files(package: &DesiredPackage, verbose: bool) -> Diagnostic {
+    let count = package.parts.hooks.len();
+    let mut warning = Diagnostic::warning(format!(
+        "{count} hooks in {} do not run on Codex",
+        package.name
+    ))
+    .cause("Codex skips the entire plugin because its hooks use multiple files")
+    .help("move the hooks to one file and run `ks lock`");
+    if verbose {
+        warning
+            .causes
+            .extend(package.parts.hooks.iter().map(|hook| hook.id.clone()));
+    }
+    warning
+}
+
+pub(super) fn unavailable_codex_hooks(
+    codex: &[DesiredPackage],
+    claude: &[DesiredPackage],
+) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
+    let mut unavailable = BTreeMap::new();
+    for package in codex.iter().filter(|package| {
+        !package.parts.hooks.is_empty() && !claude.iter().any(|other| other.name == package.name)
+    }) {
+        let commands = commands_after_without(&package.tree, &package.without)?;
+        let supported: BTreeSet<_> = commands
+            .into_iter()
+            .filter(supports_hook_command)
+            .map(|command| command.part.id)
+            .collect();
+        let ids: BTreeSet<_> = package
+            .parts
+            .hooks
+            .iter()
+            .filter(|hook| !supported.contains(&hook.id))
+            .map(|hook| hook.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            unavailable.insert(package.name.clone(), ids);
+        }
+    }
+    Ok(unavailable)
+}
+
 /// Whether an installed executable part of this agent had its definition or code
 /// changed, or was removed. The part digests in the two locks decide, so a skills-only
 /// update leaves the previous executable part where it was. A first install has no previous version,
 /// and a changed powers declaration does not replace the program.
-pub(super) fn executable_replaced(
+pub(super) fn executable_replaced<'a>(
     previous: &Lock,
     current: &Lock,
-    before: &[OwnedPackage],
+    before: impl IntoIterator<Item = &'a OwnedPackage>,
     mut runs: impl FnMut(&LockedPackage, &Approval) -> bool,
 ) -> Option<RestartCode> {
     let mut code = None;
-    for owned in before.iter().filter(|owned| owned.has_executable_parts) {
+    for owned in before
+        .into_iter()
+        .filter(|owned| owned.has_executable_parts)
+    {
         let Some(old) = previous
             .packages
             .iter()

@@ -4,22 +4,31 @@
 //! gets its own process group but can still inherit a controlling terminal.
 //! SSH_ASKPASS_REQUIRE=never and null stdin apply in either case.
 
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::{ExitCode, output::diagnostic::Diagnostic};
 
+use super::FetchUrl;
+
+mod objects;
+#[cfg(all(test, unix))]
+mod ref_tests;
+
 pub(super) const POLL: Duration = Duration::from_millis(10);
-const STDOUT_CAP: usize = 32 * 1024 * 1024;
+const REMOTE_PROBE_WORKERS: usize = 4;
+pub(super) const STDOUT_CAP: usize = 32 * 1024 * 1024;
 const STDERR_CAP: usize = 128 * 1024;
 const TREE_RECORD_LIMIT: &str = "ls-tree record count";
+pub(crate) const CACHE_READ_RETRY: &str = "run `ks lock` again";
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 const PIPE_DRAIN: Duration = Duration::from_millis(100);
 static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -81,6 +90,8 @@ pub struct Git {
     deadline: Option<Instant>,
     env: Option<GitEnv>,
     version: Option<Arc<Mutex<bool>>>,
+    remote_refs: Option<Arc<RemoteRefs>>,
+    objects: Option<Arc<objects::ObjectCache>>,
     #[cfg(test)]
     executable: PathBuf,
 }
@@ -92,6 +103,8 @@ impl Default for Git {
             deadline: None,
             env: None,
             version: None,
+            remote_refs: None,
+            objects: None,
             #[cfg(test)]
             executable: PathBuf::from("git"),
         }
@@ -99,6 +112,111 @@ impl Default for Git {
 }
 
 impl Git {
+    pub(crate) fn remote_probe_parallelism(&self) -> usize {
+        if self.remote_refs.is_some() {
+            REMOTE_PROBE_WORKERS
+        } else {
+            8
+        }
+    }
+
+    pub(crate) fn warm_remote_refs(&self, urls: impl IntoIterator<Item = FetchUrl>) {
+        let urls: BTreeMap<_, _> = urls
+            .into_iter()
+            .map(|url| (url.as_arg().to_owned(), url))
+            .collect();
+        let workers = urls.len().min(REMOTE_PROBE_WORKERS);
+        let queue = Mutex::new(urls.into_values());
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let url = queue.lock().expect("remote probe queue").next();
+                        let Some(url) = url else {
+                            break;
+                        };
+                        // The caller handles failures with its own budget and diagnostic.
+                        let _ = self.advertised_refs(&url);
+                    }
+                });
+            }
+        });
+    }
+
+    pub(crate) fn memoize_objects(mut self) -> Self {
+        self.objects = Some(Arc::default());
+        self
+    }
+
+    pub(crate) fn memoize_remote_refs(mut self) -> Self {
+        self.remote_refs = Some(Arc::default());
+        self
+    }
+
+    pub(super) fn advertised_refs(&self, url: &FetchUrl) -> Result<Option<Arc<[u8]>>, GitError> {
+        let Some(refs) = &self.remote_refs else {
+            return Ok(None);
+        };
+        let entry = refs
+            .0
+            .lock()
+            .expect("remote refs cache")
+            .entry(url.as_arg().to_owned())
+            .or_default()
+            .clone();
+        let started = Instant::now();
+        let mut snapshot = loop {
+            let remaining = self
+                .timeout
+                .saturating_sub(started.elapsed())
+                .min(self.deadline_remaining().unwrap_or(Duration::MAX));
+            if remaining.is_zero() {
+                return Err(GitError::Timeout {
+                    command: "git ls-remote".into(),
+                    duration: self.timeout,
+                });
+            }
+            match entry.try_lock() {
+                Ok(snapshot) => break snapshot,
+                Err(TryLockError::WouldBlock) => thread::sleep(POLL.min(remaining)),
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err(GitError::InvalidOutput(
+                        "remote ref discovery was interrupted",
+                    ));
+                }
+            }
+        };
+        if let Some(snapshot) = &*snapshot {
+            return Ok(match snapshot {
+                RefAdvertisement::Refs(bytes) => Some(Arc::clone(bytes)),
+                RefAdvertisement::TooLarge => None,
+            });
+        }
+        let args = [
+            OsStr::new("ls-remote"),
+            OsStr::new("--symref"),
+            OsStr::new("--"),
+            url.as_arg(),
+            OsStr::new("HEAD"),
+            OsStr::new("refs/heads/*"),
+            OsStr::new("refs/tags/*"),
+        ];
+        match self.run_outside(&args, url.is_local()) {
+            Ok(bytes) => {
+                let bytes: Arc<[u8]> = bytes.into();
+                *snapshot = Some(RefAdvertisement::Refs(Arc::clone(&bytes)));
+                Ok(Some(bytes))
+            }
+            // A large repository can still satisfy a narrow ref lookup.
+            Err(GitError::OutputLimit("stdout")) => {
+                *snapshot = Some(RefAdvertisement::TooLarge);
+                Ok(None)
+            }
+            Err(GitError::OutputLimit(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -174,6 +292,21 @@ impl Git {
         cap: usize,
         max_entries: usize,
     ) -> Result<Vec<u8>, GitError> {
+        match &self.objects {
+            Some(cache) => cache.tree(cwd, args, cap, max_entries, || {
+                self.capture_tree(cwd, args, cap, max_entries)
+            }),
+            None => self.capture_tree(cwd, args, cap, max_entries),
+        }
+    }
+
+    fn capture_tree(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        cap: usize,
+        max_entries: usize,
+    ) -> Result<Vec<u8>, GitError> {
         self.check_version()?;
         let capture = Capture::default();
         let reader = capture.clone();
@@ -200,6 +333,25 @@ impl Git {
         self.check_version()?;
         let scratch = Scratch::new()?;
         self.capture(Location::Outside(&scratch.0), args, local, STDOUT_CAP)
+    }
+
+    /// List ignored untracked files relative to the working directory.
+    pub(crate) fn ignored_files(&self, root: &Path, subdirs: &[&str]) -> Result<Vec<u8>, GitError> {
+        let git = self.clone().with_timeout(Duration::from_secs(2));
+        git.check_version()?;
+        let mut args = vec![
+            "-c",
+            "core.fsmonitor=false",
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
+        args.extend_from_slice(subdirs);
+        git.capture(Location::Worktree(root), &args, false, STDOUT_CAP)
     }
 
     /// Read a file from a commit relative to a working directory in the repository.
@@ -299,15 +451,21 @@ impl Git {
         &self,
         cwd: &Path,
         input: Vec<u8>,
-        read: impl FnOnce(ChildStdout) -> Result<T, GitError> + Send + 'static,
+        read: impl FnOnce(&mut BufReader<ChildStdout>) -> Result<T, GitError> + Send + 'static,
     ) -> Result<T, GitError> {
         self.check_version()?;
+        if let Some(cache) = &self.objects
+            && let Some(entry) = cache.session(cwd)
+        {
+            crate::progress::git(Some("cat-file"));
+            return objects::request(self, cwd, &entry, input, read);
+        }
         self.execute(
             Location::Bare(cwd),
             &["cat-file", "--batch"],
             false,
             Some(input),
-            read,
+            move |stdout| read(&mut BufReader::new(stdout)),
             None,
         )
     }
@@ -329,6 +487,39 @@ impl Git {
                 duration: self.timeout,
             });
         }
+        let started = Instant::now();
+        let mut child = self.spawn(location, args, local, input.is_some())?;
+        let stdout = child.child.stdout.take().expect("stdout was piped");
+        let stderr = child.child.stderr.take().expect("stderr was piped");
+        let stderr_capture = Capture::default();
+        let stderr_reader = stderr_capture.clone();
+        let stdout = background(move || read(stdout));
+        let stderr = background(move || stderr_reader.read(stderr, STDERR_CAP, "stderr"));
+        let stdin = input.map(|bytes| {
+            let mut stdin = child.child.stdin.take().expect("stdin was piped");
+            background(move || stdin.write_all(&bytes).map_err(GitError::Io))
+        });
+        let pipes = Pipes {
+            stdout,
+            stderr,
+            stdin,
+            partial,
+            stderr_capture,
+        };
+        let result = self.wait(&mut child, started, argv, pipes);
+        if !child.cleaned {
+            child.terminate()?;
+        }
+        result
+    }
+
+    fn spawn<S: AsRef<OsStr>>(
+        &self,
+        location: Location<'_>,
+        args: &[S],
+        local: bool,
+        piped_stdin: bool,
+    ) -> Result<Running, GitError> {
         let mut command = system_command(self.executable());
 
         if let Some(env) = &self.env {
@@ -353,7 +544,6 @@ impl Git {
         } else {
             "https:ssh"
         };
-        let started = Instant::now();
         let child = command
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -372,7 +562,7 @@ impl Git {
                 "gc.auto=0",
             ])
             .args(args)
-            .stdin(if input.is_some() {
+            .stdin(if piped_stdin {
                 Stdio::piped()
             } else {
                 Stdio::null()
@@ -384,32 +574,10 @@ impl Git {
                 io::ErrorKind::NotFound => GitError::MissingGit,
                 _ => GitError::Io(error),
             })?;
-        let mut child = Running {
+        Ok(Running {
             child,
             cleaned: false,
-        };
-        let stdout = child.child.stdout.take().expect("stdout was piped");
-        let stderr = child.child.stderr.take().expect("stderr was piped");
-        let stderr_capture = Capture::default();
-        let stderr_reader = stderr_capture.clone();
-        let stdout = background(move || read(stdout));
-        let stderr = background(move || stderr_reader.read(stderr, STDERR_CAP, "stderr"));
-        let stdin = input.map(|bytes| {
-            let mut stdin = child.child.stdin.take().expect("stdin was piped");
-            background(move || stdin.write_all(&bytes).map_err(GitError::Io))
-        });
-        let pipes = Pipes {
-            stdout,
-            stderr,
-            stdin,
-            partial,
-            stderr_capture,
-        };
-        let result = self.wait(&mut child, started, argv, pipes);
-        if !child.cleaned {
-            child.terminate()?;
-        }
-        result
+        })
     }
 
     fn executable(&self) -> &OsStr {
@@ -510,6 +678,22 @@ impl Git {
             }
             thread::sleep(POLL);
         }
+    }
+}
+
+enum RefAdvertisement {
+    Refs(Arc<[u8]>),
+    TooLarge,
+}
+
+type RefSnapshot = Arc<Mutex<Option<RefAdvertisement>>>;
+
+#[derive(Default)]
+struct RemoteRefs(Mutex<BTreeMap<OsString, RefSnapshot>>);
+
+impl fmt::Debug for RemoteRefs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoteRefs").finish_non_exhaustive()
     }
 }
 
@@ -961,9 +1145,16 @@ pub enum GitError {
     LockTimeout {
         path: PathBuf,
     },
+    CacheChanged {
+        path: PathBuf,
+    },
     OutputLimit(&'static str),
     Io(io::Error),
     Termination(io::Error),
+    BatchCleanup {
+        request: Box<GitError>,
+        cleanup: Box<GitError>,
+    },
     CommandFailed {
         command: String,
         status: ExitStatus,
@@ -1001,9 +1192,13 @@ impl fmt::Display for GitError {
                 "timed out waiting for Git cache lock at {}",
                 path.display()
             ),
+            Self::CacheChanged { .. } => {
+                f.write_str("the package cache changed while ks was reading it")
+            }
             Self::OutputLimit(stream) => write!(f, "Git {stream} exceeded the output limit"),
             Self::Io(_) => f.write_str("Git I/O failed"),
             Self::Termination(_) => f.write_str("could not stop the Git process tree"),
+            Self::BatchCleanup { request, .. } => fmt::Display::fmt(request, f),
             Self::CommandFailed {
                 command, status, ..
             } => write!(f, "`{command}` failed ({status})"),
@@ -1035,6 +1230,7 @@ impl std::error::Error for GitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) | Self::Termination(error) => Some(error),
+            Self::BatchCleanup { request, .. } => Some(request.as_ref()),
             _ => None,
         }
     }
@@ -1066,6 +1262,10 @@ impl From<GitError> for Diagnostic {
                 "another process holds the Git cache lock".into(),
                 "wait for the other operation to finish and retry".into(),
             ),
+            GitError::CacheChanged { path } => (
+                format!("another ks command (for example ks cache clean) changed {}", path.display()),
+                CACHE_READ_RETRY.into(),
+            ),
             GitError::OutputLimit(stream) => (
                 format!("the {stream} exceeded the maximum size Knacksack accepts"),
                 "select a smaller source or check whether the remote emits excessive output".into(),
@@ -1078,6 +1278,13 @@ impl From<GitError> for Diagnostic {
                 error.to_string(),
                 "check the system process tools and stop any leftover Git or SSH processes before retrying".into(),
             ),
+            GitError::BatchCleanup { request, cleanup } => {
+                let detail = match *cleanup {
+                    GitError::Termination(error) => format!("could not stop the Git process tree: {error}"),
+                    other => other.to_string(),
+                };
+                return Self::from(*request).cause(detail);
+            }
             GitError::CommandFailed { status, stderr, access_command, .. } => (
                 if stderr.is_empty() { format!("Git exited with {status} and no error message") } else { stderr },
                 access_command.map_or_else(

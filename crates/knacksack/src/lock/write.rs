@@ -37,6 +37,14 @@ impl fmt::Display for Lock {
             string_field(out, "checksum", &entry.checksum.to_string())?;
         }
 
+        let mut path_marketplaces: Vec<_> = self.path_marketplaces.iter().collect();
+        path_marketplaces.sort_unstable_by_key(|entry| entry.path.as_str());
+        for entry in path_marketplaces {
+            writeln!(out, "\n[[path-marketplace]]")?;
+            string_field(out, "path", &entry.path)?;
+            string_field(out, "checksum", &entry.checksum.to_string())?;
+        }
+
         let mut packages: Vec<_> = self.packages.iter().collect();
         packages.sort_unstable_by_key(|pkg| (pkg.name.as_str(), pkg.source.as_str()));
         for pkg in packages {

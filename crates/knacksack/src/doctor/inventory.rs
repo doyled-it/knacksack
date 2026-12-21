@@ -13,7 +13,7 @@ use crate::{
     source::SourceId,
 };
 
-use super::{Doctor, Finding, Selected, Severity, ks, shell_arg};
+use super::{Doctor, Finding, NativeDuplicate, Selected, Severity, ks, shell_arg};
 
 pub(super) fn settings_paths(env: &AgentEnv, agent: Agent, project: Option<&Path>) -> Vec<PathBuf> {
     match agent {
@@ -139,6 +139,15 @@ pub(super) fn collect(
             return;
         }
     };
+    if let Some(note) = native.remote_catalog_note() {
+        findings.push(Finding::new(
+            "native_inventory_note",
+            Severity::Note,
+            Some(agent),
+            None,
+            Diagnostic::note(note),
+        ));
+    }
     findings.extend(native.warnings.into_iter().map(|diagnostic| {
         Finding::new(
             "native_inventory_warning",
@@ -148,7 +157,7 @@ pub(super) fn collect(
             diagnostic,
         )
     }));
-    native_plugins(agent, &native.plugins, doctor.verbose, findings);
+    native_plugins(agent, &native.plugins, doctor, findings);
     let mut checked_other_projects = BTreeMap::new();
     for plugin in native.plugins.iter().filter(|plugin| !plugin.enabled) {
         let root = plugin
@@ -257,7 +266,7 @@ pub(super) fn collect(
 fn native_plugins(
     agent: Agent,
     plugins: &[NativePlugin],
-    verbose: bool,
+    doctor: &Doctor<'_>,
     findings: &mut Vec<Finding>,
 ) {
     if plugins.is_empty() {
@@ -270,18 +279,29 @@ fn native_plugins(
         if count == 1 { "plugin" } else { "plugins" }
     ))
     .help("`ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations");
-    if verbose {
-        diagnostic
-            .causes
-            .extend(plugins.iter().map(|plugin| match &plugin.project {
-                Some(project) => format!(
-                    "{} ({}, {})",
-                    plugin.key,
-                    plugin.scope.as_str(),
-                    project.display()
-                ),
-                None => format!("{} ({})", plugin.key, plugin.scope.as_str()),
-            }));
+    if doctor.verbose {
+        diagnostic.causes.extend(plugins.iter().map(|plugin| {
+            let scope = plugin.scope.as_str();
+            let key = &plugin.key;
+            let project = plugin
+                .project
+                .as_ref()
+                .map_or_else(String::new, |project| format!(", {}", project.display()));
+            if doctor.json {
+                return format!("{key} ({scope}{project})");
+            }
+            let source = match (&plugin.read_from_folder, &plugin.marketplace_source) {
+                (Some(path), _) | (_, Some(NativeSource::Local { path })) => {
+                    format!("the local folder {}", path.display())
+                }
+                (_, Some(NativeSource::Git { url, .. })) => format!("Git {url}"),
+                _ => format!("marketplace {}", plugin.marketplace),
+            };
+            format!(
+                "{key} ({scope} scope{project}), installed from {source}, {}",
+                plugin.installed_version_label()
+            )
+        }));
     }
     findings.push(Finding::new(
         "native_plugins",
@@ -385,9 +405,8 @@ fn native_duplicate(
     } else {
         "the same name is installed outside ks and in ks"
     };
-    let fix = if different {
-        ks(scope, "remove", &format!(" {}", package.name))
-    } else {
+    let remove = ks(scope, "remove", &format!(" {}", package.name));
+    let adopt = (!different).then(|| {
         let global = if native.scope == NativeScope::User {
             " -g"
         } else {
@@ -397,24 +416,31 @@ fn native_duplicate(
         if let Some(project) = &native.project {
             command.push_str(&format!(" from `{}`", project.display()));
         }
-        format!(
-            "{command} or {}",
-            ks(scope, "remove", &format!(" {}", package.name))
-        )
-    };
-    findings.push(Finding::new(
+        command
+    });
+    let fix = adopt
+        .as_ref()
+        .map_or_else(|| remove.clone(), |adopt| format!("{adopt} or {remove}"));
+    let agent = adapter.agent();
+    let mut finding = Finding::new(
         "duplicate_plugin",
         Severity::Warning,
-        Some(adapter.agent()),
+        Some(agent),
         Some(scope),
         Diagnostic::warning(if different {
-            format!("{} has {description}", adapter.agent().display_name())
+            format!("{} has {description}", agent.display_name())
         } else {
-            format!("in {}, {description}", adapter.agent().display_name())
+            format!("in {}, {description}", agent.display_name())
         })
         .cause(format!("{} and {}", native.key, package.plugin_key))
         .help(fix),
-    ));
+    );
+    finding.native_duplicate = adopt.map(|adopt| NativeDuplicate {
+        agent,
+        adopt,
+        remove,
+    });
+    findings.push(finding);
 }
 
 fn scoped_duplicates(
@@ -473,5 +499,162 @@ fn scoped_duplicates(
                 ks(&ScopeId::global(), "remove", &format!(" {}", package.name))
             )),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{agents::fixture_plugin, output::theme::Theme, store::Store};
+
+    #[cfg(unix)]
+    fn codex_machine_inventory(catalogs: &str, fail: bool) -> Vec<Finding> {
+        use crate::agents::{
+            codex::CodexAdapter,
+            env::{CommandOutput, FakeRunner, RunError},
+        };
+        use std::sync::Arc;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FakeRunner::new());
+        let mut env = AgentEnv::new(
+            scratch.path().join("home"),
+            scratch.path().join("state"),
+            runner.clone(),
+        );
+        crate::exec_support::write_executable(&scratch.path().join("codex"), "#!/bin/sh\nexit 0\n");
+        env.path = Some(scratch.path().as_os_str().to_owned());
+        let queue = |args: &[&str], stdout: &str| {
+            runner.push(
+                "codex",
+                args,
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: stdout.into(),
+                    stderr: String::new(),
+                }),
+            );
+        };
+        queue(&["--version"], "0.170.0");
+        queue(&["plugin", "marketplace", "list", "--json"], catalogs);
+        if fail {
+            runner.push(
+                "codex",
+                &["plugin", "list", "--json", "--marketplace=broken"],
+                Err(RunError::TimedOut { secs: 30 }),
+            );
+        } else {
+            queue(
+                &["plugin", "list", "--json", "--marketplace=local"],
+                r#"{"installed":[]}"#,
+            );
+        }
+        Doctor {
+            env: &env,
+            adapters: &[&CodexAdapter],
+            store: &Store::open(scratch.path()).unwrap(),
+            global_lock: None,
+            global_root: None,
+            verbose: false,
+            json: false,
+            interactive: false,
+        }
+        .machine(None)
+        .findings
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_a_marketplace_inventory_failure_once() {
+        let findings = codex_machine_inventory(r#"{"marketplaces":[{"name":"broken"}]}"#, true);
+        let failures: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.id == "native_inventory_failed")
+            .collect();
+        assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0]
+                .fix
+                .iter()
+                .any(|help| help.contains("codex plugin marketplace list --json"))
+        );
+        let output = serde_json::to_string(&failures[0]).unwrap();
+        assert_eq!(output.matches("broken").count(), 1, "{output}");
+        assert!(
+            output.contains("command timed out after 30 seconds"),
+            "{output}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_remote_catalogs_as_one_note() {
+        let findings = codex_machine_inventory(
+            r#"{"marketplaces":[{"name":"hosted-catalog","marketplaceSource":{"sourceType":"api"}},{"name":"local"}]}"#,
+            false,
+        );
+        let notes: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.headline.contains("remote catalog"))
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].severity, Severity::Note);
+        assert_eq!(
+            notes[0].headline,
+            "Codex remote catalog plugins are not checked: hosted-catalog."
+        );
+    }
+
+    #[test]
+    fn rehearsal_verbose_inventory_labels_git_and_folder_sources() {
+        let scratch = tempfile::tempdir().unwrap();
+        let env = AgentEnv::new(
+            scratch.path().join("home"),
+            scratch.path().join("state"),
+            std::sync::Arc::new(crate::agents::env::RealRunner),
+        );
+        let store = Store::open(scratch.path()).unwrap();
+        let doctor = Doctor {
+            env: &env,
+            adapters: &[],
+            store: &store,
+            global_lock: None,
+            global_root: None,
+            verbose: true,
+            json: false,
+            interactive: false,
+        };
+        let git = NativePlugin {
+            marketplace_source: Some(NativeSource::Git {
+                url: "https://example.org/git".into(),
+                ref_: None,
+                subdir: None,
+            }),
+            ..fixture_plugin("git-demo")
+        };
+        let folder = NativePlugin {
+            marketplace_source: Some(NativeSource::Local {
+                path: "plugins".into(),
+            }),
+            ..fixture_plugin("folder-demo")
+        };
+        let mut findings = Vec::new();
+        native_plugins(Agent::Codex, &[git, folder], &doctor, &mut findings);
+        let mut out = Vec::new();
+        findings[0]
+            .diagnostic()
+            .render_labelled(&mut out, &Theme::plain(100), "note")
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                "note: 2 Codex plugins installed outside ks\n",
+                "  cause: git-demo@native (user scope), installed from Git https://example.org/git, installed version\n",
+                "         unknown\n",
+                "  cause: folder-demo@native (user scope), installed from the local folder plugins, installed version\n",
+                "         unknown\n",
+                "  help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations\n",
+            )
+        );
     }
 }

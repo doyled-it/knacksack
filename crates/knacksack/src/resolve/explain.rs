@@ -8,7 +8,7 @@ use pubgrub::{
 use semver::Version;
 
 use super::{
-    catalog::CatalogError,
+    catalog::{CatalogError, FOLDER_ENTRY_CAUSE},
     model::Pin,
     solve::{EdgeFact, NoSolution, Pkg, Reason, SolveError, Warning},
     version::{CommitId, Set, V, range_for_candidates, range_of},
@@ -39,11 +39,20 @@ pub fn explain_with(error: &SolveError, verbose: bool) -> Diagnostic {
         SolveError::NoSolution(details) => explain_failure(details, verbose),
         SolveError::Catalog { error, fetch } => {
             let (source, message) = match error {
+                CatalogError::Diagnostic(diagnostic) => return diagnostic.clone(),
                 CatalogError::Source { source, message }
                 | CatalogError::Candidate {
                     source, message, ..
                 } => (source, message),
             };
+            if message.starts_with(FOLDER_ENTRY_CAUSE) {
+                return Diagnostic::new(
+                    "could not resolve a folder catalog dependency",
+                    ExitCode::Failure,
+                )
+                .cause(message)
+                .help(unavailable_help(source, message, None, false));
+            }
             if let Some(relative) = source.as_str().strip_prefix("path+") {
                 return super::path_catalog::path_package_diagnostic(relative, message);
             }
@@ -415,6 +424,9 @@ fn unavailable_help(
 ) -> String {
     if retryable {
         return RETRY_LOCK.into();
+    }
+    if message.starts_with(FOLDER_ENTRY_CAUSE) {
+        return "give the dependency a source or remove it from the folder catalog entry".into();
     }
     let file = message
         .split_once(": ")

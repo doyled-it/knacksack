@@ -96,7 +96,11 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
                 count(remote, "remote plugin")
             )),
         };
-        let count = findings.warnings.len();
+        let count = findings
+            .warnings
+            .iter()
+            .filter(|finding| !finding.diagnostic.is_note)
+            .count();
         if count > 0 {
             let noun = if count == 1 { "warning" } else { "warnings" };
             status = status.detail(format!("{count} {noun}"));
@@ -141,6 +145,9 @@ fn check_lock(
 
 fn finding_fields(finding: &Finding) -> Value {
     let mut fields = diagnostic_fields(&finding.diagnostic);
+    if finding.diagnostic.is_note {
+        fields["level"] = json!("note");
+    }
     if let Some(path) = &finding.plugin {
         fields["plugin"] = json!(path);
     }

@@ -88,8 +88,11 @@ fn piped_lock_keeps_status_and_json_streams_free_of_progress() {
 
     let normal = project.command().assert().success().stdout(is_empty());
     let stderr = String::from_utf8_lossy(&normal.get_output().stderr);
-    assert_eq!(stderr.lines().count(), 1, "{stderr}");
-    assert!(stderr.starts_with("Locked 1 package in "), "{stderr}");
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 3, "{stderr}");
+    assert!(lines[0].starts_with("Resolved 1 package in "), "{stderr}");
+    assert!(lines[1].starts_with("Locked 1 package in "), "{stderr}");
+    assert_eq!(lines[2], " + local");
     assert!(!stderr.contains('\r'), "{stderr:?}");
 
     project

@@ -64,6 +64,9 @@ impl Inputs {
     fn read(session: &Session) -> Result<Self, Diagnostic> {
         let lock_bytes = scope::lock_bytes(&session.paths.lock)?;
         let lock = lock_bytes.as_deref().map(Lock::parse).transpose()?;
+        if let Some(lock) = &lock {
+            crate::marketplace::folder::check_locked_directories(session.manifest_dir(), lock)?;
+        }
         let stamp = lock
             .as_ref()
             .zip(lock_bytes.as_deref())
@@ -84,9 +87,10 @@ impl Inputs {
 }
 
 fn execute(globals: &Globals, options: Options) -> Result<ResultSet, Diagnostic> {
-    let env = AgentEnv::from_process_with_real_runner()?;
+    let mut env = AgentEnv::from_process_with_real_runner()?;
     let cache = cache_dir(&StoreEnv::from_process())?;
     let store = Store::open(&cache)?;
+    env.store = Some(store.clone());
     let paths = scope::find_paths(globals, "doctor")?;
     let global = scope::find_paths(
         &Globals {
@@ -112,6 +116,7 @@ fn execute(globals: &Globals, options: Options) -> Result<ResultSet, Diagnostic>
         global_root: global.as_ref().and_then(|paths| paths.manifest.parent()),
         verbose: globals.verbose > 0,
         json: globals.json,
+        interactive: crate::output::sync::can_confirm(globals),
     };
     let session = paths
         .map(|paths| {
@@ -415,6 +420,7 @@ mod tests {
             global_root: Some(root),
             verbose: false,
             json: true,
+            interactive: false,
         };
         let manifest = root.join("ks.toml");
         let lock = root.join("ks.lock");

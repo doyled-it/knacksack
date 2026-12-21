@@ -60,6 +60,7 @@ Applications
 .codex/state_*
 .codex/thread_history_*
 .codex/models_cache.json
+.codex/history.jsonl
 .codex/tmp
 .claude.json
 .claude.json.lock
@@ -77,6 +78,7 @@ orca
 .claude/remote-settings.json
 .claude/remote-settings.json.synced-at
 .claude/remote-settings.json.signature.json
+.claude/policy-limits*
 .claude/shell-snapshots
 .claude/todos
 .claude/session-env
@@ -99,8 +101,6 @@ home_guard_snapshot() {
       echo "$(awk '/^\[/ {skip = ($0 ~ /^\[projects\./)} !skip' "$REAL_HOME/$f" | shasum -a 256 | cut -d' ' -f1)  $REAL_HOME/$f (without [projects.*] tables)" >> "$out"
     elif [ -f "$REAL_HOME/$f" ]; then shasum -a 256 "$REAL_HOME/$f" >> "$out"; else echo "absent $f" >> "$out"; fi
   done
-  # Other live Claude sessions drop .in_use/<pid> markers and sync folders under
-  # ~/.claude/plugins all day, so those three are left out of the count.
   for d in .claude/plugins .codex/plugins .agents; do
     if [ -d "$REAL_HOME/$d" ]; then
       echo "dir $d $(find "$REAL_HOME/$d" \( -name .in_use -o -name synced -o -name store \) -prune -o -print 2>/dev/null | wc -l | tr -d ' ') entries" >> "$out"
@@ -109,19 +109,24 @@ home_guard_snapshot() {
 }
 
 home_check() {
-  home_guard_snapshot "$SCRATCH/guard.after"
-  echo "--- agent config in the real home, before and after (expect identical) ---"
-  if diff "$SCRATCH/guard.before" "$SCRATCH/guard.after"; then echo "identical"; else echo "CHANGED"; fi
-  echo "--- files under $REAL_HOME newer than the stamp, minus other applications (expect none) ---"
+  echo "--- files under $REAL_HOME newer than the stamp (informational) ---"
   echo "pruned roots (relative to the home): $(echo "$HOME_NOISE" | tr '\n' ',')"
   set -- -path "$SCRATCH"
   while IFS= read -r n; do set -- "$@" -o -path "$REAL_HOME/$n"; done <<EOF
 $HOME_NOISE
 EOF
-  find "$REAL_HOME" \( "$@" \) -prune -o -newer "$SCRATCH/.stamp" -type f -print 2>&1
+  find "$REAL_HOME" \( "$@" -o -name .in_use \) -prune -o -newer "$SCRATCH/.stamp" -type f -print 2>&1 || :
   echo "(~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)"
-  find "$REAL_HOME/Library/Keychains" -newer "$SCRATCH/.stamp" -print 2>&1
+  find "$REAL_HOME/Library/Keychains" -newer "$SCRATCH/.stamp" -print 2>&1 || :
   echo "--- end of list ---"
+  home_guard_snapshot "$SCRATCH/guard.after"
+  echo "--- agent config hashes and plugin directory counts in the real home ---"
+  if diff "$SCRATCH/guard.before" "$SCRATCH/guard.after"; then
+    echo "PASS: agent config hashes and plugin directory counts match"
+  else
+    echo "FAIL: agent config hashes or plugin directory counts changed"
+    return 1
+  fi
 }
 
 # Copy the fixture marketplace to $1 with the version $2 filled in.

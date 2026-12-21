@@ -485,6 +485,7 @@ fn marketplace_lock_distinguishes_contention_from_open_failures() {
         .stderr(contains("marketplace scaffold lock is held"))
         .stderr(contains("cause: `.ks-new.lock`"))
         .stdout(contains("remove `.ks-new.lock`"));
+    held.unlock().unwrap();
     drop(held);
     new(root).args(["--plugin", "hello"]).assert().success();
 }

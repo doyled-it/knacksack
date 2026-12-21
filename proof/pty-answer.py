@@ -3,28 +3,38 @@
 
 usage: pty-answer.py <answer[;answer...]> <command> [args...]
 
-Each answer is `y`, `n`, or `s:numbers` (the numbers go to the "Skip which?"
-prompt that follows). The command sees a terminal on stdin, stdout and stderr,
-so a prompt that is shown only to people appears. Each [y/N] or [y/N/s] prompt
-gets the next answer once its text shows; the last answer repeats for any later
-prompt. Everything the command prints goes to stdout; the exit status is the
-command's.
+Answers are `y`, `n` or `c`. Each confirmation or line-picker prompt gets the
+next answer once its text appears. The last answer repeats for later prompts.
+For example, `c;y;n;y` leaves out the first of two groups and confirms the rest.
+The command sees a terminal on stdin, stdout and stderr. TERM=dumb selects the
+line picker. Set KNACKSACK_TEST_PTY_ROWS to exercise a short xterm instead.
+Everything the command prints goes to stdout, with its exit status.
 """
+import fcntl
 import os
 import pty
 import re
 import select
+import struct
 import sys
+import termios
 
-answers = [item.partition(":") for item in sys.argv[1].split(";")]
+answers = sys.argv[1].split(";")
 argv = sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
-    os.execvp(argv[0], argv)
+    term = "dumb"
+    if rows := os.environ.get("KNACKSACK_TEST_PTY_ROWS"):
+        size = struct.pack("HHHH", int(rows), 80, 0, 0)
+        fcntl.ioctl(0, termios.TIOCSWINSZ, size)
+        term = "xterm"
+    settings = termios.tcgetattr(0)
+    settings[3] &= ~termios.ECHO
+    termios.tcsetattr(0, termios.TCSANOW, settings)
+    os.execvpe(argv[0], argv, dict(os.environ, TERM=term))
 answered = 0
-numbers = ""
 buffer = b""
-prompt = re.compile(rb"\[y/N(?:/s)?\]")
+prompt = re.compile(rb"\[y/N\]|\(default, same as Enter\)")
 while True:
     ready, _, _ = select.select([fd], [], [], 120)
     if not ready:
@@ -45,13 +55,9 @@ while True:
         os.waitpid(pid, 0)
         sys.exit(125)
     while len(prompt.findall(buffer)) > answered:
-        answer, _, picked = answers[min(answered, len(answers) - 1)]
+        answer = answers[min(answered, len(answers) - 1)]
         os.write(fd, (answer + "\n").encode())
-        numbers = picked
         answered += 1
-    if numbers and b"Skip which? (numbers, for example 1,3) " in buffer:
-        os.write(fd, (numbers + "\n").encode())
-        numbers = ""
 _, status = os.waitpid(pid, 0)
 print(f"[exit {os.waitstatus_to_exitcode(status)}]")
 sys.exit(os.waitstatus_to_exitcode(status))

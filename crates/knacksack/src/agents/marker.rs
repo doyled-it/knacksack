@@ -21,7 +21,7 @@ const MAX_MARKER_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Revision of the generated marketplace layout and staged hook IDs.
-pub const GENERATOR_VERSION: u32 = 4;
+pub const GENERATOR_VERSION: u32 = 5;
 
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;
@@ -231,11 +231,22 @@ pub struct FingerprintInputs<'a> {
 }
 
 /// Result of comparing the recorded generation to the desired package inputs.
+///
+/// ```
+/// use knacksack::agents::Current;
+///
+/// fn describe(current: Current) -> String {
+///     match current {
+///         Current::Yes => "current".into(),
+///         Current::No(reason) => reason,
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Current {
     /// The package sets and fingerprints match.
     Yes,
-    /// The marker differs from the desired inputs.
+    /// The installation needs reconciliation or a hook trust review.
     No(String),
 }
 
@@ -380,7 +391,7 @@ impl Owner {
         }
     }
 
-    /// Compare package names and fingerprints without reading files or spawning a process.
+    /// Compare package names, sources and fingerprints without reading files or spawning a process.
     pub fn is_current(&self, desired: &Desired, identity: &OwnerIdentity) -> Current {
         if !identity.matches(self) {
             return Current::No("ownership marker identity changed".into());
@@ -397,7 +408,7 @@ impl Owner {
         let mut found: BTreeMap<_, _> = self
             .packages
             .iter()
-            .map(|package| (&package.name, &package.fingerprint))
+            .map(|package| (&package.name, package))
             .collect();
         if found.len() != desired.packages.len() || found.len() != self.packages.len() {
             return Current::No("package set changed".into());
@@ -409,7 +420,10 @@ impl Owner {
                     package.name
                 ));
             };
-            if previous != &package_fingerprint(package, KS_VERSION) {
+            if previous.source != package.source {
+                return Current::No(format!("source changed for {:?}", package.name));
+            }
+            if previous.fingerprint != package_fingerprint(package, KS_VERSION) {
                 return Current::No(format!("generation inputs changed for {:?}", package.name));
             }
         }
@@ -655,6 +669,24 @@ pub(super) mod tests {
         ));
         assert!(matches!(
             owner.is_current(&Desired::new(vec![]).unwrap(), &identity),
+            Current::No(_)
+        ));
+    }
+
+    #[test]
+    fn treats_an_identical_tree_from_a_new_source_as_changed() {
+        let scope = ScopeId::global();
+        let identity = OwnerIdentity::new(Agent::Claude, &scope);
+        let mut package = package("demo");
+        let mut owner = Owner::new(Agent::Claude, &scope);
+        owner
+            .packages
+            .push(OwnedPackage::from_desired(&scope, &package, KS_VERSION).unwrap());
+
+        package.source = SourceId::marketplace_path("../skills/demo").unwrap();
+        let desired = Desired::new(vec![package]).unwrap();
+        assert!(matches!(
+            owner.is_current(&desired, &identity),
             Current::No(_)
         ));
     }

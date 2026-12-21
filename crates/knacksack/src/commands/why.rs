@@ -9,7 +9,8 @@ use serde_json::json;
 
 use crate::{
     ExitCode, Globals,
-    lock::{Approval, LockedPackage, approval_manifest},
+    lock::{Approval, Lock, LockedPackage, approval_manifest},
+    marketplace::folder,
     output::{diagnostic::Diagnostic, powers, sanitize, sync, theme::Theme},
     store::{Store, StoreEnv, cache_dir},
     sync::graph::{Graph, SelectionError},
@@ -47,6 +48,11 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
                 "run `ks lock`"
             }),
         })?;
+        let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
+        let folder = chains
+            .first()
+            .and_then(|chain| chain.last())
+            .and_then(|package| folder_location(&lock, manifest_dir, package));
         if !globals.json {
             let theme = Theme::for_stdout(globals);
             let store = cache_dir(&StoreEnv::from_process())
@@ -57,17 +63,38 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
                 &theme,
                 &chains,
                 store.as_ref(),
-                paths.manifest.parent().expect("scope paths have a parent"),
+                manifest_dir,
+                folder.as_ref(),
                 globals.verbose > 0,
             );
         }
-        Ok(json!({"packages": chains.iter().map(|chain| chain.iter()
-            .map(|package| sync::package(package)).collect::<Vec<_>>()).collect::<Vec<_>>()}))
+        let mut fields = json!({"packages": chains.iter().map(|chain| chain.iter()
+            .map(|package| sync::package(package)).collect::<Vec<_>>()).collect::<Vec<_>>()});
+        if let Some((declared, resolved)) = folder {
+            fields["marketplace_folder"] = json!({"declared": declared, "resolved": resolved});
+        }
+        Ok(fields)
     });
     match result {
         Ok(fields) => sync::data(globals, fields),
         Err(error) => sync::failure(globals, &error, Default::default()),
     }
+}
+
+fn folder_location<'a>(
+    lock: &'a Lock,
+    base: &Path,
+    package: &LockedPackage,
+) -> Option<(&'a str, String)> {
+    let record = folder::locked_record(lock, package)?;
+    let resolved = folder::directory(base, &record.path).ok()?;
+    if resolved.starts_with(base.canonicalize().ok()?) {
+        return None;
+    }
+    let resolved = resolved.display().to_string();
+    #[cfg(windows)]
+    let resolved = resolved.trim_start_matches(r"\\?\").replace('\\', "/");
+    Some((&record.path, resolved))
 }
 
 fn write_explanation(
@@ -76,6 +103,7 @@ fn write_explanation(
     chains: &[Vec<&LockedPackage>],
     store: Option<&Store>,
     manifest_dir: &Path,
+    folder: Option<&(&str, String)>,
     verbose: bool,
 ) -> io::Result<()> {
     for chain in chains {
@@ -89,6 +117,14 @@ fn write_explanation(
     let Some(package) = chains.first().and_then(|chain| chain.last()) else {
         return Ok(());
     };
+    if let Some((declared, resolved)) = folder {
+        writeln!(
+            out,
+            "  marketplace folder: {} ({})",
+            sanitize::text(declared),
+            sanitize::text(resolved)
+        )?;
+    }
 
     let skipped = |approval: &Approval| {
         package
@@ -108,7 +144,13 @@ fn write_explanation(
         Ok(Some((kind, parts, manifest))) => {
             for part in crate::executable::approval_parts(&parts).filter(|part| {
                 let id = crate::agents::PartId::from(*part);
-                package.agents.is_empty() || package.agents.iter().any(|&agent| id.runs_on(agent))
+                package.agents.is_empty()
+                    || package.agents.iter().any(|&agent| {
+                        id.runs_on(agent)
+                            && (agent != crate::agents::Agent::Codex
+                                || crate::agents::parts::unsupported_codex_hook_event(part)
+                                    .is_none())
+                    })
             }) {
                 let (_, declaration) = Approval::for_part(part, &manifest);
                 let label = super::scope::local_part_label(kind, part, verbose);

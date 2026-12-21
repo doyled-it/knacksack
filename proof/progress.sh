@@ -103,16 +103,16 @@ def run(*args, hold_for=0, terminal="xterm", expected_code=0, reply=None, column
 for verb, status in [("lock", b"Locked"), ("sync", b"Resolved")]:
     stderr, stdout = run(verb, "-g", hold_for=2.8)
     assert not stdout
-    assert dim in stderr and b"  1s" + reset in stderr and b"  2s" + reset in stderr, stderr
+    assert dim in stderr and re.search(rb"  1\.\ds" + re.escape(reset), stderr) and re.search(rb"  2\.\ds" + re.escape(reset), stderr), stderr
     final = stderr.rsplit(erase, 1)[1]
     assert status in final and dim + b"  " not in final, final
 
 stderr, _ = run("lock", "-g", terminal="dumb")
-assert b"  Waiting for scope  0s" in stderr and b"\x1b" not in stderr, stderr
+assert b"Waiting for scope  0.0s" in stderr and b"\x1b" not in stderr, stderr
 
 print("Restrict progress to 17 columns with COLUMNS=18")
 stderr, _ = run("lock", "-g", columns="18")
-frames = re.findall(rb"\x1b\[2m(  [^\r\n]*?)\x1b\[0m", stderr)
+frames = re.findall(rb"\x1b\[2m([^\r\n]*?)\x1b\[0m", stderr)
 assert frames and all(len(frame) <= 17 for frame in frames), stderr
 
 stderr, stdout = run("lock", "-g", "--quiet")
@@ -140,7 +140,7 @@ if not version_probe.exists():
     version_probe.symlink_to(shutil.which("true"))
 os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ["PATH"]
 print("Decline a trust prompt")
-prompt = b"Install these?"
+prompt = b"Let roadmap run this code?"
 stderr, stdout = run("sync", "-g", hold_for=0.4, expected_code=1, reply=(prompt, b"n\n"))
 before_prompt, shown, _ = stderr.partition(prompt)
 assert not stdout and shown and erase in before_prompt, stderr

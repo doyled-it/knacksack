@@ -59,19 +59,35 @@ A source key (`git`, `marketplace`, `registry` or `path`) says where the package
 - `subdir` needs `git`.
 - `registry` cannot be combined with `subdir` or a pin. Use `version` to choose a release.
 - A pinned Git dependency can only use `version = "*"`.
-- Each `without` entry is `hooks`, `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`, `setting:<key>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands` or `agents`. Use the normalized path for a module. `hook:<event>` masks hooks from plugin hook loaders. Use `skills/<name>` or `commands/<name>` to leave out a frontmatter hook together with its skill or command.
+- Each `without` entry is `hooks`, `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`, `setting:<key>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands` or `agents`. Use the resolved plugin-root-relative path for a module. `hook:<event>` masks hooks from plugin hook loaders. Use `skills/<name>` or `commands/<name>` to leave out a frontmatter hook together with its skill or command.
 - A dependency name follows the package name rule: 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.
 
 A bare name or a name with only `version` is a short name, resolved only in the root manifest: `ks` checks the registry, every marketplace you declare and the built-in one. The [resolution page](resolution.md) explains the order and the pins.
 
 ## [marketplaces]
 
-Declares marketplaces beyond the built-in `claude-plugins-official`. A string is a Git repository. An inline table with `url` is an HTTPS marketplace manifest.
+Declares marketplaces beyond the built-in `claude-plugins-official`. A string
+identifies a Git repository. An inline table with `url` identifies an HTTPS
+marketplace manifest. An inline table with `path` identifies a working-tree folder.
+Use `ks add <package>... --marketplace <alias>=<url>` to add a Git marketplace and its dependencies in the same edit.
 
 ```toml
 [marketplaces]
+example = "https://example.org/skills.git"
 tools = { url = "https://example.org/catalog/marketplace.json" }
+work = { path = "../skills" }
 ```
+
+Folder paths use forward slashes. In a project, use an absolute path or a
+path relative to the manifest folder starting with `./` or `../`. A global
+manifest requires an absolute path. Tilde and environment variables are
+unsupported, as are UNC, device and drive-relative paths.
+
+The folder must contain `.claude-plugin/marketplace.json` or
+`.agents/plugins/marketplace.json`. The first takes precedence. A catalog's
+local source must stay inside the folder. Symlinks within those plugin trees
+or on the way to their manifests are refused. See
+[Try your changes before you publish](try-local-changes.md).
 
 ## Authoring tables
 

@@ -21,7 +21,13 @@ use crate::{
     git::{self, CacheRepo},
     lock::{Lock, LockedPackage},
     manifest,
-    output::{diagnostic::Diagnostic, sanitize, status::Status, theme::Theme},
+    output::{
+        diagnostic::Diagnostic,
+        sanitize,
+        status::Status,
+        sync::{self, summary},
+        theme::Theme,
+    },
     registry::{PackageFile, PackageKey},
     registry_client::{RegistryClient, UreqTransport},
     resolve::{
@@ -34,6 +40,7 @@ use crate::{
     },
     scope::ScopePaths,
     store::{Store, StoreEnv, cache_dir},
+    sync::notices::{ChangeKind, PackageChange, PackageChanges},
 };
 
 use super::scope::{manifest_bytes, read_lock, scope_paths};
@@ -51,6 +58,7 @@ impl From<Diagnostic> for ResolveError {
 }
 
 pub(super) fn run(globals: &Globals, skip_registry_check: bool) -> ExitCode {
+    crate::progress::summary_layout(globals.verbose > 0);
     crate::progress::phase("Locking dependencies", None);
     let start = Instant::now();
     let paths = match scope_paths(globals) {
@@ -116,20 +124,73 @@ fn finish(
             return report(globals, error.diagnostic(globals.verbose > 0));
         }
     };
-    let warnings = render_notices(globals, &output);
+    let resolved_elapsed = start.elapsed();
+    let warnings = if globals.json {
+        render_notices(globals, &output)
+    } else {
+        Vec::new()
+    };
     if let Err(diagnostic) = publish(globals, &output, existing.as_ref(), &paths.lock) {
+        if !globals.json {
+            render_notices(globals, &output);
+        }
         return report(globals, diagnostic);
     }
-    let changed = !output.unchanged;
-    let status = Status::new(if changed { "Locked" } else { "Resolved" })
-        .count(output.lock.packages.len(), "package")
-        .elapsed(start.elapsed());
-    let fields = if globals.json {
-        success_fields(&output, warnings)
+    if globals.json {
+        return sync::data(globals, success_fields(&output, warnings));
+    }
+    let count = output.lock.packages.len();
+    let resolved = Status::resolution(count, resolved_elapsed);
+    if output.unchanged {
+        summary::status(globals, None, &resolved, &PackageChanges::new());
     } else {
-        Value::Null
-    };
-    super::success(globals, &status, fields)
+        let status = Status::new("Locked")
+            .count(count, "package")
+            .elapsed(start.elapsed());
+        summary::status(
+            globals,
+            Some(&resolved),
+            &status,
+            &lock_changes(existing.as_ref(), &output.lock),
+        );
+    }
+    render_notices(globals, &output);
+    ExitCode::Success
+}
+
+fn lock_changes(previous: Option<&Lock>, lock: &Lock) -> PackageChanges {
+    let mut old: BTreeMap<_, _> = previous
+        .into_iter()
+        .flat_map(|lock| &lock.packages)
+        .map(|package| (package.name.as_str(), package))
+        .collect();
+    let mut changes = PackageChanges::new();
+    for package in &lock.packages {
+        let kind = match old.remove(package.name.as_str()) {
+            Some(previous) if previous == package => continue,
+            Some(_) => ChangeKind::Updated,
+            None => ChangeKind::Added,
+        };
+        changes.insert(
+            PackageChange {
+                name: package.name.clone(),
+                kind,
+                version: package.version.clone(),
+            },
+            Vec::new(),
+        );
+    }
+    for package in old.into_values() {
+        changes.insert(
+            PackageChange {
+                name: package.name.clone(),
+                kind: ChangeKind::Removed,
+                version: package.version.clone(),
+            },
+            Vec::new(),
+        );
+    }
+    changes
 }
 
 fn success_fields(output: &LockOutput, warnings: Vec<Value>) -> Value {
@@ -185,6 +246,7 @@ fn resolve_in_scope(
 ) -> Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError> {
     let manifest =
         manifest::parse(&manifest_bytes(&paths.manifest, "lock")?).map_err(Diagnostic::from)?;
+    manifest.check_marketplace_scope(globals.global)?;
     let existing = read_lock(&paths.lock)?;
     let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
     let cache = cache_dir(store_env).map_err(Diagnostic::from)?;
@@ -197,7 +259,8 @@ fn resolve_in_scope(
         manifest_dir,
         registry,
         existing.as_ref(),
-    );
+    )
+    .with_global_scope(globals.global);
     let mut output = resolve_and_lock_with(
         &LockInput {
             manifest: &manifest,
@@ -495,21 +558,25 @@ fn package_fields(lock: &Lock) -> Vec<Value> {
 }
 
 fn render_notices(globals: &Globals, output: &LockOutput) -> Vec<Value> {
-    let (theme, colour) = Theme::stderr_with_stream_colour(globals);
-    let mut stderr = AutoStream::new(io::stderr().lock(), colour);
-    let mut warnings = Vec::new();
     let mut diagnostics = output.warnings.iter().map(warning_diagnostic).collect();
     merge_warnings(&mut diagnostics, output.recheck_warnings.iter().cloned());
-    for diagnostic in diagnostics {
-        let _ = diagnostic.render(&mut stderr, &theme);
-        if globals.json {
-            warnings.push(json!({
+    if !globals.json {
+        summary::notices(globals, &diagnostics, &output.notes);
+        return Vec::new();
+    }
+    let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+    let mut stderr = AutoStream::new(io::stderr().lock(), colour);
+    let warnings = diagnostics
+        .into_iter()
+        .map(|diagnostic| {
+            let _ = diagnostic.render(&mut stderr, &theme);
+            json!({
                 "headline": diagnostic.headline,
                 "causes": diagnostic.causes,
                 "help": diagnostic.help,
-            }));
-        }
-    }
+            })
+        })
+        .collect();
     write_notes(&mut stderr, &output.notes);
     warnings
 }

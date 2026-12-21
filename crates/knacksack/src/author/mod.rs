@@ -7,6 +7,7 @@ pub mod claude;
 pub mod codex;
 mod detect;
 mod generated;
+pub(crate) mod local_dependencies;
 pub(crate) mod package;
 pub(crate) mod scaffold;
 pub(crate) mod version;
