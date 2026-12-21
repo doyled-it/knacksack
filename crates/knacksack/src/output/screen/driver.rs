@@ -72,8 +72,14 @@ pub(crate) fn run(
     model: &dyn ScreenModel,
     can_choose: bool,
 ) -> Result<Outcome, RunError> {
-    let size = dimensions(terminal.size().map_err(|_| RunError::BeforeFrame)?);
     let mut checked = vec![true; model.picker_rows()];
+    if terminal_signal::interrupted() {
+        return Ok(Outcome {
+            answer: Answer::No,
+            checked,
+        });
+    }
+    let size = dimensions(terminal.size().map_err(|_| RunError::BeforeFrame)?);
     if !window_fits(size)
         || fits_decision(
             size,
@@ -87,6 +93,12 @@ pub(crate) fn run(
         return Err(RunError::BeforeFrame);
     }
     let signals = terminal_signal::Guard::defer().map_err(|_| RunError::BeforeFrame)?;
+    if signals.is_none() || terminal_signal::interrupted() {
+        return Ok(Outcome {
+            answer: Answer::No,
+            checked,
+        });
+    }
     let mut session = ScreenSession::start(terminal).map_err(|_| RunError::BeforeFrame)?;
     let mut size = dimensions(terminal.size()?);
     while !terminal_signal::interrupted() {

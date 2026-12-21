@@ -124,6 +124,9 @@ fn ask_with<I: BufRead, W: Write, ReadKey: FnOnce(bool) -> io::Result<Choice>>(
     can_choose: bool,
     render: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
 ) -> io::Result<Option<Choice>> {
+    if super::terminal_signal::interrupted() {
+        return Ok(Some(Choice::No));
+    }
     let mut block = Vec::new();
     render(&mut block)?;
     let lines = block.iter().filter(|&&byte| byte == b'\n').count();

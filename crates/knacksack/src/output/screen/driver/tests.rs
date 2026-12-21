@@ -149,6 +149,89 @@ fn drive(
     run(terminal, &Theme::plain(80), model, can_choose)
 }
 
+#[cfg(unix)]
+fn run_signal_stage(stage: &str) {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+    let home = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new("python3");
+    child
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("KNACKSACK_TEST_PTY_SIGNAL", "SIGTERM")
+        .env("KNACKSACK_TEST_PTY_STAGE", stage)
+        .arg(script)
+        .arg("n")
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "output::screen::driver::tests::signal_test_child",
+            "--ignored",
+            "--nocapture",
+        ]);
+    assert_cmd::Command::from_std(child).assert().success();
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_signal_second_signal_terminates_after_restore() {
+    run_signal_stage("repeat");
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_signal_pending_skips_raw_and_fullscreen_entry() {
+    run_signal_stage("pending");
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_signal_keeps_delivery_order_before_the_next_poll() {
+    run_signal_stage("order");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "subprocess entry point for the signal PTY tests"]
+fn signal_test_child() {
+    use crate::output::{prompt::Choice, selector::read_key_choice};
+    use crossterm::terminal::is_raw_mode_enabled;
+
+    let stage = std::env::var("KNACKSACK_TEST_PTY_STAGE").unwrap();
+    let read = read_key_choice().unwrap();
+    println!("(default, same as Enter)");
+    if stage == "order" {
+        use signal_hook::{
+            consts::{SIGHUP, SIGTERM},
+            low_level::raise,
+        };
+        use std::io::Read;
+
+        // Deliver both signals on this thread before the prompt can poll.
+        io::stdin().read_exact(&mut [0]).unwrap();
+        raise(SIGHUP).unwrap();
+        raise(SIGTERM).unwrap();
+    }
+    assert_eq!(read(false).unwrap(), Choice::No);
+    println!("installation declined");
+
+    if stage == "repeat" {
+        println!("ready for second signal");
+        std::thread::park();
+    } else {
+        let read = read_key_choice().unwrap();
+        assert!(!is_raw_mode_enabled().unwrap());
+        assert_eq!(read(false).unwrap(), Choice::No);
+        let mut terminal = FakeTerminal::new((80, 24), []);
+        let answer = drive(&mut terminal, &Model::default(), false)
+            .unwrap()
+            .answer;
+        assert_eq!(answer, Answer::No);
+        assert!(binary_writes(&terminal).is_empty());
+        terminal_signal::reraise();
+    }
+}
+
 #[test]
 fn first_frame_is_painted_between_terminal_entry_and_restoration() {
     let mut terminal = FakeTerminal::new((24, 10), [chr('y')]);

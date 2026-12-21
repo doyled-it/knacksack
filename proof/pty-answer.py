@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import termios
+import time
 
 
 def interrupt(argv, signum, stage):
@@ -34,14 +35,18 @@ def interrupt(argv, signum, stage):
         env["KNACKSACK_NO_FULLSCREEN"] = "1"
     child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env)
     output = bytearray()
+    deadline = time.monotonic() + 120
 
     def wait_for(marker):
         while marker not in output:
-            ready, _, _ = select.select([master], [], [], 5)
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"missing {marker!r} in {output!r}"
+            ready, _, _ = select.select([master], [], [], remaining)
             assert ready, f"missing {marker!r} in {output!r}"
             output.extend(os.read(master, 4096))
 
     try:
+        expected = signum
         if stage == "screen":
             wait_for(b"Decision")
         else:
@@ -58,11 +63,22 @@ def interrupt(argv, signum, stage):
                     else b"Installing everything."
                 )
         assert bool(termios.tcgetattr(slave)[3] & termios.ICANON) == (stage == "line")
-        os.kill(child.pid, signum)
-        status = child.wait(timeout=5)
+        if stage == "order":
+            os.write(master, b"x")
+            expected = signal.SIGHUP
+        else:
+            os.kill(child.pid, signum)
+        if stage == "repeat":
+            wait_for(b"ready for second signal")
+            assert termios.tcgetattr(slave) == settings, (
+                "terminal settings were not restored"
+            )
+            expected = signal.SIGHUP
+            os.kill(child.pid, expected)
+        status = child.wait(timeout=30)
         while select.select([master], [], [], 0)[0]:
             output.extend(os.read(master, 4096))
-        assert status == -signum, f"exit status {status}"
+        assert status == -expected, f"exit status {status}"
         decline = output.find(b"installation declined")
         if stage == "screen":
             assert b"\x1b[?1049l" in output, "alternate screen was left active"
@@ -78,7 +94,7 @@ def interrupt(argv, signum, stage):
             "terminal settings were not restored"
         )
         if stage != "line":
-            assert decline >= 0, "missing decline"
+            assert output.count(b"installation declined") == 1, "expected one decline"
     finally:
         if child.poll() is None:
             child.kill()

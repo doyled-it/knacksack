@@ -118,12 +118,19 @@ impl Drop for RawChoice {
 pub(super) fn read_key_choice() -> io::Result<impl FnOnce(bool) -> io::Result<Choice>> {
     #[cfg(windows)]
     crossterm::ansi_support::supports_ansi();
-    let signals = terminal_signal::Guard::defer()?;
-    enable_raw_mode()?;
-    let raw = RawChoice { _signals: signals };
-    let read = prepare_key_choice(TerminalKeys)?;
+    let raw = terminal_signal::Guard::defer()?
+        .filter(|_| !terminal_signal::interrupted())
+        .map(|signals| -> io::Result<_> {
+            enable_raw_mode()?;
+            Ok(RawChoice { _signals: signals })
+        })
+        .transpose()?;
+    let read = raw
+        .as_ref()
+        .map(|_| prepare_key_choice(TerminalKeys))
+        .transpose()?;
     Ok(move |can_choose| {
-        let choice = read(can_choose);
+        let choice = read.map_or(Ok(Choice::No), |read| read(can_choose));
         drop(raw);
         if terminal_signal::interrupted() {
             Ok(Choice::No)
@@ -166,8 +173,13 @@ impl GroupPicker for CheckboxPicker<'_> {
         #[cfg(windows)]
         crossterm::ansi_support::supports_ansi();
         let attempt = (|| {
-            let _signals = terminal_signal::Guard::defer()?;
+            let Some(_signals) = terminal_signal::Guard::defer()? else {
+                return Ok(None);
+            };
             let mut stderr = io::stderr().lock();
+            if terminal_signal::interrupted() {
+                return Ok(None);
+            }
             TerminalSession::start(&mut stderr, enable_raw_mode, || {
                 let _ = disable_raw_mode();
             })
