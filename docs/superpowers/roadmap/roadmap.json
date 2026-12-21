@@ -1,7 +1,7 @@
 {
   "title": "knacksack v1",
-  "version": "Version 8",
-  "date": "2026-12-18",
+  "version": "Version 9",
+  "date": "2026-12-21",
   "agreed": true,
   "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
   "rule": "We work only from this roadmap. Any change needs Michael's approval, or a genuinely good reason stated in the next update. Nothing that depends on approach C starts before the agent proof reports. The registry may slip to v1.1 behind a fixed index format.",
@@ -1302,32 +1302,43 @@
       "title": "Make reviews and adopt easy to read",
       "detail": "Redo the trust review, adopt preview and status output in the style of uv: aligned rows, one line per package, the same script on several events shown once, colour on verbs and dim paths. Prompts weighted by risk: nothing new can run, no prompt; adopting plugins that already run, one short confirmation; a lock the project approved, a compact list asked once per machine; new code from a new source, the only full review, default No, with what #80 found. Mockups agreed before any build",
       "epic": "trust",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [],
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/116",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-18"
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/120"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/blob/main/docs/proof/boxed-review.md"
         },
         {
           "gate": "S",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/120",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-21"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/120"
         }
       ],
       "iteration": "Iteration 6",
-      "estimate_days": 6
+      "estimate_days": 6,
+      "ref": "doyled-it/knacksack#116",
+      "url": "https://github.com/doyled-it/knacksack/issues/116"
     }
   ],
   "timeline": [
@@ -1630,6 +1641,32 @@
           "author": "root",
           "title": "False edit and timer fixes",
           "text": "PR 111 ignores Claude Code's .in_use folder; PR 112 leaves prompt waits out of the status time."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-21",
+      "author": "root",
+      "title": "Reviews and adopt are easy to read",
+      "text": "#116 is done. The trust review leads with the source and what the code can do, weighted by risk, and opens full screen in boxes on an interactive terminal; adopt shows counts and asks about changed code separately. Michael passed the D and S gates. v1-release now waits on read-code, sandbox-exec and Michael's U gate on dogfood.",
+      "children": [
+        {
+          "date": "2026-12-18",
+          "author": "root",
+          "title": "Codex hook grant fixed",
+          "text": "PRs 114, 117 and 118 skip unshipped __pycache__ folders, record the Codex grant when a declaration widens to Codex, and let sync recover an installed but untrusted Codex hook. Michael's Mac now runs 17 packages on Claude Code and 15 on Codex from ks; doctor finds no problems."
+        },
+        {
+          "date": "2026-12-20",
+          "author": "root",
+          "title": "Decision-first review merged",
+          "text": "PR 119: Source, what it can do in plain words with two colour tiers, 'not declared' when the publisher says nothing, a y/n/c question with a checkbox picker, uv-style status lines. The real-agent proofs passed with the real-home audit unchanged."
+        },
+        {
+          "date": "2026-12-21",
+          "author": "root",
+          "title": "Full-screen boxed review merged",
+          "text": "PR 120: boxes on the alternate screen with the Decision box pinned, redraw on resize, plain layout under 50 columns, 10 rows, pipes, CI or KNACKSACK_NO_FULLSCREEN=1. ks info --local prints the same review."
         }
       ]
     }
