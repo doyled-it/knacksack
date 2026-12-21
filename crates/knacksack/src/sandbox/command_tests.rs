@@ -93,11 +93,28 @@ fn tokenizer_does_not_infer_programs_from_shell_syntax() {
         assert!(tokenize(script, &|_| None).is_none(), "{script:?}");
         assert!(first_program(script, &|_| None).is_none(), "{script:?}");
     }
-    assert!(first_program("NAME=value x", &|_| None).is_none());
     assert_eq!(
         tokenize("printf '$(' '|' '\\' \\>", &|_| None).unwrap(),
         ["printf", "$(", "|", "\\", ">"]
     );
+}
+
+#[test]
+fn first_program_skips_literal_leading_assignments() {
+    let lookup = |name: &str| (name == "VALUE").then(|| "two words".into());
+    for input in ["NAME=value OTHER='two words' ./run", "NAME=$VALUE ./run"] {
+        assert_eq!(first_program(input, &lookup).as_deref(), Some("./run"));
+    }
+    assert_eq!(
+        first_program("'NAME=value' ./run", &lookup).as_deref(),
+        Some("NAME=value")
+    );
+    assert_eq!(
+        first_program(r"NAME\=value ./run", &lookup).as_deref(),
+        Some("NAME=value")
+    );
+    assert_eq!(first_program("NAME=value", &lookup), None);
+    assert_eq!(first_program("PATH=./bin run", &lookup), None);
 }
 
 #[test]
@@ -115,6 +132,14 @@ fn shebang_follows_env_and_its_resolved_interpreter() {
         ["/usr/bin/env", "/tool/bin/node", "/bin/sh"].map(PathBuf::from)
     );
     assert!(shebang_chain(Path::new("/plugin/start"), &read, &|_| None).is_err());
+    assert!(
+        shebang_chain(
+            Path::new("/plugin/start"),
+            &|_| Ok(b"#!/usr/bin/env -S node --flag".to_vec()),
+            &which,
+        )
+        .is_err()
+    );
     assert!(
         shebang_chain(
             Path::new("/plugin/start"),

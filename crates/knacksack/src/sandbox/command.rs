@@ -1,12 +1,5 @@
 //! Decode the original shell text and inspect simple commands for implicit grants.
 
-use std::{
-    io,
-    iter::Peekable,
-    path::{Path, PathBuf},
-    str::Chars,
-};
-
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -23,6 +16,15 @@ pub(super) fn decode_command(encoded: &str) -> Result<String, &'static str> {
     String::from_utf8(bytes).map_err(|_| "command is not UTF-8")
 }
 
+#[cfg(any(target_os = "macos", test))]
+use std::{
+    io,
+    iter::Peekable,
+    path::{Path, PathBuf},
+    str::Chars,
+};
+
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quote {
     None,
@@ -30,30 +32,72 @@ enum Quote {
     Double,
 }
 
+#[cfg(any(target_os = "macos", test))]
+struct Word {
+    value: String,
+    started: bool,
+    literal_prefix: bool,
+    assignment: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Default for Word {
+    fn default() -> Self {
+        Self {
+            value: String::new(),
+            started: false,
+            literal_prefix: true,
+            assignment: false,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Word {
+    fn finish(&mut self, words: &mut Vec<Self>) {
+        let word = std::mem::take(self);
+        if word.started {
+            words.push(word);
+        }
+    }
+}
+
 /// Split simple shell words without interpreting operators, globs or substitutions.
+#[cfg(test)]
 pub(super) fn tokenize(
     input: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Vec<String>> {
+    Some(
+        words(input, lookup)?
+            .into_iter()
+            .map(|word| word.value)
+            .collect(),
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn words(input: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Option<Vec<Word>> {
     if input.contains('\0') {
         return None;
     }
     let mut chars = input.chars().peekable();
     let mut quote = Quote::None;
     let mut result = Vec::new();
-    let mut word = String::new();
-    let mut started = false;
+    let mut word = Word::default();
     while let Some(ch) = chars.next() {
         match (quote, ch) {
             (Quote::Single, '\'') | (Quote::Double, '"') => quote = Quote::None,
-            (Quote::Single, _) => word.push(ch),
+            (Quote::Single, _) => word.value.push(ch),
             (Quote::None, '\'') => {
                 quote = Quote::Single;
-                started = true;
+                word.started = true;
+                word.literal_prefix = false;
             }
             (Quote::None, '"') => {
                 quote = Quote::Double;
-                started = true;
+                word.started = true;
+                word.literal_prefix = false;
             }
             (_, '\\') => {
                 let escaped = chars.next()?;
@@ -61,22 +105,26 @@ pub(super) fn tokenize(
                     continue;
                 }
                 if quote == Quote::Double && !matches!(escaped, '\\' | '"' | '$' | '\u{60}') {
-                    word.push('\\');
+                    word.value.push('\\');
                 }
-                word.push(escaped);
-                started = true;
+                word.value.push(escaped);
+                word.started = true;
+                word.literal_prefix = false;
             }
             (_, '$') => {
                 let value = expand_variable(&mut chars, lookup)?;
-                if quote == Quote::None && value.contains(['*', '?', '[']) {
+                let split = quote == Quote::None && !word.assignment;
+                if split && value.contains(['*', '?', '[']) {
                     return None;
                 }
+                word.literal_prefix = false;
                 for ch in value.chars() {
-                    if quote == Quote::None && matches!(ch, ' ' | '\t' | '\n') {
-                        finish_word(&mut word, &mut started, &mut result);
+                    if split && matches!(ch, ' ' | '\t' | '\n') {
+                        word.finish(&mut result);
+                        word.literal_prefix = false;
                     } else {
-                        word.push(ch);
-                        started = true;
+                        word.value.push(ch);
+                        word.started = true;
                     }
                 }
             }
@@ -84,28 +132,35 @@ pub(super) fn tokenize(
                 return None;
             }
             (Quote::None, '*' | '?' | '[') => return None,
-            (Quote::None, '#' | '~') if !started => return None,
-            (Quote::None, ' ' | '\t') => finish_word(&mut word, &mut started, &mut result),
+            (Quote::None, '#' | '~') if !word.started => return None,
+            (Quote::None, ' ' | '\t') => word.finish(&mut result),
             _ => {
-                word.push(ch);
-                started = true;
+                if quote == Quote::None
+                    && ch == '='
+                    && word.literal_prefix
+                    && variable_name(&word.value)
+                {
+                    word.assignment = true;
+                }
+                word.value.push(ch);
+                word.started = true;
             }
         }
     }
     if quote != Quote::None {
         return None;
     }
-    finish_word(&mut word, &mut started, &mut result);
+    word.finish(&mut result);
     Some(result)
 }
 
-fn finish_word(word: &mut String, started: &mut bool, words: &mut Vec<String>) {
-    if *started {
-        words.push(std::mem::take(word));
-        *started = false;
-    }
+#[cfg(any(target_os = "macos", test))]
+fn variable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(name_start) && chars.all(|ch| name_start(ch) || ch.is_ascii_digit())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn expand_variable(
     chars: &mut Peekable<Chars<'_>>,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -132,24 +187,30 @@ fn expand_variable(
     (!value.contains('\0')).then_some(value)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn name_start(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphabetic()
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn first_program(
     input: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let program = tokenize(input, lookup)?.into_iter().next()?;
-    let assignment = program.split_once('=').is_some_and(|(name, _)| {
-        let mut chars = name.chars();
-        chars.next().is_some_and(name_start)
-            && chars.all(|ch| name_start(ch) || ch.is_ascii_digit())
-    });
-    (!program.is_empty() && !assignment).then_some(program)
+    let mut path_overridden = false;
+    for word in words(input, lookup)? {
+        if word.assignment {
+            path_overridden |= word.value.starts_with("PATH=");
+        } else {
+            return (!word.value.is_empty() && (!path_overridden || word.value.contains('/')))
+                .then_some(word.value);
+        }
+    }
+    None
 }
 
 /// Follow literal shebangs and the common single-program form of /usr/bin/env.
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn shebang_chain(
     path: &Path,
     read_line: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
@@ -159,17 +220,16 @@ pub(super) fn shebang_chain(
     let mut chain = Vec::new();
     for _ in 0..4 {
         let line =
-            read_line(&current).map_err(|error| format!("cannot read {current:?}: {error}"))?;
+            read_line(&current).map_err(|error| format!("cannot read a shebang: {error}"))?;
         let Some(shebang) = line.strip_prefix(b"#!") else {
             return Ok(chain);
         };
-        let shebang =
-            std::str::from_utf8(shebang).map_err(|_| format!("invalid shebang in {current:?}"))?;
+        let shebang = std::str::from_utf8(shebang).map_err(|_| "invalid shebang")?;
         let mut words = shebang.split_ascii_whitespace();
         let interpreter = words
             .next()
             .filter(|name| Path::new(name).is_absolute())
-            .ok_or_else(|| format!("invalid shebang in {current:?}"))?;
+            .ok_or("invalid shebang")?;
         let interpreter = PathBuf::from(interpreter);
         chain.push(interpreter.clone());
         current = interpreter;
@@ -178,11 +238,11 @@ pub(super) fn shebang_chain(
                 .next()
                 .filter(|name| !name.starts_with('-') && !name.contains(['=', '/']))
                 .filter(|_| words.next().is_none())
-                .ok_or_else(|| format!("unsupported env shebang in {path:?}"))?;
+                .ok_or("unsupported env shebang")?;
             current =
                 which(name).ok_or_else(|| format!("shebang interpreter {name:?} was not found"))?;
             chain.push(current.clone());
         }
     }
-    Err(format!("shebang chain is too deep in {path:?}"))
+    Err("shebang chain is too deep".into())
 }
