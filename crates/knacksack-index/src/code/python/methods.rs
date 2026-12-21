@@ -51,9 +51,42 @@ impl Reader<'_, '_, '_> {
                     | "delete"
                     | "head"
                     | "options"
+                    | "upload_file"
+                    | "upload_fileobj"
+                    | "put_object"
+                    | "get_object"
+                    | "download_file"
+                    | "download_fileobj"
             ))
-            && let Some(kind) = self.receiver_kind(receiver.clone(), 0)?
+            && let Some((kind, constructor)) = self.receiver_kind(receiver.clone(), 0)?
         {
+            if kind == "@aws"
+                && matches!(
+                    name,
+                    "upload_file"
+                        | "upload_fileobj"
+                        | "put_object"
+                        | "get_object"
+                        | "download_file"
+                        | "download_fileobj"
+                )
+            {
+                let service = self.argument(constructor, 0, "service_name")?;
+                let service = self.operand(service)?.into_text().filter(|name| {
+                    !name.is_empty()
+                        && name.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                        })
+                });
+                let host =
+                    service.map(|name| format!("{name}.amazonaws.com (AWS region endpoint)"));
+                self.output.findings.hosts.push(super::Finding::new(
+                    host.as_deref().unwrap_or(super::UNKNOWN_HOST),
+                    self.file,
+                    line,
+                ));
+                return Ok(());
+            }
             let qualified = format!("{kind}.{name}");
             if self.call(&qualified, receiver.start, open, line)? {
                 return Ok(());
@@ -142,7 +175,7 @@ impl Reader<'_, '_, '_> {
         &mut self,
         receiver: Range<usize>,
         depth: usize,
-    ) -> Result<Option<&'static str>, LimitReached> {
+    ) -> Result<Option<(&'static str, usize)>, LimitReached> {
         if depth >= 4 || receiver.is_empty() {
             return Ok(None);
         }
@@ -182,7 +215,7 @@ impl Reader<'_, '_, '_> {
                     && self.tokens.mark(close + 3, b'(')
                     && self.tokens.close(close + 3) == range.end.checked_sub(1) =>
             {
-                return Ok(Some("@sqlite"));
+                return Ok(Some(("@sqlite", open)));
             }
             _ if Some(close) != range.end.checked_sub(1) => return Ok(None),
             "zipfile.ZipFile" | "zipfile.PyZipFile" => "@zip",
@@ -190,6 +223,8 @@ impl Reader<'_, '_, '_> {
             "urllib.request.build_opener" | "urllib.request.OpenerDirector" => "@opener",
             "urllib3.PoolManager" | "urllib3.ProxyManager" => "@urllib3",
             "aiohttp.ClientSession" => "@aiohttp",
+            "socket.socket" => "@socket",
+            "boto3.client" | "boto3.resource" => "@aws",
             "paramiko.SSHClient" => "@paramiko",
             "webbrowser.get" => "@browser",
             "rich.console.Console" => "@console",
@@ -199,7 +234,7 @@ impl Reader<'_, '_, '_> {
             }
             _ => return Ok(None),
         };
-        Ok(Some(kind))
+        Ok(Some((kind, open)))
     }
 
     fn known_string(&mut self, receiver: Range<usize>) -> Result<bool, LimitReached> {
@@ -282,6 +317,7 @@ fn effect_method(name: &str) -> bool {
             | "extractall"
             | "extract"
             | "connect"
+            | "connect_ex"
             | "send"
             | "sendall"
             | "create_connection"

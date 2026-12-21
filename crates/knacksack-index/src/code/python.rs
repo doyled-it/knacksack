@@ -488,6 +488,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
                     self.write_argument(open, 1, &["filename"], line)?;
                 }
             }
+            Call::Constructor => {}
             Call::Open => {
                 let file = self.argument_any(open, 0, &["file", "filename", "name"])?;
                 let line = self.argument_line(file.as_ref(), line);
@@ -988,8 +989,13 @@ impl<'a, 's> Reader<'a, 's, '_> {
             position,
             &["url", "uri", "host", "hostname", "address", "fullurl"],
         )?;
-        if matches!(name, "socket.create_connection" | "socket.create_server")
-            && let Some(address) = &range
+        if matches!(
+            name,
+            "socket.create_connection"
+                | "socket.create_server"
+                | "@socket.connect"
+                | "@socket.connect_ex"
+        ) && let Some(address) = &range
             && self.tokens.mark(address.start, b'(')
             && self.tokens.close(address.start) == address.end.checked_sub(1)
         {
@@ -1209,6 +1215,8 @@ fn is_host_argument(name: &str) -> bool {
             | "http.client.HTTPSConnection"
             | "socket.create_connection"
             | "socket.create_server"
+            | "@socket.connect"
+            | "@socket.connect_ex"
             | "smtplib.SMTP"
             | "smtplib.SMTP_SSL"
             | "smtplib.LMTP"

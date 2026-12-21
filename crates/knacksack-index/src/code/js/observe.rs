@@ -320,6 +320,13 @@ impl<'a> Reader<'a, '_> {
         if let Some(text) = self.literal(input.clone())? {
             return Ok(url_host(text).map(|host| (host.to_owned(), at)));
         }
+        if syntax.member(at + 1) == Some(("url", input.end))
+            && let Some(Binding::ObjectUrl(source)) = self.lookup(at)?
+            && !self.used_mutable_objects.contains(&source)
+            && let Some(host) = syntax.literal(source).and_then(url_host)
+        {
+            return Ok(Some((host.to_owned(), source)));
+        }
         if input.len() == 1
             && let Some(Binding::UrlHost(source)) = self.lookup(at)?
         {
