@@ -1,6 +1,6 @@
-//! Pure policy and profile generation for executable plugin parts.
+//! Sandbox policy, profile generation, and launch for executable plugin parts.
 
-// PR 2 wires the sandbox modules into the launcher.
+// Capability and proxy helpers are also used by the upcoming backends.
 #![allow(dead_code)]
 
 /// Operating system sandbox capabilities.
@@ -10,6 +10,7 @@ mod command;
 pub(crate) mod env;
 /// Proxy destination rules.
 pub(crate) mod hosts;
+pub(crate) mod launch;
 /// Resolution of declared powers into a launch policy.
 pub(crate) mod policy;
 /// macOS Seatbelt profiles and launcher arguments.

@@ -34,7 +34,7 @@ pub struct Context {
     /// Agent working directory used to expand a leading dot.
     pub cwd: PathBuf,
     /// Installed plugin directory.
-    pub plugin_dir: PathBuf,
+    pub plugin_dir: Option<PathBuf>,
     /// Private per-part temporary directory under the launcher state directory.
     pub state_tmp: PathBuf,
     /// Agent PATH used to find executable names.
@@ -120,14 +120,17 @@ impl Policy {
         extra_exec: Vec<PathBuf>,
         os: Os,
     ) -> Result<Self, PolicyError> {
-        for path in [&ctx.home, &ctx.cwd, &ctx.plugin_dir, &ctx.state_tmp] {
+        for path in [&ctx.home, &ctx.cwd, &ctx.state_tmp] {
             validate_rooted_path(path)?;
         }
         let mut read = runtime_paths(os)
             .iter()
             .map(PathBuf::from)
             .collect::<Vec<_>>();
-        read.push(resolve_path(lexical_path(&ctx.plugin_dir), resolver)?);
+        if let Some(path) = &ctx.plugin_dir {
+            validate_rooted_path(path)?;
+            read.push(resolve_path(lexical_path(path), resolver)?);
+        }
         for entry in &table.fs.read {
             read.push(resolve_path(expand_path(entry, ctx)?, resolver)?);
         }
@@ -158,19 +161,22 @@ impl Policy {
                 .transpose()?;
             exec.push(resolve_program(program, path, ctx, resolver)?);
         }
-        if os == Os::Macos
-            && std::iter::once(original_program)
-                .chain(table.exec.iter().map(String::as_str))
-                .any(|program| matches!(program, "sh" | "bash" | "/bin/sh" | "/bin/bash"))
-        {
-            exec.extend(["/bin/sh", "/bin/bash"].map(PathBuf::from));
-        }
         for path in extra_exec {
             validate_rooted_path(&path)?;
             let path = lexical_path(&path);
             let path = resolver.canonicalize(&path).unwrap_or(path);
             validate_rooted_path(&path)?;
             exec.push(path);
+        }
+        if os == Os::Macos
+            && (std::iter::once(original_program)
+                .chain(table.exec.iter().map(String::as_str))
+                .any(|program| matches!(program, "sh" | "bash" | "/bin/sh" | "/bin/bash"))
+                || exec
+                    .iter()
+                    .any(|path| path == Path::new("/bin/sh") || path == Path::new("/bin/bash")))
+        {
+            exec.extend(["/bin/sh", "/bin/bash"].map(PathBuf::from));
         }
         for path in &exec {
             if let Some(prefix) = install_prefix(path)

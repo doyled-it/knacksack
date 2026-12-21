@@ -366,7 +366,7 @@ fn context() -> Context {
     Context {
         home: "/users/local".into(),
         cwd: "/work/project".into(),
-        plugin_dir: "/packages/example".into(),
+        plugin_dir: Some("/packages/example".into()),
         state_tmp: "/state/part-tmp".into(),
         path: Some("test-path".into()),
     }
@@ -769,7 +769,7 @@ fn context_paths_must_be_rooted() {
     for select in [
         (|ctx: &mut Context| &mut ctx.home) as fn(&mut Context) -> &mut PathBuf,
         |ctx| &mut ctx.cwd,
-        |ctx| &mut ctx.plugin_dir,
+        |ctx| ctx.plugin_dir.as_mut().unwrap(),
         |ctx| &mut ctx.state_tmp,
     ] {
         let mut ctx = context();
@@ -874,7 +874,7 @@ fn seatbelt_macos_smoke() {
     let ctx = Context {
         home: root.clone(),
         cwd: read.clone(),
-        plugin_dir: read.clone(),
+        plugin_dir: Some(read.clone()),
         state_tmp: temp,
         path: None,
     };
