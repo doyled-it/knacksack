@@ -2719,6 +2719,42 @@ exec "$FIXTURE_GIT" "$@"
             "{preview}"
         );
 
+        assert_cmd::Command::from_std({
+            let mut command = Command::new("python3");
+            command
+                .env_clear()
+                .env("HOME", root.join("home"))
+                .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+                .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+                .env("KNACKSACK_STATE_DIR", root.join("state"))
+                .env("KNACKSACK_TEST_PTY_ROWS", "24")
+                .env("LANG", "C.UTF-8")
+                .env(
+                    "PATH",
+                    std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()])
+                        .unwrap(),
+                )
+                .current_dir(&root)
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py"))
+                .args([
+                    "n",
+                    env!("CARGO_BIN_EXE_ks"),
+                    "--color",
+                    "never",
+                    "adopt",
+                    "-g",
+                ]);
+            command
+        })
+        .timeout(std::time::Duration::from_secs(15))
+        .assert()
+        .success()
+        .stdout(contains("\x1b[?1049h").and(contains("\x1b[?1049l")))
+        .stdout(contains("╭─ Adopt into ks ").count(1))
+        .stdout(contains("Adopt into ks").count(1))
+        .stdout(contains("leave  1  not adoptable, left as they are"))
+        .stdout(contains("note: 1 plugin copy not adopted (reasons above)"));
+
         let result = command(&root)
             .args(["adopt", "-g", "--yes", "--json"])
             .assert()

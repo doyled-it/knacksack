@@ -127,7 +127,11 @@ fn frames(terminal: &FakeTerminal) -> Vec<String> {
         .collect()
 }
 
-fn drive(terminal: &mut FakeTerminal, model: &Model<'_>, can_choose: bool) -> io::Result<Outcome> {
+fn drive(
+    terminal: &mut FakeTerminal,
+    model: &Model<'_>,
+    can_choose: bool,
+) -> Result<Outcome, RunError> {
     run(terminal, &Theme::plain(80), model, can_choose)
 }
 
@@ -308,16 +312,14 @@ fn read_error_and_partial_entry_restore_in_order() {
     for fail_hide in [false, true] {
         let mut terminal = FakeTerminal::new((60, 12), []);
         terminal.fail_hide = fail_hide;
-        assert_eq!(
-            drive(&mut terminal, &Model::default(), false)
-                .unwrap_err()
-                .to_string(),
-            if fail_hide {
-                "hide failed"
-            } else {
-                "end of script"
-            }
-        );
+        let error = drive(&mut terminal, &Model::default(), false).unwrap_err();
+        if fail_hide {
+            assert!(matches!(error, RunError::BeforeFrame));
+        } else {
+            assert!(
+                matches!(error, RunError::DuringReview(error) if error.to_string() == "end of script")
+            );
+        }
         let writes = binary_writes(&terminal);
         assert_eq!(
             &writes[writes.len() - 3..],

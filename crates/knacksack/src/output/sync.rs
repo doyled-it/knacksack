@@ -17,6 +17,13 @@ use super::{
     powers::DECLARATION_REMOVED,
     prompt::{self, Choice, Question, Symbols},
     sanitize,
+    screen::{
+        self,
+        driver::{self, PickerView, QuestionView, RunError, ScreenModel},
+        layout::{KeyHints, Section},
+        session::{StderrTerminal, Terminal},
+        summary::{SummaryInput, write_summary},
+    },
     selector::{CheckboxPicker, use_checkbox},
     theme::Theme,
 };
@@ -25,8 +32,8 @@ use crate::{
     executable::PartSource,
     lock::{ApprovalKind, Lock, LockedPackage},
     sync::trust::{
-        Answer, Needed, PartKey, Prompter, compact_packages, recovery_only, write_prompt_lines,
-        write_review_lines,
+        Answer, Needed, PartKey, Prompter, approved_counts, compact_packages, recovery_only,
+        review_sections, write_prompt_lines, write_review_lines,
     },
 };
 
@@ -51,6 +58,19 @@ impl Prompter for TerminalPrompter<'_> {
         }
         let _progress = crate::progress::pause();
         let (theme, colour) = Theme::stderr_with_stream_colour(self.globals);
+        let verbose = self.globals.verbose > 0;
+        let symbols = Symbols::from_process();
+        if screen::available(self.globals, symbols)
+            && let Some(answer) = TrustReview::new(&theme, needed, skippable, verbose)
+                .confirm_screen(
+                    &mut StderrTerminal,
+                    &mut AutoStream::new(io::stderr(), colour),
+                    symbols,
+                    self.globals.global,
+                )
+        {
+            return answer;
+        }
         let io = RefCell::new((stdin.lock(), AutoStream::new(stderr.lock(), colour)));
         let line = LinePicker {
             io: &io,
@@ -69,7 +89,7 @@ impl Prompter for TerminalPrompter<'_> {
             &theme,
             needed,
             skippable,
-            self.globals.verbose > 0,
+            verbose,
             picker,
             prompt::keypress_available(stdin_terminal, stderr_terminal),
         )
@@ -78,6 +98,260 @@ impl Prompter for TerminalPrompter<'_> {
 
 pub(crate) fn can_confirm(globals: &Globals) -> bool {
     !globals.json && io::stdin().is_terminal() && io::stderr().is_terminal()
+}
+
+struct TrustReview<'a> {
+    theme: &'a Theme,
+    needed: &'a [Needed],
+    first_package: Option<&'a str>,
+    multiple_packages: bool,
+    subject: String,
+    rows: Vec<PickRow>,
+    verbose: bool,
+    sort_packages: bool,
+    recovery: bool,
+    lock_only: bool,
+    can_choose: bool,
+}
+
+impl<'a> TrustReview<'a> {
+    fn new(theme: &'a Theme, needed: &'a [Needed], skippable: &[PartKey], verbose: bool) -> Self {
+        let names: BTreeSet<_> = needed.iter().map(|part| part.package.as_str()).collect();
+        let compact = compact_packages(needed);
+        let sort_packages = !skippable.is_empty();
+        let lock_only = !compact.is_empty() && compact == names;
+        let subject = if names.len() == 1 {
+            review_field(names.first().expect("one package"))
+        } else {
+            format!("these {} packages", names.len())
+        };
+        let rows: Vec<_> = crate::sync::trust::pick_rows(needed, skippable)
+            .into_iter()
+            .filter(|row| !compact.contains(row.key.package.as_str()))
+            .collect();
+        let can_choose = !rows.is_empty()
+            && (rows.len() > 1 || needed.iter().any(|part| !part.excluded_by(&rows[0].key)));
+        // The Source sections put compact packages first, preserving their
+        // input order unless this prompt offers exclusions.
+        let first_package = needed
+            .iter()
+            .map(|part| part.package.as_str())
+            .min_by_key(|name| {
+                (
+                    !compact.contains(name),
+                    if sort_packages { *name } else { "" },
+                )
+            });
+        Self {
+            theme,
+            needed,
+            first_package,
+            multiple_packages: names.len() > 1,
+            subject,
+            rows,
+            verbose,
+            sort_packages,
+            recovery: recovery_only(needed),
+            lock_only,
+            can_choose,
+        }
+    }
+
+    fn excluded(&self, checked: &[bool]) -> Vec<&PickRow> {
+        self.rows
+            .iter()
+            .zip(checked)
+            .filter_map(|(row, &checked)| (!checked).then_some(row))
+            .collect()
+    }
+
+    fn question_text(
+        &self,
+        excluded: &[&PickRow],
+    ) -> (String, &'static str, &'static str, Option<&'static str>) {
+        let subject = &self.subject;
+        let (text, yes, no, choose) = if self.recovery {
+            let (yes, choose) = if excluded.is_empty() {
+                ("yes, trust them", "choose hooks to leave out")
+            } else {
+                ("yes, trust the rest", "change what is left out")
+            };
+            (
+                format!("Trust the installed hooks of {subject}?"),
+                yes,
+                "no, leave them untrusted",
+                Some(choose),
+            )
+        } else if self.lock_only {
+            (
+                format!("Let {subject} run this code on this machine?"),
+                "yes, trust this lock here",
+                "no, trust none of them",
+                None,
+            )
+        } else if excluded.is_empty() {
+            (
+                format!("Let {subject} run this code?"),
+                "yes, install everything",
+                "no, install nothing",
+                Some("choose parts to leave out"),
+            )
+        } else {
+            let noun = if excluded.len() == 1 {
+                crate::sync::trust::skip_noun(self.needed, &excluded[0].key)
+            } else {
+                "parts"
+            };
+            (
+                format!(
+                    "Let {subject} run this code, without {} {noun}?",
+                    excluded.len()
+                ),
+                "yes, install the rest",
+                "no, install nothing",
+                Some("change what is left out"),
+            )
+        };
+        (text, yes, no, choose.filter(|_| self.can_choose))
+    }
+
+    fn confirm_screen(
+        &self,
+        terminal: &mut impl Terminal,
+        out: &mut impl Write,
+        symbols: Symbols,
+        global: bool,
+    ) -> Option<Answer> {
+        let outcome = match driver::run(terminal, self.theme, self, self.can_choose) {
+            Ok(outcome) => outcome,
+            Err(RunError::BeforeFrame) => return None,
+            Err(RunError::DuringReview(_)) => return Some(Answer::Declined),
+        };
+        let excluded = self.excluded(&outcome.checked);
+        let (text, _, _, _) = self.question_text(&excluded);
+        let accepted = outcome.answer == driver::Answer::Yes;
+        let keys: Vec<_> = excluded.iter().map(|row| row.key.clone()).collect();
+        let pointer = self.first_package.map(|name| {
+            let scope = if global { " -g" } else { "" };
+            let each = if self.multiple_packages {
+                ", and the same for each package"
+            } else {
+                ""
+            };
+            format!("ks info {}{scope} --local{each}", review_field(name))
+        });
+        let result = (|| {
+            if outcome.answer == driver::Answer::NothingSelected {
+                writeln!(out, "Nothing selected.")?;
+            }
+            write_summary(
+                out,
+                self.theme,
+                &SummaryInput {
+                    answered_text: &text,
+                    answer_word: if accepted { "yes" } else { "no" },
+                    answer: outcome.answer,
+                    approved: if accepted {
+                        approved_counts(self.needed, &keys)
+                    } else {
+                        Vec::new()
+                    },
+                    left_out: self.left_out_labels(&outcome.checked),
+                    pointer,
+                },
+                symbols,
+            )?;
+            out.flush()
+        })();
+        Some(if result.is_err() || !accepted {
+            Answer::Declined
+        } else if keys.is_empty() {
+            Answer::Accepted
+        } else {
+            Answer::Skip(keys)
+        })
+    }
+}
+
+impl ScreenModel for TrustReview<'_> {
+    fn sections(&self, inner: usize, _: bool) -> Vec<Section> {
+        let theme = Theme {
+            width: inner,
+            ..*self.theme
+        };
+        review_sections(&theme, self.needed, self.verbose, self.sort_packages)
+            .into_iter()
+            .map(|section| Section {
+                title: section.title.into(),
+                lines: section.lines,
+            })
+            .collect()
+    }
+
+    fn question(&self, inner: usize, checked: &[bool]) -> QuestionView<'_> {
+        let theme = Theme {
+            width: inner,
+            ..*self.theme
+        };
+        let (text, yes, no, choose) = self.question_text(&self.excluded(checked));
+        let hints = if choose.is_some() {
+            KeyHints {
+                wide: "↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel",
+                mid: "↑↓ scroll   PgUp/PgDn page   y n c   Ctrl-C cancel",
+                narrow: "↑↓ scroll   y yes   n no   c choose",
+            }
+        } else {
+            screen::NO_CHOOSE_HINTS
+        };
+        screen::question_view(
+            &theme,
+            &Question {
+                text: &text,
+                yes,
+                no,
+                choose,
+            },
+            &self.left_out_labels(checked),
+            hints,
+        )
+    }
+
+    fn picker_title(&self) -> String {
+        format!("Choose what to install from {}", self.subject)
+    }
+
+    fn picker_lines(&self, inner: usize, checked: &[bool], focus: usize) -> PickerView {
+        super::selector::picker_lines(
+            Theme {
+                width: inner,
+                ..*self.theme
+            },
+            &self.rows,
+            checked,
+            focus,
+        )
+        .expect("writing picker rows to a Vec cannot fail")
+    }
+
+    fn picker_rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn left_out_labels(&self, checked: &[bool]) -> Vec<String> {
+        self.excluded(checked)
+            .iter()
+            .map(|row| row.label_in(self.multiple_packages))
+            .collect()
+    }
+
+    fn selection_is_empty(&self, checked: &[bool]) -> bool {
+        let excluded = self.excluded(checked);
+        checked.iter().all(|checked| !checked)
+            || self
+                .needed
+                .iter()
+                .all(|part| excluded.iter().any(|row| part.excluded_by(&row.key)))
+    }
 }
 
 /// One choice in the picker, corresponding to a single manifest exclusion.
@@ -153,7 +427,7 @@ impl<I: BufRead, O: Write> GroupPicker for LinePicker<'_, I, O> {
     }
 }
 
-fn write_wrapped_plain(
+pub(super) fn write_wrapped_plain(
     out: &mut impl Write,
     theme: &Theme,
     line: &str,
@@ -192,91 +466,28 @@ fn confirm_from(
     if write_prompt_lines(&mut io.borrow_mut().1, theme, needed, skippable, verbose).is_err() {
         return Answer::Declined;
     }
-    let names: BTreeSet<_> = needed.iter().map(|part| part.package.as_str()).collect();
-    let compact = compact_packages(needed);
-    let lock_only = !compact.is_empty() && compact == names;
-    let subject = if names.len() == 1 {
-        review_field(names.first().expect("one package"))
-    } else {
-        format!("these {} packages", names.len())
-    };
-    let rows: Vec<_> = crate::sync::trust::pick_rows(needed, skippable)
-        .into_iter()
-        .filter(|row| !compact.contains(row.key.package.as_str()))
-        .collect();
-    let can_choose = !rows.is_empty()
-        && (rows.len() > 1 || needed.iter().any(|part| !part.excluded_by(&rows[0].key)));
-    let mut checked = vec![true; rows.len()];
+    let review = TrustReview::new(theme, needed, skippable, verbose);
+    let mut checked = vec![true; review.rows.len()];
     loop {
-        let excluded: Vec<_> = rows
-            .iter()
-            .zip(&checked)
-            .filter_map(|(row, &checked)| (!checked).then_some(row))
-            .collect();
-        let (text, yes, choose) = if recovery_only(needed) {
-            let (yes, choose) = if excluded.is_empty() {
-                ("yes, trust them", Some("choose hooks to leave out"))
-            } else {
-                ("yes, trust the rest", Some("change what is left out"))
-            };
-            (
-                format!("Trust the installed hooks of {subject}?"),
-                yes,
-                choose,
-            )
-        } else if lock_only {
-            (
-                format!("Let {subject} run this code on this machine?"),
-                "yes, trust this lock here",
-                None,
-            )
-        } else if excluded.is_empty() {
-            (
-                format!("Let {subject} run this code?"),
-                "yes, install everything",
-                Some("choose parts to leave out"),
-            )
-        } else {
-            let noun = if excluded.len() == 1 {
-                crate::sync::trust::skip_noun(needed, &excluded[0].key)
-            } else {
-                "parts"
-            };
-            (
-                format!(
-                    "Let {subject} run this code, without {} {noun}?",
-                    excluded.len()
-                ),
-                "yes, install the rest",
-                Some("change what is left out"),
-            )
-        };
+        let excluded = review.excluded(&checked);
+        let (text, yes, no, choose) = review.question_text(&excluded);
         let question = Question {
             text: &text,
             yes,
-            no: if recovery_only(needed) {
-                "no, leave them untrusted"
-            } else if lock_only {
-                "no, trust none of them"
-            } else {
-                "no, install nothing"
-            },
-            choose: choose.filter(|_| can_choose),
+            no,
+            choose,
         };
         let choice = {
             let (input, out) = &mut *io.borrow_mut();
             if writeln!(out).is_err() {
                 return Answer::Declined;
             }
-            let asked = prompt::ask_choice(input, out, keypress, can_choose, |block| {
+            let asked = prompt::ask_choice(input, out, keypress, review.can_choose, |block| {
                 if excluded.is_empty() {
                     return prompt::write_question(block, theme, &question);
                 }
                 prompt::write_question_with_context(block, theme, &question, |block| {
-                    let labels = excluded
-                        .iter()
-                        .map(|row| row.label_in(names.len() > 1))
-                        .collect::<Vec<_>>();
+                    let labels = review.left_out_labels(&checked);
                     write_wrapped_plain(
                         block,
                         theme,
@@ -294,8 +505,8 @@ fn confirm_from(
         match choice {
             Some(Choice::Choose) => {
                 let Some(next) = picker
-                    .pick(&rows, &checked)
-                    .filter(|next| next.len() == rows.len())
+                    .pick(&review.rows, &checked)
+                    .filter(|next| next.len() == review.rows.len())
                 else {
                     if picker.returns_to_question_on_cancel() {
                         continue;
@@ -309,13 +520,7 @@ fn confirm_from(
                     );
                     return Answer::Declined;
                 };
-                if next.iter().all(|checked| !checked)
-                    || needed.iter().all(|part| {
-                        rows.iter()
-                            .zip(&next)
-                            .any(|(row, &checked)| !checked && part.excluded_by(&row.key))
-                    })
-                {
+                if review.selection_is_empty(&next) {
                     let mut io = io.borrow_mut();
                     let out = &mut io.1;
                     let _ = writeln!(out, "Nothing selected.").and_then(|()| {
@@ -586,7 +791,137 @@ pub fn packages(lock: &Lock) -> Vec<Value> {
 mod prompt_tests {
     use super::*;
     use crate::output::powers::DECLARED_NOTE;
+    use crate::output::screen::test_terminal::FakeTerminal;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use std::cell::Cell;
+
+    fn boxed_review(
+        keys: &[KeyCode],
+        parts: &[Needed],
+        skippable: &[PartKey],
+        global: bool,
+    ) -> (Option<Answer>, String, String) {
+        let mut terminal = FakeTerminal::new(
+            (100, 24),
+            keys.iter()
+                .map(|&key| Event::Key(KeyEvent::new(key, KeyModifiers::NONE))),
+        );
+        let theme = Theme::plain(100);
+        let review = TrustReview::new(&theme, parts, skippable, false);
+        let mut summary = Vec::new();
+        let symbols = Symbols::detect(&|name| match name {
+            "TERM" => Some("xterm".into()),
+            "LANG" => Some("C.UTF-8".into()),
+            _ => None,
+        });
+        let answer = review.confirm_screen(&mut terminal, &mut summary, symbols, global);
+        let writes = terminal.writes.lock().unwrap().concat();
+        (
+            answer,
+            String::from_utf8(writes).unwrap(),
+            String::from_utf8(summary).unwrap(),
+        )
+    }
+
+    #[test]
+    fn boxed_trust_accepts_and_declines_with_the_plain_answered_wording() {
+        let parts = [mcp_part("serve")];
+        let (answer, screen, summary) = boxed_review(&[KeyCode::Char('y')], &parts, &[], false);
+        assert_eq!(answer, Some(Answer::Accepted));
+        assert!(screen.contains("╭─ Source "));
+        assert!(screen.contains("╭─ Decision "));
+        assert!(screen.contains("y  yes, install everything"));
+        assert_eq!(
+            summary,
+            concat!(
+                "✔ Let demo run this code? · yes\n",
+                "  approved  1 MCP server\n",
+                "  Full review again: ks info demo --local\n",
+            )
+        );
+        let (answer, _, summary) = boxed_review(&[KeyCode::Esc], &parts, &[], false);
+        assert_eq!(answer, Some(Answer::Declined));
+        assert_eq!(summary, "✔ Let demo run this code? · no\n");
+    }
+
+    #[test]
+    fn boxed_trust_repeats_the_question_after_excluding_a_part() {
+        let parts = [mcp_part("keep"), mcp_part("omit")];
+        let skippable = parts.each_ref().map(Needed::key);
+        let (answer, screen, summary) = boxed_review(
+            &[
+                KeyCode::Char('c'),
+                KeyCode::Down,
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+                KeyCode::Char('y'),
+            ],
+            &parts,
+            &skippable,
+            true,
+        );
+        assert_eq!(answer, Some(Answer::Skip(vec![skippable[1].clone()])));
+        assert!(screen.contains("Left out: MCP server (omit)"));
+        assert!(screen.contains("yes, install the rest"));
+        assert!(summary.contains("  approved  1 MCP server\n"));
+        assert!(summary.contains("  left out  MCP server (omit)\n"));
+        assert!(summary.contains("  Full review again: ks info demo -g --local\n"));
+    }
+
+    #[test]
+    fn boxed_trust_declines_an_empty_selection_immediately() {
+        let parts = [mcp_part("keep"), mcp_part("omit")];
+        let skippable = parts.each_ref().map(Needed::key);
+        let (answer, _, summary) = boxed_review(
+            &[
+                KeyCode::Char('c'),
+                KeyCode::Char(' '),
+                KeyCode::Down,
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+            ],
+            &parts,
+            &skippable,
+            false,
+        );
+        assert_eq!(answer, Some(Answer::Declined));
+        assert_eq!(
+            summary,
+            "Nothing selected.\n✔ Let demo run this code? · no\n"
+        );
+    }
+
+    #[test]
+    fn boxed_trust_keeps_compact_lock_wording_and_a_multi_package_pointer() {
+        let parts = [locked_mcp("beta"), locked_mcp("alpha")];
+        let (answer, screen, summary) = boxed_review(&[KeyCode::Char('y')], &parts, &[], false);
+        assert_eq!(answer, Some(Answer::Accepted));
+        assert!(screen.contains("╭─ What the lock says "));
+        assert!(screen.contains("yes, trust this lock here"));
+        assert!(!screen.contains("c choose"));
+        assert!(summary.contains("  approved  2 MCP servers\n"));
+        assert!(summary.contains("ks info beta --local, and the same for each package"));
+    }
+
+    #[test]
+    fn boxed_trust_falls_back_to_plain_when_terminal_size_is_unreadable() {
+        let mut terminal = FakeTerminal::new((100, 24), []);
+        terminal.fail_size = true;
+        let parts = [mcp_part("serve")];
+        let theme = Theme::plain(100);
+        let review = TrustReview::new(&theme, &parts, &[], false);
+        let mut out = Vec::new();
+        let answer = review
+            .confirm_screen(&mut terminal, &mut out, Symbols::from_process(), false)
+            .unwrap_or_else(|| {
+                confirm_lines(b"n\n".as_slice(), &mut out, &theme, &parts, &[], false)
+            });
+        assert_eq!(answer, Answer::Declined);
+        assert!(terminal.writes.lock().unwrap().is_empty());
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with("Source\n"));
+        assert!(out.contains("\nWhat it can do\n"));
+    }
 
     #[test]
     fn backing_out_of_the_checkbox_picker_keeps_the_previous_choices() {

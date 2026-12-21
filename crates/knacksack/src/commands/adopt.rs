@@ -176,16 +176,29 @@ fn execute(
     }
     let show_target_reviews =
         options.trust || (!globals.quiet && !globals.json && (options.dry_run || !can_confirm));
+    let selection = if confirming && !plan.packages.is_empty() {
+        Some(render::confirm_selection(
+            globals,
+            &mut plan,
+            &reviewed_code,
+            options.remove_project_scope,
+            show_target_reviews,
+        ))
+    } else {
+        None
+    };
     // With explicit trust, the preview is the only review before installation.
     let preview_required = confirming || (options.trust && !plan.target_reviews.is_empty());
-    if let Err(error) = render::preview(
-        globals,
-        &mut plan,
-        options.dry_run,
-        options.remove_project_scope,
-        confirming,
-        show_target_reviews,
-    ) && preview_required
+    if selection.is_none()
+        && let Err(error) = render::preview(
+            globals,
+            &mut plan,
+            options.dry_run,
+            options.remove_project_scope,
+            confirming,
+            show_target_reviews,
+        )
+        && preview_required
     {
         return Err(
             Diagnostic::new("could not show the adoption preview", ExitCode::Failure)
@@ -217,8 +230,9 @@ fn execute(
         if !can_confirm {
             adoption_confirmed(Answer::Unavailable, globals)?;
         }
-        let Some(selected) =
-            render::confirm_selection(globals, &plan, &reviewed_code).map_err(|error| {
+        let Some(selected) = selection
+            .expect("interactive adoption has a selection")
+            .map_err(|error| {
                 Diagnostic::new("could not show the adoption questions", ExitCode::Failure)
                     .cause(error.to_string())
             })?

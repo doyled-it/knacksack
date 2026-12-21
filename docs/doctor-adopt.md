@@ -165,8 +165,11 @@ including entries already in `ks.toml`, and reports native removals separately.
 
 In an interactive run, the first question names the packages whose executable
 parts match the enabled native copies. Press `c` to choose packages to leave
-out. A disabled native copy gets a separate review and a question that defaults
-to No. Codex's native inventory omits hook trust status, so adoption also
+out. In a terminal that supports [full-screen reviews](environment.md#variables),
+the adoption counts appear above the Decision box. After acceptance, scrollback
+shows the selected and excluded names and a `ks adopt --dry-run -v` command
+for the detailed preview. A disabled native copy gets a separate review and
+a question that defaults to No. Codex's native inventory omits hook trust status, so adoption also
 reviews each Codex plugin with native hooks separately, even if the files
 match.
 

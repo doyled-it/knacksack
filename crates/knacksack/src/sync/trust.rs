@@ -1015,6 +1015,43 @@ fn write_mixed_declarations(
     Ok(())
 }
 
+pub(crate) fn approved_counts(needed: &[Needed], excluded: &[PartKey]) -> Vec<String> {
+    let mut packages = BTreeMap::<_, Vec<_>>::new();
+    for part in needed
+        .iter()
+        .filter(|part| !excluded.iter().any(|key| part.excluded_by(key)))
+    {
+        packages.entry(&part.package).or_default().push(part);
+    }
+    let mut counts = Vec::<(&str, Option<String>, usize)>::new();
+    for row in packages.into_values().flat_map(review_rows) {
+        let part = row[0];
+        let noun = match part.part_source() {
+            PartSource::SkillFrontmatterHook => "skill hook",
+            PartSource::CommandFrontmatterHook => "command hook",
+            PartSource::AgentFrontmatterHook => "agent hook",
+            _ => part.noun(),
+        };
+        let script = part.script_key().as_deref().map(review_field);
+        if let Some((_, _, count)) = counts
+            .iter_mut()
+            .find(|(kind, path, _)| *kind == noun && *path == script)
+        {
+            *count += row.len();
+        } else {
+            counts.push((noun, script, row.len()));
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(noun, script, count)| {
+            let plural = if count == 1 { "" } else { "s" };
+            let script = script.map_or_else(String::new, |script| format!(" in {script}"));
+            format!("{count} {noun}{plural}{script}")
+        })
+        .collect()
+}
+
 fn review_rows(mut display: Vec<&Needed>) -> Vec<Vec<&Needed>> {
     // Keep plugin hooks together ahead of the components that contain their own hooks.
     display.sort_by_key(|part| match part.part_source() {
@@ -3362,6 +3399,20 @@ mod tests {
         }
         parts[0].review_context = context;
         parts
+    }
+
+    #[test]
+    fn approved_counts_follow_script_groups_and_drop_excluded_hooks() {
+        let parts = security_review(&[Agent::Claude]);
+        let key = parts
+            .iter()
+            .find(|part| part.id.contains("post_tool_use_failure"))
+            .unwrap()
+            .key();
+        assert_eq!(
+            approved_counts(&parts, &[key]),
+            ["7 hooks in hooks/hooks.sh", "1 skill hook", "1 module",]
+        );
     }
 
     #[test]

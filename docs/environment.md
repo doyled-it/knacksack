@@ -37,10 +37,16 @@ Holds the marketplaces `ks` generates for your agents, ownership markers, comman
 | `NO_COLOR` | A non-empty value turns colour off. |
 | `FORCE_COLOR`, `CLICOLOR_FORCE` | Turn colour on when it would otherwise be off. |
 | `COLUMNS` | The width used to wrap messages. Otherwise the terminal width, or 80. Wrapping stops at 100 columns. |
+| `KNACKSACK_NO_FULLSCREEN` | Set to `1` to use plain reviews. An unset value, an empty value, and `0` allow full-screen reviews. |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | Proxy settings used by `ks self update`. |
 | `GIT_SSH_COMMAND`, `GIT_SSH` | The SSH command `ks check --remote` uses. When neither is set it runs `ssh -o BatchMode=yes`. |
 
 The `--color` flag wins over all colour variables. Then a non-empty `NO_COLOR` turns colour off, then `FORCE_COLOR` or `CLICOLOR_FORCE` turn it on, and otherwise colour follows whether the stream is a terminal and `TERM` is not `dumb`. Colours are the 16 ANSI colours, and every colour comes with a word.
+
+Reviews use the plain layout when `CI` is nonempty, with `--quiet` or
+`--json`, when `TERM` is unset, empty or `dumb`, or when the locale is
+non-UTF-8. Full-screen reviews need terminals on standard input and standard
+error and at least 10 rows when the prompt opens.
 
 ## Registry settings
 

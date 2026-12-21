@@ -166,7 +166,7 @@ pub fn read_choice(input: &mut impl BufRead, can_choose: bool) -> Option<Choice>
 
 #[derive(Clone, Copy, Debug)]
 pub struct Symbols {
-    utf8: bool,
+    pub(crate) utf8: bool,
     pub(crate) keypress: bool,
 }
 

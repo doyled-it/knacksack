@@ -23,6 +23,9 @@ pub(crate) trait ScreenModel {
     fn picker_lines(&self, inner: usize, checked: &[bool], focus: usize) -> PickerView;
     fn picker_rows(&self) -> usize;
     fn left_out_labels(&self, checked: &[bool]) -> Vec<String>;
+    fn selection_is_empty(&self, checked: &[bool]) -> bool {
+        checked.iter().all(|checked| !checked)
+    }
 }
 
 pub(crate) struct QuestionView<'a> {
@@ -42,6 +45,7 @@ pub(crate) struct PickerView {
 pub(crate) enum Answer {
     Yes,
     No,
+    NothingSelected,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,15 +54,30 @@ pub(crate) struct Outcome {
     pub(crate) checked: Vec<bool>,
 }
 
+#[derive(Debug)]
+pub(crate) enum RunError {
+    BeforeFrame,
+    DuringReview(io::Error),
+}
+
+impl From<io::Error> for RunError {
+    fn from(error: io::Error) -> Self {
+        Self::DuringReview(error)
+    }
+}
+
 pub(crate) fn run(
     terminal: &mut impl Terminal,
     theme: &Theme,
     model: &dyn ScreenModel,
     can_choose: bool,
-) -> io::Result<Outcome> {
-    let (width, height) = terminal.size()?;
+) -> Result<Outcome, RunError> {
+    let (width, height) = terminal.size().map_err(|_| RunError::BeforeFrame)?;
+    if usize::from(height) < layout::MIN_HEIGHT {
+        return Err(RunError::BeforeFrame);
+    }
     let mut size = (usize::from(width), usize::from(height));
-    let mut session = ScreenSession::start(terminal)?;
+    let mut session = ScreenSession::start(terminal).map_err(|_| RunError::BeforeFrame)?;
     let mut checked = vec![true; model.picker_rows()];
     let mut scroll = 0;
     let mut picker: Option<Picker> = None;
@@ -113,6 +132,9 @@ pub(crate) fn run(
                     }
                     ScreenKey::Space if !too_small => {
                         active.checked[active.focus] = !active.checked[active.focus];
+                    }
+                    ScreenKey::Enter if model.selection_is_empty(&active.checked) => {
+                        break 'review Answer::NothingSelected;
                     }
                     ScreenKey::Enter => checked = picker.take().expect("picker is active").checked,
                     ScreenKey::Esc => picker = None,

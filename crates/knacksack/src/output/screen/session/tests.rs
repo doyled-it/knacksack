@@ -5,15 +5,16 @@ use std::{
 
 use super::*;
 
-pub(in crate::output::screen) struct FakeTerminal {
-    pub(in crate::output::screen) writes: Arc<Mutex<Vec<Vec<u8>>>>,
+pub(in crate::output) struct FakeTerminal {
+    pub(in crate::output) writes: Arc<Mutex<Vec<Vec<u8>>>>,
     pub(in crate::output::screen) size: (u16, u16),
     pub(in crate::output::screen) events: VecDeque<io::Result<Event>>,
     pub(in crate::output::screen) fail_hide: bool,
+    pub(in crate::output) fail_size: bool,
 }
 
 impl FakeTerminal {
-    pub(in crate::output::screen) fn new(
+    pub(in crate::output) fn new(
         size: (u16, u16),
         events: impl IntoIterator<Item = Event>,
     ) -> Self {
@@ -22,13 +23,18 @@ impl FakeTerminal {
             size,
             events: events.into_iter().map(Ok).collect(),
             fail_hide: false,
+            fail_size: false,
         }
     }
 }
 
 impl Terminal for FakeTerminal {
     fn size(&self) -> io::Result<(u16, u16)> {
-        Ok(self.size)
+        if self.fail_size {
+            Err(io::Error::other("size unavailable"))
+        } else {
+            Ok(self.size)
+        }
     }
 
     fn read_event(&mut self) -> io::Result<Event> {

@@ -3742,6 +3742,51 @@ fn loose_frontmatter_hook_explains_it_cannot_be_skipped() {
         .stdout(contains("cannot be left out on its own"));
 }
 
+#[test]
+fn a_piped_dry_run_shows_plain_review_headings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[4..]);
+    command(root)
+        .env("TERM", "xterm")
+        .env("LANG", "C.UTF-8")
+        .args(["sync", "--dry-run", "--agent", "claude"])
+        .assert()
+        .success()
+        .stdout(contains("\nSource\n").and(contains("\nWhat it can do\n")))
+        .stdout(contains("\x1b[?1049h").not())
+        .stderr(contains("\x1b[?1049h").not());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_explicit_opt_out_or_ci_shows_plain_review_headings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[4..]);
+    for variable in ["KNACKSACK_NO_FULLSCREEN", "CI"] {
+        let mut pty = review_command(root, "n", &["sync", "--agent", "claude"]);
+        pty.env("KNACKSACK_TEST_PTY_ROWS", "24")
+            .env("LANG", "C.UTF-8")
+            .env(variable, "1");
+        assert_cmd::Command::from_std(pty)
+            .timeout(std::time::Duration::from_secs(15))
+            .assert()
+            .code(1)
+            .stdout(contains("Source\n").and(contains("What it can do\n")))
+            .stdout(contains("\x1b[?1049h").not());
+    }
+    let mut pty = review_command(root, "n", &["sync", "--agent", "claude"]);
+    pty.env("KNACKSACK_TEST_PTY_ROWS", "24")
+        .env("LANG", "C.UTF-8");
+    assert_cmd::Command::from_std(pty)
+        .timeout(std::time::Duration::from_secs(15))
+        .assert()
+        .code(1)
+        .stdout(contains("\x1b[?1049h").and(contains("\x1b[?1049l")))
+        .stdout(contains("╭─ Source "));
+}
+
 #[cfg(unix)]
 fn review_prompt(root: &Path, answer: &str) -> std::process::Output {
     review_prompt_for(root, answer, &["sync", "--agent", "claude"])

@@ -303,6 +303,28 @@ review.
 | Codex hook grant needed | `this hook needs a Codex trust grant` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
+### Full-screen reviews
+
+In a UTF-8 terminal, the review opens on a separate screen with scrollable
+sections and a Decision box that stays in view. Scroll with Up and Down or
+`k` and `j`, use Page Up and Page Down to move a page, and use Home or End to
+jump to the start or end. Press `y` to accept or `n`, Enter, Esc or Ctrl-C to
+decline.
+
+When offered, `c` opens the part picker. Move with Up and Down or `k` and
+`j`. Press Space to select or clear a row and Enter to review the resulting
+choice before confirming. Esc returns with your previous selection and Ctrl-C
+declines the review.
+
+After you answer, the terminal returns to its usual scrollback and shows your
+answer. An acceptance also lists what you approved, what you left out, and the
+`ks info <package> --local` command for reviewing the package again. Set
+`KNACKSACK_NO_FULLSCREEN=1` for the plain layout. See
+[environment variables](environment.md#variables) for the other conditions
+that select it.
+
+### Plain reviews
+
 At `Let <package> run this code?`, press `y` to accept, or press Enter or `n`
 to decline. When `c` is offered, press it to choose parts to leave out. On a
 terminal with a UTF-8 locale the question takes one keypress, shows nothing you

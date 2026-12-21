@@ -30,11 +30,8 @@ pub(crate) trait Terminal {
     fn restoration(&self) -> impl FnMut(Restore) -> io::Result<()> + Send + 'static;
 }
 
-// Used when the full-screen callers are connected.
-#[cfg_attr(test, allow(dead_code))]
 pub(crate) struct StderrTerminal;
 
-#[cfg_attr(test, allow(dead_code))]
 impl StderrTerminal {
     fn write_stderr(bytes: &[u8]) -> io::Result<()> {
         let mut stderr = io::stderr().lock();
@@ -176,4 +173,4 @@ impl Drop for ScreenSession {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::output) mod tests;
