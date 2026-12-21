@@ -118,6 +118,7 @@ pub(super) struct Bindings<'a> {
     foreign_imports: BTreeSet<usize>,
     star_imports: BTreeSet<usize>,
     definitions: BTreeMap<usize, Definition<'a>>,
+    module_coroutines: BTreeMap<&'a str, Option<usize>>,
 }
 
 pub(super) struct Definition<'a> {
@@ -180,6 +181,15 @@ impl<'a> Bindings<'a> {
                     }
                     Some("def") => {
                         if let Some(definition) = definition(tokens, at) {
+                            if scope == 0
+                                && let Some(name) = tokens.name(at + 1)
+                            {
+                                let asynchronous = at > 0 && tokens.name(at - 1) == Some("async");
+                                self.module_coroutines
+                                    .entry(name)
+                                    .and_modify(|previous| *previous = None)
+                                    .or_insert(asynchronous.then_some(at));
+                            }
                             pending = Some((definition.body, at));
                             self.definitions.insert(at, definition);
                         }
@@ -345,6 +355,18 @@ impl<'a> Bindings<'a> {
 
     pub fn definition(&self, at: usize) -> Option<&Definition<'a>> {
         self.definitions.get(&at)
+    }
+
+    pub(super) fn local_coroutine(&self, name: &str, at: usize) -> bool {
+        let module = &self.scopes[0].1;
+        self.scope(at) == 0
+            && self
+                .module_coroutines
+                .get(name)
+                .is_some_and(|definition| definition.is_some_and(|definition| definition < at))
+            && !module.aliases.contains_key(name)
+            && !module.assignments.contains_key(name)
+            && !module.rebound.contains(name)
     }
 
     pub fn resolved<'s>(

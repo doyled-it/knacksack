@@ -8,6 +8,7 @@ pub(super) enum Kind<'a> {
     Literal(Cow<'a, str>),
     TemplateText(&'a str),
     Punct(&'a str),
+    Number(&'a str),
     Opaque,
     Invalid,
 }
@@ -23,7 +24,7 @@ pub(super) struct Token<'a> {
 
 impl<'a> Token<'a> {
     pub(super) fn is(&self, value: &str) -> bool {
-        matches!(self.kind, Kind::Word(word) | Kind::Punct(word) if word == value)
+        matches!(self.kind, Kind::Word(word) | Kind::Punct(word) | Kind::Number(word) if word == value)
     }
 
     pub(super) fn word(&self) -> Option<&'a str> {
@@ -238,7 +239,7 @@ impl<'a> Lexer<'a> {
                         self.at += 1;
                     }
                     self.regex = false;
-                    Kind::Opaque
+                    Kind::Number(&self.source[start..self.at])
                 }
                 byte if word_byte(byte) => {
                     let member = previous.is_some_and(|token| token.is(".") || token.is("?."));

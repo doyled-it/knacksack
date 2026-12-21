@@ -112,10 +112,18 @@ fn global(name: &str) -> Target<'_> {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Binding<'a> {
     Target(Target<'a>),
+    Function(usize),
     Literal(&'a str),
+    Path(usize),
     Home,
     Other,
     Ambiguous,
+}
+
+impl Binding<'_> {
+    pub(super) fn callable(self) -> bool {
+        matches!(self, Self::Target(_) | Self::Function(_))
+    }
 }
 
 #[derive(Default)]
@@ -210,6 +218,7 @@ impl<'a> Reader<'a, '_> {
         } else if let Some(name) = syntax.word(at) {
             match self.lookup(at)? {
                 Some(Binding::Target(target)) => target,
+                Some(Binding::Function(_)) => Target::module("@function"),
                 Some(Binding::Ambiguous) => Target::module("@computed"),
                 Some(_) => unknown,
                 None => global(name),
@@ -355,10 +364,12 @@ impl<'a> Reader<'a, '_> {
     }
 
     pub(super) fn forget_target(&mut self, name: &'a str) -> Result<(), LimitReached> {
-        if matches!(self.bindings.visible.get(name), Some(Binding::Target(_))) {
-            self.bindings.put(name, Binding::Other, self.budget)?;
-        }
-        Ok(())
+        let replacement = match self.bindings.visible.get(name) {
+            Some(Binding::Target(target)) if target.is_env() => Binding::Ambiguous,
+            Some(binding) if binding.callable() => Binding::Other,
+            _ => return Ok(()),
+        };
+        self.bindings.put(name, replacement, self.budget)
     }
 
     pub(super) fn assignment(&mut self, at: usize, name: &'a str) -> Result<(), LimitReached> {
@@ -468,6 +479,15 @@ impl<'a> Reader<'a, '_> {
             .filter(|_| syntax.ends_expression(rhs + 1))
         {
             Binding::Literal(text)
+        } else if constant
+            && self.collecting_bindings.is_none()
+            && target == Target::new("path", "join")
+            && let Some(end) = syntax.close(after, "(")
+            && syntax.ends_expression(end + 1)
+            && let Some(path) = self.path(rhs..end + 1, 0)?
+        {
+            self.constant_paths.insert(rhs, path.into_owned());
+            Binding::Path(rhs)
         } else if syntax.is(rhs, "new") && syntax.is(rhs + 1, "XMLHttpRequest") {
             Binding::Target(Target::module("@xhr"))
         } else if syntax.function_expression(rhs) {

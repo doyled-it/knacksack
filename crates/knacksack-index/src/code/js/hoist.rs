@@ -89,7 +89,7 @@ impl<'a> Reader<'a, '_> {
                 insert(
                     scopes.entry(scope).or_default(),
                     name,
-                    Binding::Target(Target::module("@function")),
+                    Binding::Function(at),
                 );
             }
             if syntax.starts_statement(at)
@@ -104,16 +104,16 @@ impl<'a> Reader<'a, '_> {
             if let Some(binding) = scopes
                 .get_mut(&scope)
                 .and_then(|bindings| bindings.get_mut(name))
-                && matches!(binding, Binding::Target(_))
+                && binding.callable()
             {
                 *binding = Binding::Ambiguous;
             }
         }
+        self.keep_direct_functions(&mut scopes)?;
         for bindings in scopes.values_mut() {
             // Keep literal propagation source ordered. This pass is only for
             // callable bindings, module namespaces and conflicting definitions.
-            bindings
-                .retain(|_, binding| matches!(binding, Binding::Target(_) | Binding::Ambiguous));
+            bindings.retain(|_, binding| binding.callable() || *binding == Binding::Ambiguous);
         }
         self.output = Default::default();
         self.handled_references.clear();
@@ -128,6 +128,36 @@ impl<'a> Reader<'a, '_> {
         }
         Ok(())
     }
+
+    fn keep_direct_functions(
+        &mut self,
+        scopes: &mut ScopeBindings<'a>,
+    ) -> Result<(), (LimitReached, usize)> {
+        let mut direct: BTreeSet<_> = scopes
+            .values()
+            .flat_map(|bindings| bindings.iter())
+            .filter_map(|(&name, binding)| matches!(binding, Binding::Function(_)).then_some(name))
+            .collect();
+        for (at, token) in self.syntax.0.iter().enumerate() {
+            if direct.is_empty() {
+                break;
+            }
+            self.budget.spend(1).map_err(|limit| (limit, token.line))?;
+            // An ordinary declaration or call is followed by its argument list.
+            // Any other appearance could rebind, shadow or pass the function.
+            if let Some(name) = token.word()
+                && !self.syntax.is(at + 1, "(")
+            {
+                direct.remove(name);
+            }
+        }
+        for (&name, binding) in scopes.values_mut().flat_map(|bindings| bindings.iter_mut()) {
+            if matches!(binding, Binding::Function(_)) && !direct.contains(name) {
+                *binding = Binding::Target(Target::module("@function"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn insert<'a>(bindings: &mut Bindings<'a>, name: &'a str, binding: Binding<'a>) {
@@ -137,7 +167,7 @@ fn insert<'a>(bindings: &mut Bindings<'a>, name: &'a str, binding: Binding<'a>) 
             entry.insert(binding);
         }
         Entry::Occupied(mut entry) if *entry.get() != binding => {
-            if matches!(binding, Binding::Target(_)) || matches!(entry.get(), Binding::Target(_)) {
+            if binding.callable() || entry.get().callable() {
                 entry.insert(Binding::Ambiguous);
             }
         }

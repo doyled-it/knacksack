@@ -5,6 +5,11 @@ use super::{
     table::{self, Call},
 };
 
+enum McpServer {
+    FastMcp,
+    LowLevel,
+}
+
 impl Reader<'_, '_, '_> {
     pub(super) fn method_chain(
         &mut self,
@@ -52,9 +57,17 @@ impl Reader<'_, '_, '_> {
                 self.environment(key, line)?;
             }
         }
-        if matches!(name, "run" | "run_sse_async" | "run_streamable_http_async")
-            && self.is_mcp_server(receiver.clone())?
-        {
+        let server = if matches!(name, "run" | "run_sse_async" | "run_streamable_http_async") {
+            self.mcp_server(receiver.clone())?
+        } else {
+            None
+        };
+        if matches!(server, Some(McpServer::LowLevel)) && name == "run" {
+            // The caller supplies the protocol streams. Their transport is read
+            // at its own call site, and the handlers are read with the file.
+            return Ok(());
+        }
+        if matches!(server, Some(McpServer::FastMcp)) {
             let transport = self.argument(open, 0, "transport")?;
             if name != "run" {
                 self.network(name, open, line)?;
@@ -195,10 +208,10 @@ impl Reader<'_, '_, '_> {
         Ok(false)
     }
 
-    fn is_mcp_server(&mut self, receiver: Range<usize>) -> Result<bool, LimitReached> {
+    fn mcp_server(&mut self, receiver: Range<usize>) -> Result<Option<McpServer>, LimitReached> {
         let range = if receiver.len() == 1 {
             let Some(name) = self.tokens.name(receiver.start) else {
-                return Ok(false);
+                return Ok(None);
             };
             self.bindings
                 .constant(name, receiver.start)
@@ -207,16 +220,23 @@ impl Reader<'_, '_, '_> {
             receiver
         };
         let Some(first) = self.tokens.name(range.start) else {
-            return Ok(false);
+            return Ok(None);
         };
         let open = self.tokens.chain(range.start);
         if !self.tokens.mark(open, b'(') || self.tokens.close(open) != range.end.checked_sub(1) {
-            return Ok(false);
+            return Ok(None);
         }
-        Ok(matches!(
-            self.resolved_name(range.start, open, first)?.as_ref(),
-            "mcp.server.fastmcp.FastMCP" | "fastmcp.FastMCP" | "fastmcp.server.FastMCP"
-        ))
+        Ok(
+            match self.resolved_name(range.start, open, first)?.as_ref() {
+                "mcp.server.fastmcp.FastMCP" | "fastmcp.FastMCP" | "fastmcp.server.FastMCP" => {
+                    Some(McpServer::FastMcp)
+                }
+                "mcp.server.Server"
+                | "mcp.server.lowlevel.Server"
+                | "mcp.server.lowlevel.server.Server" => Some(McpServer::LowLevel),
+                _ => None,
+            },
+        )
     }
 }
 
