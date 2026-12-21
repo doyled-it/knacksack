@@ -125,6 +125,7 @@ pub(super) struct Lexer<'a, 'b> {
     line: usize,
     budget: &'b mut super::Budget,
     storage_left: usize,
+    zsh: bool,
 }
 
 pub(super) fn name_prefix(text: &str) -> &str {
@@ -178,7 +179,13 @@ impl<'a, 'b> Lexer<'a, 'b> {
             storage_left: (text.len().saturating_mul(STORAGE_PER_BYTE)
                 + text.len().min(DENSE_INPUT_BYTES) * EXTRA_STORAGE_PER_BYTE)
                 .max(MIN_STORAGE),
+            zsh: false,
         }
+    }
+
+    pub fn with_zsh(mut self, zsh: bool) -> Self {
+        self.zsh = zsh;
+        self
     }
 
     fn error(&self, reason: Reason) -> LexError {
@@ -482,8 +489,22 @@ impl<'a, 'b> Lexer<'a, 'b> {
         let mut quote = None;
         let mut unquoted_brace = false;
         let mut class_open = false;
+        let mut has_glob = false;
         let mut may_split = false;
         while let Some(ch) = self.rest.chars().next() {
+            if self.zsh
+                && ch == '('
+                && quote.is_none()
+                && has_glob
+                && let Some(qualifier) = ["(N)", "(.)", "(/)", "(om[1])"]
+                    .into_iter()
+                    .find(|qualifier| self.rest.starts_with(qualifier))
+            {
+                self.spend()?;
+                self.take(qualifier);
+                literal.push_str(qualifier);
+                continue;
+            }
             let process_substitution =
                 quote.is_none() && (self.rest.starts_with("<(") || self.rest.starts_with(">("));
             if quote.is_none()
@@ -524,6 +545,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 self.flush_literal(&mut pieces, &mut literal)?;
                 self.expansion(depth, quote.is_some(), &mut pieces)?;
             } else if quote.is_none() && (matches!(ch, '*' | '?') || ch == ']' && class_open) {
+                has_glob = true;
                 may_split = true;
                 self.flush_literal(&mut pieces, &mut literal)?;
                 self.push_piece(&mut pieces, Piece::Glob(ch))?;

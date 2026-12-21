@@ -13,8 +13,16 @@ fn names(items: &[Finding]) -> Vec<&str> {
 }
 
 fn hook(command: &str, files: &[(&str, &str)]) -> CodeFindings {
+    hook_with_shell(command, None, files)
+}
+
+fn hook_with_shell(command: &str, shell: Option<&str>, files: &[(&str, &str)]) -> CodeFindings {
+    let mut launch = serde_json::json!({"type": "command", "command": command});
+    if let Some(shell) = shell {
+        launch["shell"] = shell.into();
+    }
     let definition = serde_json::json!({
-        "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
+        "hooks": {"SessionStart": [{"hooks": [launch]}]}
     });
     let mut entries = vec![Entry {
         path: "hooks/hooks.json".into(),
@@ -28,6 +36,90 @@ fn hook(command: &str, files: &[(&str, &str)]) -> CodeFindings {
     }));
     let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
     read_part(&entries, &parts, &parts.parts[0])
+}
+
+#[test]
+fn zsh_builtins_and_special_parameters_are_not_external_inputs() {
+    // Review inputs z01, z03, z05, z07, z09, z10, z11 and z12.
+    for (script, env) in [
+        (r#"print -r -- "$ZDOTDIR""#, &["ZDOTDIR"][..]),
+        ("autoload -Uz compinit\ncompinit", &[]),
+        (
+            r#"setopt err_exit; cd "${XDG_CONFIG_HOME:-$HOME/.config}""#,
+            &["HOME", "XDG_CONFIG_HOME"],
+        ),
+        ("unsetopt nomatch; zstyle ':completion:*' menu select", &[]),
+        ("zmodload zsh/datetime\necho $EPOCHSECONDS", &[]),
+        (
+            "echo $ZSH_VERSION $ZSH_NAME $0 $funcstack ${commands[curl]}",
+            &[],
+        ),
+        (
+            "echo $aliases $functions $path $fpath $options $argv $pipestatus $status",
+            &[],
+        ),
+        ("whence -p git >/dev/null; where git; emulate zsh", &[]),
+        ("bindkey -v; vared name; zcompile file; noglob :", &[]),
+    ] {
+        let got = shell(&format!("#!/usr/bin/env -S zsh -f\n{script}"));
+        assert!(got.programs.is_empty(), "{script}: {got:?}");
+        assert_eq!(names(&got.env), env, "{script}");
+    }
+    let got = shell("#!/bin/sh\nprint hi\necho $status");
+    assert_eq!(names(&got.programs), ["print"]);
+    assert_eq!(names(&got.env), ["status"]);
+}
+
+#[test]
+fn zsh_glob_qualifiers_are_part_of_the_pattern() {
+    // Review input z06.
+    for qualifier in ["(N)", "(.)", "(/)", "(om[1])"] {
+        let got = shell(&format!(
+            "#!/bin/zsh\nfor f in **/*.log{qualifier}; do rm -f $f; done"
+        ));
+        assert_eq!(names(&got.programs), ["rm"], "{got:?}");
+        assert_eq!(names(&got.writes), ["(path built at run time)"], "{got:?}");
+    }
+}
+
+#[test]
+fn zsh_launch_and_shebang_select_zsh_syntax() {
+    let script = r#"print -n x > /tmp/zp; echo "$ZSH_VERSION""#;
+    for got in [
+        hook_with_shell(script, Some("zsh"), &[]),
+        hook(
+            r#"zsh "${CLAUDE_PLUGIN_ROOT}/entry.sh""#,
+            &[("entry.sh", script)],
+        ),
+        hook(
+            r#""${CLAUDE_PLUGIN_ROOT}/entry.sh""#,
+            &[("entry.sh", &format!("#!/bin/zsh\n{script}"))],
+        ),
+        hook(r#"zsh -c 'print -n x > /tmp/zp; echo "$ZSH_VERSION"'"#, &[]),
+        hook(
+            r#"zsh "${CLAUDE_PLUGIN_ROOT}/entry.sh""#,
+            &[
+                ("entry.sh", r#". "${CLAUDE_PLUGIN_ROOT}/lib.sh""#),
+                ("lib.sh", script),
+            ],
+        ),
+    ] {
+        assert!(!names(&got.programs).contains(&"print"), "{got:?}");
+        assert!(got.env.is_empty(), "{got:?}");
+        assert_eq!(names(&got.writes), ["/tmp/zp"], "{got:?}");
+    }
+}
+
+#[test]
+fn coproc_starts_its_operand_and_owns_the_default_array() {
+    // Review input b16.
+    for hashbang in ["#!/bin/bash", "#!/bin/zsh"] {
+        let got = shell(&format!("{hashbang}\ncoproc cat\necho hi >&${{COPROC[1]}}"));
+        assert_eq!(names(&got.programs), ["cat"], "{got:?}");
+        assert!(got.env.is_empty(), "{got:?}");
+    }
+    let got = shell("#!/bin/zsh\nnoglob git status");
+    assert_eq!(names(&got.programs), ["git"], "{got:?}");
 }
 
 #[test]

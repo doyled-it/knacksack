@@ -546,6 +546,8 @@ impl<'a> Reader<'a, '_, '_> {
         let search_path = SearchPath {
             bin,
             package_bin: Some(self.package.package_bin),
+            zsh: matches!(launch, Launch::Shell { shell: Some(shell), .. }
+                if shell.rsplit('/').next() == Some("zsh")),
         };
         let mut output = match &launch {
             Launch::Argv { program, args }
@@ -990,21 +992,21 @@ impl<'a> Reader<'a, '_, '_> {
         }
         let bin = match (language, kind) {
             (
-                Language::Shell,
+                Language::Shell | Language::Zsh,
                 EdgeKind::ScriptWithPath {
                     bin_first: true, ..
                 },
             ) => BinPath::First,
-            (Language::Shell, EdgeKind::ScriptWithPath { .. }) => BinPath::Possible,
+            (Language::Shell | Language::Zsh, EdgeKind::ScriptWithPath { .. }) => BinPath::Possible,
             (
-                Language::Shell,
+                Language::Shell | Language::Zsh,
                 EdgeKind::Source {
                     bin_first: Some(true),
                     ..
                 },
             ) => BinPath::First,
             (
-                Language::Shell,
+                Language::Shell | Language::Zsh,
                 EdgeKind::Source {
                     bin_first: Some(false),
                     ..
@@ -1025,6 +1027,7 @@ impl<'a> Reader<'a, '_, '_> {
             let search_path = SearchPath {
                 bin,
                 package_bin: Some(self.package.package_bin),
+                zsh: language == Language::Zsh,
             };
             let output = self.package.measure(bytes, |budget| {
                 budget
@@ -1146,6 +1149,7 @@ fn extension_language(path: &str, extension: Option<&str>) -> Option<Language> {
     match extension {
         _ if python::is_python_file(path, "") => Some(Language::Python),
         _ if js::js_file(path, "") => Some(Language::JavaScript),
+        Some("zsh") => Some(Language::Zsh),
         Some(ext) if launch::shell_name(ext) => Some(Language::Shell),
         _ => None,
     }
@@ -1190,7 +1194,7 @@ fn read_script(
     search_path: SearchPath<'_>,
 ) -> ReadOutput {
     let mut output = match language {
-        Language::Shell => {
+        Language::Shell | Language::Zsh => {
             shell::read_admitted_shell_with_path(text, path, 1, budget, 0, search_path)
         }
         Language::Python => python::read_admitted_python(text, path, 1, budget, 0),
@@ -1378,7 +1382,7 @@ fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure>
             language: Some(language),
             ..
         } => Some(language),
-        EdgeKind::Source { .. } => Some(Language::Shell),
+        EdgeKind::Source { zsh, .. } => Some(if zsh { Language::Zsh } else { Language::Shell }),
         EdgeKind::UnsupportedScript { .. } => None,
         EdgeKind::PythonImport { .. } | EdgeKind::PythonImportMember => Some(Language::Python),
         EdgeKind::JavaScriptImport | EdgeKind::JavaScriptPackage { .. } => (script.extensionless
@@ -1388,7 +1392,10 @@ fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure>
         | EdgeKind::ScriptWithPath { language: None, .. }
         | EdgeKind::Command => {
             if let Some(engine) = script.shebang {
-                if script.extension.is_some() && script.extension != engine {
+                if let Some(extension) = script.extension
+                    && Some(extension) != engine
+                    && !(extension.is_shell() && engine.is_some_and(Language::is_shell))
+                {
                     return Err(ReadFailure {
                         reason: Reason::RunsThroughAWrapper,
                         why: "shebang disagrees with the file extension",
@@ -1407,10 +1414,10 @@ fn shell_operand(kind: EdgeKind) -> bool {
     matches!(
         kind,
         EdgeKind::Script {
-            language: Some(Language::Shell),
+            language: Some(Language::Shell | Language::Zsh),
             ..
         } | EdgeKind::ScriptWithPath {
-            language: Some(Language::Shell),
+            language: Some(Language::Shell | Language::Zsh),
             ..
         } | EdgeKind::Source { .. }
     )
@@ -1420,17 +1427,7 @@ fn shebang_engine(shebang: &str, text: &str) -> Option<Language> {
     if js::js_file("", text) {
         return Some(Language::JavaScript);
     }
-    let mut words = shebang.split_whitespace();
-    let engine = words.next()?.rsplit('/').next()?;
-    let engine = if engine == "env" {
-        match words.next()? {
-            "-S" => words.next()?,
-            engine => engine,
-        }
-    } else {
-        engine
-    };
-    shell::interpreter(engine)
+    shell::shebang_interpreter(shebang)
 }
 
 #[cfg(test)]

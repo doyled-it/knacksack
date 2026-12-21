@@ -34,6 +34,7 @@ pub(super) const BUILTINS: &[&str] = &[
     "compopt",
     "command",
     "continue",
+    "coproc",
     "declare",
     "dirs",
     "disown",

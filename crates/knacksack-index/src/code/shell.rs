@@ -26,10 +26,29 @@ use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier};
 pub(super) const MAX_DEPTH: usize = 32;
 const UNKNOWN_HOST: &str = "(host given at run time)";
 const UNKNOWN_PATH: &str = "(path built at run time)";
+const ZSH_BUILTINS: &[&str] = &[
+    "print", "autoload", "setopt", "unsetopt", "zmodload", "zstyle", "whence", "where", "emulate",
+    "bindkey", "vared", "zcompile", "noglob",
+];
+const ZSH_VARIABLES: &[&str] = &[
+    "ZSH_VERSION",
+    "ZSH_NAME",
+    "funcstack",
+    "commands",
+    "aliases",
+    "functions",
+    "path",
+    "fpath",
+    "options",
+    "argv",
+    "pipestatus",
+    "status",
+];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Language {
     Shell,
+    Zsh,
     Python,
     JavaScript,
 }
@@ -38,9 +57,14 @@ impl Language {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Shell => "shell",
+            Self::Zsh => "zsh",
             Self::Python => "python",
             Self::JavaScript => "javascript",
         }
+    }
+
+    pub(super) const fn is_shell(self) -> bool {
+        matches!(self, Self::Shell | Self::Zsh)
     }
 }
 
@@ -76,6 +100,7 @@ pub enum EdgeKind {
         bin_first: Option<bool>,
         site: usize,
         scope: usize,
+        zsh: bool,
     },
     UnsupportedScript {
         rooted: bool,
@@ -306,6 +331,7 @@ struct Reader<'a, 'b> {
     inline_bin: Option<BinPath>,
     source_scope: bool,
     follow_sources: bool,
+    zsh: bool,
 }
 
 #[derive(Default)]
@@ -369,6 +395,7 @@ pub fn read_shell(text: &str, file: &str, line: usize, budget: &mut Budget) -> R
 pub(super) struct SearchPath<'a> {
     pub(super) bin: BinPath,
     pub(super) package_bin: Option<&'a BTreeSet<String>>,
+    pub(super) zsh: bool,
 }
 
 pub(super) fn read_shell_with_path(
@@ -398,6 +425,11 @@ pub(super) fn read_admitted_shell_with_path(
     let mut output = ReadOutput::default();
     let mut reader = Reader::new(file, budget, &mut output);
     reader.set_path(path);
+    reader.zsh |= text
+        .strip_prefix("#!")
+        .and_then(|header| header.lines().next())
+        .and_then(shebang_interpreter)
+        == Some(Language::Zsh);
     reader.shell(text, line, depth);
     output.shell.finish_expansions();
     output.finish();
@@ -503,6 +535,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             inline_bin: None,
             source_scope: true,
             follow_sources: true,
+            zsh: false,
         }
     }
 
@@ -528,7 +561,10 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn shell(&mut self, text: &str, line: usize, depth: usize) {
-        match Lexer::new(text, line, self.budget).tokens(depth, None) {
+        match Lexer::new(text, line, self.budget)
+            .with_zsh(self.zsh)
+            .tokens(depth, None)
+        {
             Ok(tokens) => {
                 if self.visit(&tokens, depth).is_err() {
                     self.uncertain(Reason::LimitReached, line);
@@ -549,7 +585,10 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn expand_variable(&mut self, name: &str, line: usize) {
-        if !name.starts_with("BASH_") && !tables::SHELL_VARIABLES.contains(&name) {
+        if !name.starts_with("BASH_")
+            && !tables::SHELL_VARIABLES.contains(&name)
+            && !(self.zsh && ZSH_VARIABLES.contains(&name))
+        {
             let expansion = Observation {
                 fact: Finding::new(name, self.file, line),
                 kind: ObservationKind::Expansion {
@@ -576,6 +615,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let path = SearchPath {
             bin: self.bin_path(),
             package_bin: self.package_bin,
+            zsh: self.zsh,
         };
         let directory = self.directory();
         let in_function = self.scopes.last().is_some_and(|scope| scope.in_function);
@@ -619,6 +659,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     fn set_path(&mut self, path: SearchPath<'a>) {
         self.package_bin = path.package_bin;
         self.scope().bin = Some(path.bin);
+        self.zsh = path.zsh;
     }
 
     fn bin_path(&self) -> BinPath {
@@ -817,6 +858,30 @@ impl<'a, 'b> Reader<'a, 'b> {
                     self.uncertain(Reason::RunsCodeBuiltAtRunTime, pair[1].line);
                 }
             }
+        }
+    }
+
+    fn zsh_builtin(&mut self, name: &str, args: &[Value], line: usize) {
+        match name {
+            "autoload" => {
+                self.uncertain(Reason::LoadsCodeAtRunTime, line);
+                for target in args.iter().filter_map(operand_name) {
+                    self.scope()
+                        .functions
+                        .insert(target.into(), Function::Maybe);
+                }
+            }
+            "zmodload" => {
+                self.uncertain(Reason::LoadsCodeAtRunTime, line);
+                if args.iter().any(|arg| arg.is("zsh/datetime")) {
+                    self.mark_variable("EPOCHSECONDS");
+                }
+            }
+            "emulate" if args.iter().any(|arg| arg.is("-c")) => {
+                self.uncertain(Reason::RunsCodeBuiltAtRunTime, line);
+            }
+            "zcompile" => self.uncertain(Reason::WritesAtRunTime, line),
+            _ => {}
         }
     }
 
@@ -1172,7 +1237,9 @@ impl<'a, 'b> Reader<'a, 'b> {
             let kind = redirect.kind;
             let target = if let Some(body) = &redirect.body {
                 if body.expand {
-                    let word = Lexer::new(&body.text, body.line, self.budget).template(depth + 1);
+                    let word = Lexer::new(&body.text, body.line, self.budget)
+                        .with_zsh(self.zsh)
+                        .template(depth + 1);
                     match word {
                         Ok(word) => {
                             self.resolve(&word, depth + 1)?;
@@ -1742,7 +1809,9 @@ impl<'a, 'b> Reader<'a, 'b> {
             invocation,
             Invocation::Shell | Invocation::WithoutFunctions | Invocation::Builtin
         );
-        if invocation == Invocation::Builtin && !tables::BUILTINS.contains(&program) {
+        let zsh_builtin = self.zsh && ZSH_BUILTINS.contains(&program);
+        let builtin = tables::BUILTINS.contains(&program) || zsh_builtin;
+        if invocation == Invocation::Builtin && !builtin {
             return Ok(());
         }
         if invocation == Invocation::Shell
@@ -1758,7 +1827,10 @@ impl<'a, 'b> Reader<'a, 'b> {
             };
             self.budget.spend(body.len().max(1))?;
             let body = body.clone();
-            match Lexer::new(&body, line, self.budget).tokens(depth + 1, None) {
+            match Lexer::new(&body, line, self.budget)
+                .with_zsh(self.zsh)
+                .tokens(depth + 1, None)
+            {
                 Ok(tokens) if tokens.iter().all(|token| matches!(token, Token::Word(_))) => {
                     let mut prefix = Vec::new();
                     for token in tokens {
@@ -1823,6 +1895,26 @@ impl<'a, 'b> Reader<'a, 'b> {
         {
             return Ok(());
         }
+        if shell && (program == "coproc" || self.zsh && program == "noglob") {
+            if program == "coproc" {
+                self.mark_variable("COPROC");
+            }
+            if let Some((command, arguments)) = args.split_first() {
+                if depth + 1 >= MAX_DEPTH {
+                    return Err(LimitReached);
+                }
+                return self.program_value(
+                    command,
+                    arguments,
+                    redirects,
+                    pipe_in,
+                    depth + 1,
+                    Invocation::Shell,
+                );
+            }
+            self.uncertain(Reason::RunsThroughAWrapper, line);
+            return Ok(());
+        }
         let forwarded = if shell && matches!(program, "command" | "builtin" | "exec" | "time") {
             let args = if matches!(program, "command" | "time")
                 && args.first().is_some_and(|arg| arg.is("-p"))
@@ -1842,7 +1934,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             None
         };
         let mut observation = None;
-        if invocation != Invocation::Array && (!shell || !tables::BUILTINS.contains(&program)) {
+        if invocation != Invocation::Array && (!shell || !builtin) {
             let fact = Finding::new(package_path(program), self.file, line);
             if invocation == Invocation::Shell && self.follow_sources && identifier(program) {
                 let site = self.output.shell.next_site();
@@ -1863,7 +1955,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let bin = self.bin_path();
         if program == name
             && bin != BinPath::Absent
-            && (!shell || !tables::BUILTINS.contains(&program))
+            && (!shell || !builtin)
             && self
                 .package_bin
                 .is_some_and(|commands| commands.contains(program))
@@ -1878,6 +1970,10 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         if shell {
+            if zsh_builtin {
+                self.zsh_builtin(program, args, line);
+                return Ok(());
+            }
             match program {
                 "alias" => {
                     self.builtin_effects(program, args, line);
@@ -1908,7 +2004,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                     if let Some(path) = args.first() {
                         self.read_path(path);
                     }
-                    self.script_operand(args.first(), line, Language::Shell, true);
+                    let language = if self.zsh {
+                        Language::Zsh
+                    } else {
+                        Language::Shell
+                    };
+                    self.script_operand(args.first(), line, language, true);
                     return Ok(());
                 }
                 "cd" | "pushd" if args.is_empty() => self.uncertain(Reason::ComputedAccess, line),
@@ -2663,7 +2764,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         depth: usize,
     ) {
         let code = match language {
-            Language::Shell | Language::Python => &["-c"][..],
+            Language::Shell | Language::Zsh | Language::Python => &["-c"][..],
             Language::JavaScript => &["-e", "--eval", "-p", "--print"][..],
         };
         let mut takes_stdin = true;
@@ -2717,7 +2818,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let attached = match language {
                 Language::Python => &["-c"][..],
                 Language::JavaScript => &["--eval=", "--print="][..],
-                Language::Shell => &[][..],
+                Language::Shell | Language::Zsh => &[][..],
             };
             if !arg.dynamic
                 && let [value] = arg.texts.as_slice()
@@ -2728,7 +2829,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 return;
             }
             if code.iter().any(|flag| arg.is(flag))
-                || (language == Language::Shell
+                || (language.is_shell()
                     && arg.texts.iter().any(|word| {
                         word.starts_with('-') && !word.starts_with("--") && word.contains('c')
                     }))
@@ -2793,8 +2894,10 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn embedded(&mut self, language: Language, text: &str, line: usize, depth: usize) {
-        if language == Language::Shell {
-            self.nested(false).shell(text, line, depth + 1);
+        if language.is_shell() {
+            let mut nested = self.nested(false);
+            nested.zsh = language == Language::Zsh;
+            nested.shell(text, line, depth + 1);
         } else {
             self.output.embedded.push(EmbeddedCode {
                 language,
@@ -2877,6 +2980,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                                 scope: self.binding_scope(),
                                 rooted: package_root_path(text).is_some(),
                                 bin_first,
+                                zsh: language == Language::Zsh,
                             },
                         );
                     } else {
@@ -3423,7 +3527,7 @@ fn interpreter_option(
 ) -> Option<(InterpreterOption, Option<Value>)> {
     use InterpreterOption::{ExternalInput, NodePreload, Value as Plain};
     let options = match language {
-        Language::Shell => &[
+        Language::Shell | Language::Zsh => &[
             ("-o", Plain),
             ("-O", Plain),
             ("+o", Plain),
@@ -3468,7 +3572,9 @@ fn interpreter_option(
 
 fn known_interpreter_switch(language: Language, arg: &Value) -> bool {
     match language {
-        Language::Shell => arg.is_one_of(&["-e", "-u", "-x", "-eu", "-s", "--noprofile", "--norc"]),
+        Language::Shell | Language::Zsh => {
+            arg.is_one_of(&["-e", "-u", "-x", "-eu", "-s", "--noprofile", "--norc"])
+        }
         Language::Python => arg.is_one_of(&["-B", "-E", "-I", "-O", "-OO", "-q", "-s", "-S", "-u"]),
         Language::JavaScript => {
             arg.is_one_of(&["--no-warnings", "--trace-warnings", "--enable-source-maps"])
@@ -3478,6 +3584,7 @@ fn known_interpreter_switch(language: Language, arg: &Value) -> bool {
 
 pub(super) fn interpreter(name: &str) -> Option<Language> {
     match name {
+        "zsh" => Some(Language::Zsh),
         _ if tables::SHELL_INTERPRETERS.contains(&name) => Some(Language::Shell),
         _ if tables::NODE_INTERPRETERS.contains(&name) => Some(Language::JavaScript),
         _ if name == "python"
@@ -3494,6 +3601,20 @@ pub(super) fn interpreter(name: &str) -> Option<Language> {
     }
 }
 
+pub(super) fn shebang_interpreter(header: &str) -> Option<Language> {
+    let mut words = header.split_whitespace();
+    let engine = words.next()?.rsplit('/').next()?;
+    let engine = if engine == "env" {
+        match words.next()? {
+            "-S" => words.next()?,
+            engine => engine,
+        }
+    } else {
+        engine
+    };
+    interpreter(engine)
+}
+
 fn is_script_path(word: &str) -> bool {
     word.starts_with("./")
         || (word.contains('/')
@@ -3504,6 +3625,7 @@ fn is_script_path(word: &str) -> bool {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
                 "sh" | "bash"
+                    | "zsh"
                     | "py"
                     | "js"
                     | "mjs"
