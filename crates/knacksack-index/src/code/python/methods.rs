@@ -112,7 +112,7 @@ impl Reader<'_, '_, '_> {
             return Ok(());
         }
         match rule {
-            Call::PathOpen => self.open(path.as_deref(), open, 0, line)?,
+            Call::PathOpen => self.open(path.as_deref(), false, open, 0, line)?,
             Call::ReadPath => self.read(path.as_deref(), line),
             Call::WritePath => self.write(path.as_deref(), line),
             Call::MovePath => {

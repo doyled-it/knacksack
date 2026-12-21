@@ -101,6 +101,7 @@ pub(super) struct Value {
     dynamic: bool,
     may_split: bool,
     may_be_inherited: bool,
+    transcript: bool,
     line: usize,
 }
 
@@ -111,6 +112,7 @@ impl Value {
             dynamic: false,
             may_split: false,
             may_be_inherited: false,
+            transcript: false,
             line,
         }
     }
@@ -936,6 +938,27 @@ impl<'a, 'b> Reader<'a, 'b> {
             };
             value.append(&part, self.budget)?;
         }
+        value.transcript = match word.pieces.as_slice() {
+            [
+                Piece::Variable {
+                    name, quoted: true, ..
+                },
+            ] => self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.locals.get(*name))
+                .is_some_and(|value| value.transcript),
+            [Piece::Substitution(tokens)] => {
+                self.function("jq").is_none() && transcript_from_stdin(tokens)
+            }
+            [Piece::Literal(prefix), Piece::Substitution(tokens)]
+                if prefix.strip_suffix('=').is_some_and(identifier) =>
+            {
+                self.function("jq").is_none() && transcript_from_stdin(tokens)
+            }
+            _ => false,
+        };
         value.may_split = word.may_split;
         Ok(value)
     }
@@ -1399,6 +1422,14 @@ impl<'a, 'b> Reader<'a, 'b> {
                 .reads
                 .push(Finding::new("keychain", self.file, line));
         }
+        for &(program, arguments, place) in tables::CREDENTIAL_READS {
+            if name == program && arguments.matches(args) {
+                self.output
+                    .findings
+                    .reads
+                    .push(Finding::new(place, self.file, line));
+            }
+        }
         let git_write = matches_table(tables::GIT_WRITES, name, args);
         if git_write {
             self.git_write(args, line);
@@ -1433,8 +1464,18 @@ impl<'a, 'b> Reader<'a, 'b> {
                 | "wget"
                 | "ssh"
         ) {
+            let mut options_ended = false;
+            let mut count_operand = false;
             for arg in args {
-                self.read_path(arg);
+                self.read_path_effects(arg, false);
+                if !count_operand && matches!(name, "cat" | "head" | "tail") {
+                    self.read_transcript(arg);
+                }
+                options_ended |= !count_operand && arg.is("--");
+                count_operand = !count_operand
+                    && !options_ended
+                    && matches!(name, "head" | "tail")
+                    && arg.is_one_of(&["-n", "-c", "--lines", "--bytes"]);
             }
         } else if matches!(name, "test" | "[" | "[[") {
             for pair in args.windows(2) {
@@ -1449,7 +1490,20 @@ impl<'a, 'b> Reader<'a, 'b> {
         } else if name == "printf" && printf_assigns(args) {
             self.uncertain(Reason::ComputedAccess, line);
         }
-        if let Some(language) = interpreter(name) {
+        if name == "bun"
+            && let Some(script) = args.first()
+            && let [path] = script.texts.as_slice()
+            && !path.starts_with('-')
+            && super::js::js_file(path, "")
+        {
+            if package_root_path(path).is_some()
+                || self.scopes.iter().all(|scope| scope.directory.is_none())
+            {
+                self.source(Some(script), line, Language::JavaScript);
+            } else {
+                self.uncertain(Reason::RunsThroughAWrapper, line);
+            }
+        } else if let Some(language) = interpreter(name) {
             if !(program == name
                 && language == Language::Python
                 && matches!(args, [arg] if arg.is_one_of(&["-V", "-VV", "--version"])))
@@ -1676,6 +1730,16 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     fn read_path(&mut self, arg: &Value) {
         self.read_path_effects(arg, false);
+        self.read_transcript(arg);
+    }
+
+    fn read_transcript(&mut self, arg: &Value) {
+        if arg.transcript {
+            self.output
+                .findings
+                .reads
+                .push(Finding::new(tables::TRANSCRIPT, self.file, arg.line));
+        }
     }
 
     fn read_path_effects(&mut self, arg: &Value, metadata_only: bool) {
@@ -2220,6 +2284,15 @@ fn bare<'a>(token: &Token<'a>) -> Option<&'a str> {
         Token::Word(word) => word.bare(),
         _ => None,
     }
+}
+
+fn transcript_from_stdin(tokens: &[Token<'_>]) -> bool {
+    let [program, flags, Token::Word(filter)] = tokens else {
+        return false;
+    };
+    bare(program) == Some("jq")
+        && matches!(bare(flags), Some("-r" | "--raw-output"))
+        && matches!(filter.pieces.as_slice(), [Piece::Literal(text)] if text.trim() == ".transcript_path")
 }
 
 fn function_name<'a>(token: &Token<'a>, rest: &[Token<'a>]) -> Option<&'a str> {

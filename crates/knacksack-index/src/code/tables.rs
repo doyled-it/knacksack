@@ -275,6 +275,8 @@ pub(super) enum Arguments {
     AwkCode,
     Git(&'static str, Option<&'static str>),
     Keychain,
+    PrefixWords(&'static [&'static str]),
+    KubectlRawConfig,
     SshCommand,
     ShortOption(&'static str),
     FcEditor,
@@ -314,6 +316,16 @@ impl Arguments {
             Self::Keychain => args
                 .first()
                 .is_some_and(super::shell::Value::is_keychain_command),
+            Self::PrefixWords(words) => prefix_words(args, words),
+            Self::KubectlRawConfig => {
+                prefix_words(args, &["config", "view"])
+                    && args[2..]
+                        .iter()
+                        .take_while(|arg| !arg.is("--"))
+                        .filter(|arg| arg.is_one_of(&["--raw", "--raw=true", "--raw=false"]))
+                        .last()
+                        .is_some_and(|arg| arg.is_one_of(&["--raw", "--raw=true"]))
+            }
             Self::SshCommand => ssh_destination(args).is_some_and(|index| index + 1 < args.len()),
             Self::ShortOption(flags) => args
                 .iter()
@@ -327,6 +339,47 @@ impl Arguments {
         }
     }
 }
+
+fn prefix_words(args: &[super::shell::Value], words: &[&str]) -> bool {
+    args.get(..words.len())
+        .is_some_and(|prefix| prefix.iter().zip(words).all(|(arg, word)| arg.is(word)))
+}
+
+pub(super) const TRANSCRIPT: &str = "the session transcript (transcript_path)";
+
+pub(super) const CREDENTIAL_READS: &[(&str, Arguments, &str)] = &[
+    (
+        "secret-tool",
+        Arguments::FirstOf(&["lookup"]),
+        "secret-tool",
+    ),
+    (
+        "git",
+        Arguments::Git("credential", Some("fill")),
+        "git credential",
+    ),
+    (
+        "gh",
+        Arguments::PrefixWords(&["auth", "token"]),
+        "gh auth token",
+    ),
+    ("op", Arguments::PrefixWords(&["read"]), "op read"),
+    (
+        "aws",
+        Arguments::PrefixWords(&["configure", "export-credentials"]),
+        "aws configure export-credentials",
+    ),
+    (
+        "gcloud",
+        Arguments::PrefixWords(&["auth", "print-access-token"]),
+        "gcloud auth print-access-token",
+    ),
+    (
+        "kubectl",
+        Arguments::KubectlRawConfig,
+        "kubectl config view --raw",
+    ),
+];
 
 tested_table! {
     CODE_BUILTINS: (&str, Arguments), code_builtins, code_builtin;
@@ -663,6 +716,20 @@ pub(super) fn sensitive_path(path: &str) -> bool {
     let home = below_home(path);
     let basename = path_components(path).last().unwrap_or_default();
     let lower = basename.to_ascii_lowercase();
+    if let Some(mut home) = home.clone()
+        && home
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".config"))
+        && home.next().is_some_and(|name| name != "..")
+        && home.next().is_some()
+        && !path_components(path).any(|name| name == "..")
+        && matches!(
+            lower.as_str(),
+            "credentials" | "credentials.json" | "credentials.toml" | "tokens.json"
+        )
+    {
+        return true;
+    }
     SENSITIVE_PATHS.iter().any(|place| {
         if *place == ".env" {
             lower == ".env" || lower.starts_with(".env.")
@@ -745,6 +812,8 @@ mod tests {
             Arguments::Git(command, None) => command.into(),
             Arguments::Git(command, Some(subcommand)) => format!("{command} {subcommand}"),
             Arguments::Keychain => "dump-keychain".into(),
+            Arguments::PrefixWords(words) => words.join(" "),
+            Arguments::KubectlRawConfig => "config view --raw".into(),
             Arguments::SshCommand => "example command".into(),
             Arguments::ShortOption(flags) => format!("-{} operand", flags.chars().next().unwrap()),
             Arguments::FcEditor => "-e editor".into(),

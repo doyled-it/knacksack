@@ -482,6 +482,13 @@ impl<'a> Reader<'a, '_, '_> {
             return;
         }
         self.move_launch_facts(file, &launch, bin, directory, &mut output);
+        if let Launch::Argv {
+            program: "bun",
+            args,
+        } = &launch
+        {
+            self.follow_bun_script(args, directory, search_path, file);
+        }
         for edge in output.edges {
             if let Some(directory) = directory {
                 self.follow(edge, directory);

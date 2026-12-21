@@ -445,8 +445,10 @@ impl<'a, 's> Reader<'a, 's, '_> {
             }
             Call::Open => {
                 let file = self.argument_any(open, 0, &["file", "filename", "name"])?;
-                let path = self.operand(file)?.into_text();
-                self.open(path.as_deref(), open, 1, line)?;
+                let operand = self.operand(file)?;
+                let transcript = matches!(operand, Value::Transcript);
+                let path = operand.into_text();
+                self.open(path.as_deref(), transcript, open, 1, line)?;
             }
             Call::OpenDescriptor => self.open_descriptor(open, line)?,
             Call::Database => self.open_database(name, open, line)?,
