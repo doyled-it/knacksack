@@ -18,7 +18,7 @@ use crate::{
     },
     fetch::{FetchOptions, fetch_all},
     lock::{Lock, LockedPackage},
-    manifest::{self, Manifest},
+    manifest::{self, Manifest, ManifestScope},
     output::diagnostic::Diagnostic,
     resolve::{
         composite::CompositeCatalog,

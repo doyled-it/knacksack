@@ -1,7 +1,7 @@
 use std::fmt;
 
 use ed25519_dalek::{Signer as _, SigningKey};
-use knacksack::registry::Timestamp;
+use knacksack_index::registry::Timestamp;
 use serde::Deserialize;
 
 #[allow(async_fn_in_trait)]

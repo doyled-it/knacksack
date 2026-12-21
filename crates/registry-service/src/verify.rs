@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use knacksack::manifest::{self, Agent, Dependency, Manifest, Powers};
+use knacksack_index::manifest::{self, Agent, Dependency, Manifest, Powers};
 use knacksack_index::{
     ApprovalKind,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},

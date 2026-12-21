@@ -889,7 +889,7 @@ fn rejects_new_owner_and_new_name_conflicts() {
 
 #[test]
 fn rejects_duplicate_versions_and_holds_changes_against_latest_non_yanked_version() {
-    use knacksack::registry::{VersionState, YankKind};
+    use knacksack_index::registry::{VersionState, YankKind};
 
     let plain = github(PACKAGE);
     assert!(!verify(&plain, None).unwrap().hold);
@@ -1193,7 +1193,7 @@ fn with_files(manifest: &str, files: &[(&str, &str)]) -> FakeGitHub {
 
 /// History holding one non-yanked version published from `previous`.
 fn history_from(previous: &FakeGitHub) -> PackageFile {
-    use knacksack::registry::VersionState;
+    use knacksack_index::registry::VersionState;
 
     let mut record = verify(previous, None).unwrap().record;
     record.version = "0.9.0".parse().unwrap();
@@ -1282,7 +1282,7 @@ fn a_version_whose_undeclared_set_changes_is_held() {
 
 #[test]
 fn the_undeclared_comparison_uses_the_latest_non_yanked_version() {
-    use knacksack::registry::{VersionState, YankKind};
+    use knacksack_index::registry::{VersionState, YankKind};
 
     let files = [("hooks/hooks.json", HOOKS_JSON)];
     let mut history = history_from(&with_files(PACKAGE, &files));
