@@ -115,6 +115,7 @@ pub(super) enum Binding<'a> {
     Function(usize),
     EnvironmentAlias(usize),
     Literal(&'a str),
+    ObjectUrl(usize),
     UrlHost(usize),
     Path(usize),
     FallbackPath(usize),
@@ -372,10 +373,38 @@ impl<'a> Reader<'a, '_> {
         }
     }
 
+    fn object_url_property(&mut self, start: usize) -> Result<Option<usize>, LimitReached> {
+        let syntax = self.syntax;
+        let Some(close) = syntax
+            .close(start, "{")
+            .filter(|close| syntax.ends_expression(close + 1))
+        else {
+            return Ok(None);
+        };
+        self.budget.spend(close - start)?;
+        let mut url = None;
+        for field in syntax.range_arg(start, close) {
+            let Some(name) = syntax
+                .atom(field.start)
+                .filter(|_| syntax.is(field.start + 1, ":"))
+            else {
+                return Ok(None);
+            };
+            if name == "url" {
+                if url.is_some() || syntax.single_string(field.start + 2..field.end).is_none() {
+                    return Ok(None);
+                }
+                url = Some(field.start + 2);
+            }
+        }
+        Ok(url)
+    }
+
     pub(super) fn forget_target(&mut self, name: &'a str) -> Result<(), LimitReached> {
         let replacement = match self.bindings.visible.get(name) {
             Some(Binding::EnvironmentAlias(_)) => Binding::Ambiguous,
             Some(Binding::Target(target)) if target.is_env() => Binding::Ambiguous,
+            Some(Binding::ObjectUrl(_)) => Binding::Other,
             Some(binding) if binding.callable() => Binding::Other,
             _ => return Ok(()),
         };
@@ -508,6 +537,8 @@ impl<'a> Reader<'a, '_> {
             .filter(|_| syntax.ends_expression(rhs + 1))
         {
             Binding::Literal(text)
+        } else if constant && let Some(url) = self.object_url_property(rhs)? {
+            Binding::ObjectUrl(url)
         } else if constant
             && self.collecting_bindings.is_none()
             && target == Target::new("path", "join")

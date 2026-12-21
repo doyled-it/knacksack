@@ -602,6 +602,9 @@ impl<'a> Reader<'a, '_, '_> {
         {
             self.follow_bun_script(args, directory, search_path, file);
         }
+        if let (Some(task), Some(directory)) = (launch.deno_task(), directory) {
+            self.follow_deno_task(task, directory, file, launch.definition_line(source));
+        }
         for edge in output.edges {
             if let Some(directory) = directory {
                 self.follow(edge, directory);
@@ -624,6 +627,45 @@ impl<'a> Reader<'a, '_, '_> {
         }
         self.shell_launches.push((file.into(), output.shell));
         self.findings.extend(output.findings);
+    }
+
+    fn follow_deno_task(&mut self, name: &str, directory: &str, file: &str, line: usize) {
+        let Some(path) = normalize(directory, "deno.json") else {
+            return;
+        };
+        let Some((key, Some(entry))) = self.lookup(&path) else {
+            return;
+        };
+        if entry.kind == EntryKind::Symlink || !self.reach.contains(key) {
+            return;
+        }
+        let bytes = entry.bytes.len();
+        if bytes > MAX_INPUT_BYTES
+            || self
+                .admit(bytes)
+                .and_then(|()| self.package.admit(bytes))
+                .and_then(|()| self.package.spend(bytes.max(1)))
+                .is_err()
+        {
+            self.findings.uncertain(Reason::LimitReached, file, line);
+            return;
+        }
+        if let Ok(manifest) = crate::executable::read_json_strict(&entry.bytes)
+            && let Some(path) = launch::trivial_deno_task(&manifest, name)
+        {
+            self.follow(
+                Edge {
+                    path,
+                    file: file.into(),
+                    line,
+                    kind: EdgeKind::Script {
+                        language: Some(Language::JavaScript),
+                        rooted: false,
+                    },
+                },
+                directory,
+            );
+        }
     }
 
     fn move_launch_facts(

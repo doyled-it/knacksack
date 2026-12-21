@@ -105,6 +105,7 @@ struct AliasHistory {
 struct Locals<'a> {
     aliases: BTreeMap<&'a str, AliasHistory>,
     assignments: BTreeMap<&'a str, Option<Range<usize>>>,
+    data_assignments: BTreeMap<&'a str, Option<usize>>,
     reference_names: BTreeSet<&'a str>,
     rebound: BTreeSet<&'a str>,
 }
@@ -213,6 +214,7 @@ impl<'a> Bindings<'a> {
                     && tokens.mark(close + 3, b':')
                 {
                     self.scopes[scope].1.rebound.insert(name);
+                    self.scopes[scope].1.data_assignments.insert(name, None);
                     self.scopes[scope]
                         .1
                         .assignments
@@ -284,6 +286,18 @@ impl<'a> Bindings<'a> {
             let end = statement_end(tokens, equals + 1);
             let rhs = equals + 1;
             let chain = tokens.chain(rhs);
+            let plain_data = tokens.mark(rhs, b'{') && tokens.close(rhs) == end.checked_sub(1)
+                || self.json_load(tokens, rhs, chain, end);
+            self.scopes[scope]
+                .1
+                .data_assignments
+                .entry(name)
+                .and_modify(|first| {
+                    if !plain_data {
+                        *first = None;
+                    }
+                })
+                .or_insert(plain_data.then_some(at));
             if tokens.name(rhs).is_some()
                 && (chain == end
                     || (tokens.mark(chain, b'(') && tokens.close(chain) == end.checked_sub(1)))
@@ -299,7 +313,50 @@ impl<'a> Bindings<'a> {
                 .or_insert(Some(equals + 1..end));
         } else if augmented || subscript || mutation || iteration {
             self.scopes[scope].1.assignments.insert(name, None);
+            if augmented || iteration {
+                self.scopes[scope].1.data_assignments.insert(name, None);
+            }
         }
+    }
+
+    fn json_load(&self, tokens: &Tokens<'_>, start: usize, open: usize, end: usize) -> bool {
+        if !tokens.mark(open, b'(') || tokens.close(open) != end.checked_sub(1) {
+            return false;
+        }
+        let Some(name) = tokens.name(start) else {
+            return false;
+        };
+        let Some(alias) = self
+            .imported_name(name, start)
+            .filter(|_| !self.conflicting(name, start))
+        else {
+            return false;
+        };
+        let loader = match alias.name.as_str() {
+            "json" => open == start + 3 && matches!(tokens.name(start + 2), Some("load" | "loads")),
+            "json.load" | "json.loads" => open == start + 1,
+            _ => false,
+        };
+        if !loader {
+            return false;
+        }
+        let mut args = tokens.arguments(open);
+        matches!(args.next(), Some((None, _))) && args.next().is_none()
+    }
+
+    pub fn data_mapping(&self, name: &str, at: usize) -> bool {
+        self.imported_name(name, at).is_none()
+            && self.locals(name, self.scope(at)).is_some_and(|local| {
+                local
+                    .data_assignments
+                    .get(name)
+                    .is_some_and(|first| first.is_some_and(|first| first < at))
+            })
+    }
+
+    pub fn imported_spelling(&self, name: &str, at: usize) -> Option<&str> {
+        self.imported_name(name, at)
+            .map(|alias| alias.name.as_str())
     }
 
     pub fn constant(&self, name: &str, at: usize) -> Option<Range<usize>> {

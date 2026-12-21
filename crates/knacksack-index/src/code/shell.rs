@@ -2021,6 +2021,9 @@ impl<'a, 'b> Reader<'a, 'b> {
             self.builtin_effects(program, args, line);
         }
         self.environment_reader(name, args, line);
+        if name == "deno" {
+            return self.deno(args, line, depth);
+        }
         let downloader = matches_table(tables::DOWNLOADERS, name, args);
         if downloader {
             self.uncertain(Reason::DownloadsAndRuns, line);
@@ -2094,24 +2097,24 @@ impl<'a, 'b> Reader<'a, 'b> {
             .find(|(program, _, _)| name == *program);
         if let Some((_, operands, options)) = write_program {
             self.write_program(*operands, options, args, line);
-        } else if !matches!(
-            name,
-            "echo"
-                | "printf"
-                | ":"
-                | "test"
-                | "["
-                | "[["
-                | "cd"
-                | "pushd"
-                | "popd"
-                | "basename"
-                | "dirname"
-                | "tr"
-                | "curl"
-                | "wget"
-                | "ssh"
-        ) {
+        } else if !matches_table(tables::PATH_CONVERSIONS, name, args)
+            && !matches!(
+                name,
+                "echo"
+                    | "printf"
+                    | ":"
+                    | "test"
+                    | "["
+                    | "[["
+                    | "cd"
+                    | "pushd"
+                    | "popd"
+                    | "tr"
+                    | "curl"
+                    | "wget"
+                    | "ssh"
+            )
+        {
             let mut options_ended = false;
             let mut count_operand = false;
             for arg in args {
@@ -2163,6 +2166,8 @@ impl<'a, 'b> Reader<'a, 'b> {
             } else {
                 self.uncertain(Reason::RunsThroughAWrapper, line);
             }
+        } else if name == "bun" && !downloader && !wrapper {
+            self.uncertain(Reason::RunsThroughAWrapper, line);
         } else if let Some(language) = interpreter(name) {
             if !(program == name
                 && language == Language::Python
@@ -2779,6 +2784,48 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         self.write(&Value::literal(location, line));
+    }
+
+    fn deno(&mut self, args: &[Value], line: usize, depth: usize) -> Result<(), LimitReached> {
+        let Some((mode, args)) = args.split_first() else {
+            self.uncertain(Reason::RunsThroughAWrapper, line);
+            return Ok(());
+        };
+        let operand = super::launch::deno_operand(args);
+        if mode.is("eval") {
+            if let Some(Value {
+                texts,
+                dynamic: false,
+                line,
+                ..
+            }) = operand
+            {
+                for code in texts {
+                    self.embedded(Language::JavaScript, code, *line, depth);
+                }
+            } else {
+                self.uncertain(Reason::RunsCodeBuiltAtRunTime, line);
+            }
+        } else if mode.is_one_of(&["run", "test"])
+            && let Some(script) = operand
+        {
+            if super::launch::deno_remote(script) {
+                self.uncertain(Reason::DownloadsAndRuns, line);
+                self.urls(std::slice::from_ref(script), "deno", true, line)?;
+            } else if script
+                .texts
+                .iter()
+                .all(|path| package_root_path(path).is_some())
+                || self.scopes.iter().all(|scope| scope.directory.is_none())
+            {
+                self.script_operand(Some(script), line, Language::JavaScript, false);
+            } else {
+                self.uncertain(Reason::RunsThroughAWrapper, line);
+            }
+        } else {
+            self.uncertain(Reason::RunsThroughAWrapper, line);
+        }
+        Ok(())
     }
 
     fn interpret(

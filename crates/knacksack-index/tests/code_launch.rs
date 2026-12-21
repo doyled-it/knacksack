@@ -39,7 +39,6 @@ fn launch_interpreters_are_metadata_while_downloaders_still_count() {
         "node",
         "nodejs",
         "bun",
-        "deno",
         "ruby",
         "perl",
         "php",

@@ -4,6 +4,7 @@ pub(super) enum Call {
     Spawn,
     Shell,
     Network,
+    Constructor,
     Open,
     OpenDescriptor,
     Database,
@@ -108,7 +109,9 @@ macro_rules! calls {
                     Network if name.starts_with("loop.") => ("factory, 'example.test'", "example.test"),
                     Network if matches!(name.as_str(), "@aiohttp.request" | "@urllib3.request") =>
                         ("'GET', 'https://example.test/path'", "example.test"),
+                    Network if name == "@socket.connect" => ("('example.test', 80)", "example.test"),
                     Network => ("'https://example.test/path'", "example.test"),
+                    Constructor => ("", ""),
                     Open => ("'out', mode='w+'", "out"),
                     OpenDescriptor => ("'out', os.O_RDWR | os.O_CREAT", "out"),
                     Database if name == "sqlite3.connect" => ("'out'", "out"),
@@ -161,6 +164,7 @@ macro_rules! calls {
                         "@browser" => format!("webbrowser.get().{method}"),
                         "@console" => format!("rich.console.Console().{method}"),
                         "@sqlite" => format!("sqlite3.connect(':memory:').{method}"),
+                        "@socket" => format!("socket.socket().{method}"),
                         _ => expression,
                     }
                 } else {
@@ -179,6 +183,11 @@ macro_rules! calls {
                 let items = match rule {
                     Program | Spawn | Shell => &findings.programs,
                     Network => &findings.hosts,
+                    Constructor => {
+                        assert!(findings.hosts.is_empty(), "{script}");
+                        assert!(findings.unfollowed.is_empty(), "{script}");
+                        return;
+                    }
                     ReadPath | Read | Dotenv | Netrc | Keyring | BrowserProfile => &findings.reads,
                     Env => &findings.env,
                     ProgramModule => {
@@ -251,6 +260,8 @@ calls! {
     urllib_request_request => ("urllib.request.Request", Network),
     urllib3 => ("urllib3.*", Network),
     http_client => ("http.client.*", Network),
+    requests_session => ("requests.Session", Constructor),
+    requests_sessions_session => ("requests.sessions.Session", Constructor),
     requests => ("requests.*", Network),
     httpx => ("httpx.*", Network),
     aiohttp => ("aiohttp.*", Network),
@@ -263,7 +274,9 @@ calls! {
     aiohttp_delete_method => ("@aiohttp.delete", Network),
     aiohttp_head_method => ("@aiohttp.head", Network),
     aiohttp_options_method => ("@aiohttp.options", Network),
-    socket_socket => ("socket.socket", Network),
+    socket_socket => ("socket.socket", Constructor),
+    socket_method_connect => ("@socket.connect", Network),
+    socket_method_connect_ex => ("@socket.connect_ex", Network),
     socket_create_connection => ("socket.create_connection", Network),
     socket_create_server => ("socket.create_server", Network),
     socket_socketpair => ("socket.socketpair", Network),
@@ -403,6 +416,7 @@ calls! {
     import => ("__import__", Import),
     importlib_import_module => ("importlib.import_module", Import),
     getattr => ("getattr", Access),
+    hasattr => ("hasattr", Access),
     builtins_open => ("builtins.open", Open),
     dunder_builtins_open => ("__builtins__.open", Open),
     builtins_exec => ("builtins.exec", Dynamic),
@@ -510,8 +524,8 @@ calls! {
     pymongo_asyncmongoclient => ("pymongo.AsyncMongoClient", Network),
     psycopg2_connect => ("psycopg2.connect", Network),
     psycopg_connect => ("psycopg.connect", Network),
-    boto3_client => ("boto3.client", Network),
-    boto3_resource => ("boto3.resource", Network),
+    boto3_client => ("boto3.client", Constructor),
+    boto3_resource => ("boto3.resource", Constructor),
     boto3_session => ("boto3.Session", Network),
     boto3_session_session => ("boto3.session.Session", Network),
     botocore_session_get_session => ("botocore.session.get_session", Network),

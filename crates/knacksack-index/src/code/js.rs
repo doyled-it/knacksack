@@ -88,6 +88,7 @@ pub(super) fn read_admitted_js(
         unused_environment_aliases: BTreeSet::new(),
         constant_paths: BTreeMap::new(),
         constant_urls: BTreeMap::new(),
+        used_mutable_objects: BTreeSet::new(),
         function_parameters: BTreeMap::new(),
         process_defaults: BTreeMap::new(),
         callback_parameters: BTreeMap::new(),
@@ -271,6 +272,7 @@ struct Reader<'a, 'b> {
     unused_environment_aliases: BTreeSet<usize>,
     constant_paths: BTreeMap<usize, String>,
     constant_urls: BTreeMap<usize, (String, usize)>,
+    used_mutable_objects: BTreeSet<usize>,
     function_parameters: BTreeMap<usize, Vec<(&'a str, Binding<'a>)>>,
     process_defaults: BTreeMap<usize, usize>,
     callback_parameters: BTreeMap<usize, CallbackScope<'a>>,
@@ -362,6 +364,16 @@ impl<'a> Reader<'a, '_> {
         }
         if let Some(next) = self.declaration(at)? {
             return Ok(next);
+        }
+        if let Some(Binding::ObjectUrl(source)) = self.lookup(at)?
+            && (at
+                .checked_sub(1)
+                .is_some_and(|prev| syntax.is(prev, "delete"))
+                || !syntax
+                    .member(at + 1)
+                    .is_some_and(|(_, end)| syntax.ends_expression(end)))
+        {
+            self.used_mutable_objects.insert(source);
         }
         if !self.handled_references.contains(&at)
             && let Some(name) = syntax.word(at).filter(|_| syntax.is(at + 1, "="))
