@@ -298,6 +298,9 @@ fn hard_wrap(text: &str, width: usize) -> Vec<Cow<'_, str>> {
     let mut active = String::new();
     let mut columns = 0;
     let mut consumed = 0;
+    // Where the current row last had a space: byte offset after it, columns
+    // after it, and the style in force there.
+    let mut gap: Option<(usize, usize, String)> = None;
     for chunk in strip_str(text) {
         let start = chunk.as_ptr() as usize - text.as_ptr() as usize;
         let style = &text[consumed..start];
@@ -319,15 +322,36 @@ fn hard_wrap(text: &str, width: usize) -> Vec<Cow<'_, str>> {
             let text = &chunk[start..end];
             let text_width = text.width();
             if columns + text_width > width && columns > indent.len() {
+                // Prefer to break after the last space when that leaves a
+                // useful part of the row on this line.
+                let carried = match gap.take() {
+                    Some((offset, at, style)) if at > indent.len() + 1 => {
+                        let rest = row.split_off(offset);
+                        let carried_columns = columns - at;
+                        Some((rest, carried_columns, style))
+                    }
+                    _ => None,
+                };
                 if !active.is_empty() {
                     row.push_str(reset);
                 }
-                rows.push(Cow::Owned(row));
-                row = format!("{indent}{active}");
-                columns = indent.len();
+                rows.push(Cow::Owned(std::mem::take(&mut row)));
+                match carried {
+                    Some((rest, carried_columns, style)) => {
+                        row = format!("{indent}{style}{rest}");
+                        columns = indent.len() + carried_columns;
+                    }
+                    None => {
+                        row = format!("{indent}{active}");
+                        columns = indent.len();
+                    }
+                }
             }
             row.push_str(text);
             columns += text_width;
+            if text == " " {
+                gap = Some((row.len(), columns, active.clone()));
+            }
         }
         consumed = start + chunk.len();
     }

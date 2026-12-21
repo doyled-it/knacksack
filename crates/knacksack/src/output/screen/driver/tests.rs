@@ -369,6 +369,42 @@ fn cramped_decision_ignores_yes_and_choose_until_resize() {
 }
 
 #[test]
+fn a_too_small_window_keeps_the_picker_state_when_enter_or_escape_arrive() {
+    let model = Model {
+        rows: 2,
+        offer: true,
+        ..Model::default()
+    };
+    let mut terminal = FakeTerminal::new(
+        (100, 24),
+        [
+            chr('c'),
+            Event::Resize(40, 9),
+            key(KeyCode::Enter),
+            key(KeyCode::Esc),
+            Event::Resize(100, 24),
+            key(KeyCode::Down),
+            interrupt(),
+        ],
+    );
+    let outcome = drive(&mut terminal, &model, true).unwrap();
+    assert_eq!(outcome.answer, Answer::No);
+    let frames = frames(&terminal);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| frame.as_str() == TOO_SMALL)
+            .count(),
+        1
+    );
+    assert!(
+        frames.last().unwrap().contains("Choose"),
+        "{}",
+        frames.last().unwrap()
+    );
+}
+
+#[test]
 fn queued_input_cannot_accept_and_latest_pending_resize_is_used() {
     let mut terminal = FakeTerminal::new((80, 24), [chr('n')]);
     terminal

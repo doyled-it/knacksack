@@ -144,7 +144,7 @@ pub(crate) fn run(
                     break;
                 }
                 ScreenKey::CtrlC => break 'review Answer::No,
-                ScreenKey::Char('n' | 'N') | ScreenKey::Enter | ScreenKey::Esc if too_small => {
+                ScreenKey::Char('n' | 'N') if too_small => {
                     break 'review Answer::No;
                 }
                 _ if too_small => continue,

@@ -672,3 +672,17 @@ const FRAME_6: &str = r"╭─ Adopt into ks ───────────�
 │   c  choose plugins to leave out                                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  ↑↓ j k scroll   y yes   n no   c choose plugins   Ctrl-C cancel";
+
+#[test]
+fn an_overlong_row_breaks_at_a_space_and_never_inside_a_short_word() {
+    let theme = Theme::plain(30);
+    let sections = [Section {
+        title: "Source".into(),
+        lines: vec!["claude-security (untagged)   new source".into()],
+    }];
+    let decision = section("Decision", &["? Continue"]);
+    let frame = render(&theme, (30, 14), 0, &sections, &decision, &REVIEW_HINTS);
+    let text = frame.rows.join("\n");
+    assert!(!text.contains("n\n"), "{text}");
+    assert!(text.contains("new source"), "{text}");
+}
