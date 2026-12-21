@@ -515,6 +515,25 @@ impl Needed {
     }
 }
 
+/// Already painted and wrapped for the review theme, without line endings.
+pub(crate) struct ReviewSection {
+    pub title: &'static str,
+    pub lines: Vec<String>,
+}
+
+impl ReviewSection {
+    fn render(title: &'static str, write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> Self {
+        let mut bytes = Vec::new();
+        write(&mut bytes).expect("writing to a vector cannot fail");
+        let lines = String::from_utf8(bytes)
+            .expect("review text is UTF-8")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        Self { title, lines }
+    }
+}
+
 /// Show one decision-first review per package.
 pub(crate) fn write_review_lines(
     out: &mut impl Write,
@@ -522,7 +541,7 @@ pub(crate) fn write_review_lines(
     needed: &[Needed],
     verbose: bool,
 ) -> io::Result<()> {
-    write_reviews(out, theme, needed, verbose, false)
+    write_review_sections(out, theme, &review_sections(theme, needed, verbose, false))
 }
 
 pub(crate) fn write_prompt_lines(
@@ -532,16 +551,36 @@ pub(crate) fn write_prompt_lines(
     skippable: &[PartKey],
     verbose: bool,
 ) -> io::Result<()> {
-    write_reviews(out, theme, needed, verbose, !skippable.is_empty())
+    write_review_sections(
+        out,
+        theme,
+        &review_sections(theme, needed, verbose, !skippable.is_empty()),
+    )
 }
 
-fn write_reviews(
+pub(crate) fn write_review_sections(
     out: &mut impl Write,
+    theme: &Theme,
+    sections: &[ReviewSection],
+) -> io::Result<()> {
+    for (index, section) in sections.iter().enumerate() {
+        if index != 0 {
+            writeln!(out)?;
+        }
+        writeln!(out, "{}", theme.paint(Theme::bold(), section.title))?;
+        for line in &section.lines {
+            writeln!(out, "{line}")?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn review_sections(
     theme: &Theme,
     needed: &[Needed],
     verbose: bool,
     sort_packages: bool,
-) -> io::Result<()> {
+) -> Vec<ReviewSection> {
     let mut packages = Vec::<Vec<&Needed>>::new();
     for part in needed {
         if let Some(parts) = packages
@@ -558,29 +597,42 @@ fn write_reviews(
     }
     let compact = compact_packages(needed);
     let mut preview = HookPreview::new(verbose);
+    let mut sections = Vec::new();
     if !compact.is_empty() {
-        write_lock_review(out, theme, &packages, &compact, verbose, &mut preview)?;
+        sections.push(ReviewSection::render("What the lock says", |out| {
+            write_lock_intro(out, theme, &compact)
+        }));
+        // Keep compact packages together ahead of the full reviews.
+        packages.sort_by_key(|parts| !compact.contains(parts[0].package.as_str()));
     }
-    for (index, parts) in packages
-        .iter()
-        .filter(|parts| !compact.contains(parts[0].package.as_str()))
-        .enumerate()
-    {
-        if index != 0 || !compact.is_empty() {
-            writeln!(out)?;
-        }
-        write_package_review(out, theme, parts, verbose, &mut preview)?;
+    for parts in &packages {
+        let lock = compact.contains(parts[0].package.as_str());
+        let targets = review_targets(parts);
+        sections.push(ReviewSection::render("Source", |out| {
+            write_header(out, theme, parts[0], &targets, lock)?;
+            if !lock {
+                write_review_reasons(out, theme, parts)?;
+            }
+            Ok(())
+        }));
+        sections.extend(decision_sections(
+            theme,
+            parts,
+            &targets,
+            lock,
+            &mut preview,
+        ));
     }
-    preview.write_omission(out, theme)
+    if let [.., capabilities, _] = sections.as_mut_slice() {
+        capabilities.lines.extend(preview.omission_lines(theme));
+    }
+    sections
 }
 
-fn write_lock_review(
+fn write_lock_intro(
     out: &mut impl Write,
     theme: &Theme,
-    packages: &[Vec<&Needed>],
     compact: &BTreeSet<&str>,
-    verbose: bool,
-    preview: &mut HookPreview,
 ) -> io::Result<()> {
     let subject = if compact.len() == 1 {
         format!(
@@ -607,22 +659,7 @@ fn write_lock_review(
         "The files match the lock. That does not mean anyone you know reviewed the code, or that it is safe.",
         "",
         "  ",
-    )?;
-    for parts in packages
-        .iter()
-        .filter(|parts| compact.contains(parts[0].package.as_str()))
-    {
-        writeln!(out)?;
-        let targets = review_targets(parts);
-        write_header(out, theme, parts[0], &targets, true)?;
-        let detail = if verbose {
-            ReviewDetail::Verbose
-        } else {
-            ReviewDetail::Lock
-        };
-        write_review_body(out, theme, parts, &targets, detail, preview)?;
-    }
-    Ok(())
+    )
 }
 
 fn review_targets(parts: &[&Needed]) -> Vec<Agent> {
@@ -632,16 +669,7 @@ fn review_targets(parts: &[&Needed]) -> Vec<Agent> {
         .collect()
 }
 
-fn write_package_review(
-    out: &mut impl Write,
-    theme: &Theme,
-    parts: &[&Needed],
-    verbose: bool,
-    preview: &mut HookPreview,
-) -> io::Result<()> {
-    let first = parts[0];
-    let targets = review_targets(parts);
-    write_header(out, theme, first, &targets, false)?;
+fn write_review_reasons(out: &mut impl Write, theme: &Theme, parts: &[&Needed]) -> io::Result<()> {
     let mut reasons = BTreeSet::new();
     for part in parts {
         for reason in part
@@ -660,8 +688,7 @@ fn write_package_review(
             write_wrapped(out, theme, style, &reason.1, "  ", "    ")?;
         }
     }
-    writeln!(out)?;
-    write_decision_review(out, theme, parts, &targets, verbose, preview)
+    Ok(())
 }
 
 pub(crate) fn write_adoption_review(
@@ -670,55 +697,65 @@ pub(crate) fn write_adoption_review(
     parts: &[Needed],
     verbose: bool,
 ) -> io::Result<()> {
-    let targets: Vec<_> = [Agent::Claude, Agent::Codex]
-        .into_iter()
-        .filter(|agent| parts.iter().any(|part| part.asks(*agent)))
-        .collect();
     let parts: Vec<_> = parts.iter().collect();
+    let targets = review_targets(&parts);
     let mut preview = HookPreview::new(verbose);
-    write_decision_review(out, theme, &parts, &targets, verbose, &mut preview)?;
-    preview.write_omission(out, theme)
+    let mut sections = decision_sections(theme, &parts, &targets, false, &mut preview);
+    sections[0].lines.extend(preview.omission_lines(theme));
+    write_review_sections(out, theme, &sections)
 }
 
-fn write_decision_review(
-    out: &mut impl Write,
+fn decision_sections(
     theme: &Theme,
     parts: &[&Needed],
     targets: &[Agent],
-    verbose: bool,
+    lock: bool,
     preview: &mut HookPreview,
-) -> io::Result<()> {
-    write_wrapped(
-        out,
-        theme,
-        Theme::bold(),
-        "Runs code on your computer, as you, every time, without asking.",
-        "",
-        "",
-    )?;
-    write_wrapped(
-        out,
-        theme,
-        Style::new(),
-        "It can read your files, your conversation and your environment, and use your network. What each script can do to the agent:",
-        "",
-        "",
-    )?;
-
-    let detail = if verbose {
+) -> [ReviewSection; 2] {
+    let detail = if preview.verbose {
         ReviewDetail::Verbose
+    } else if lock {
+        ReviewDetail::Lock
     } else {
         ReviewDetail::Full
     };
-    write_review_body(out, theme, parts, targets, detail, preview)
+    let any_declared = parts.iter().any(|part| part.declared().is_some());
+    let mixed = any_declared && parts.iter().any(|part| part.declared().is_none());
+    [
+        ReviewSection::render("What it can do", |out| {
+            if !lock {
+                write_wrapped(
+                    out,
+                    theme,
+                    Theme::bold(),
+                    "Runs code on your computer, as you, every time, without asking.",
+                    "",
+                    "",
+                )?;
+                write_wrapped(
+                    out,
+                    theme,
+                    Style::new(),
+                    "It can read your files, your conversation and your environment, and use your network. What each script can do to the agent:",
+                    "",
+                    "",
+                )?;
+            }
+            write_capabilities_body(out, theme, parts, targets, detail, mixed, preview)
+        }),
+        ReviewSection::render("What the code does", |out| {
+            write_code_body(out, theme, parts, any_declared, mixed, preview.verbose)
+        }),
+    ]
 }
 
-fn write_review_body(
+fn write_capabilities_body(
     out: &mut impl Write,
     theme: &Theme,
     parts: &[&Needed],
     targets: &[Agent],
     detail: ReviewDetail,
+    mixed: bool,
     preview: &mut HookPreview,
 ) -> io::Result<()> {
     let mut display = parts.to_vec();
@@ -732,9 +769,6 @@ fn write_review_body(
         }
     }
     let verbose = detail == ReviewDetail::Verbose;
-    let any_declared = parts.iter().any(|part| part.declared().is_some());
-    let any_undeclared = parts.iter().any(|part| part.declared().is_none());
-    let mixed = any_declared && any_undeclared;
     for row in review_rows(display) {
         write_part(out, theme, &row, targets, detail, preview)?;
         if mixed {
@@ -751,29 +785,36 @@ fn write_review_body(
             "    ",
         )?;
     }
-    writeln!(out)?;
-    let label = "What the code does:";
+    Ok(())
+}
+
+fn write_code_body(
+    out: &mut impl Write,
+    theme: &Theme,
+    parts: &[&Needed],
+    any_declared: bool,
+    mixed: bool,
+    verbose: bool,
+) -> io::Result<()> {
     let undeclared = "The publisher does not say, and nothing limits it yet.";
     if mixed {
         write_mixed_declarations(out, theme, &review_rows(parts.to_vec()))?;
     } else if any_declared {
-        writeln!(out, "{}", theme.paint(Theme::bold(), label))?;
-        write_declarations(out, theme, parts, verbose, "  ")?;
+        write_declarations(out, theme, parts, verbose, "")?;
     } else {
         write_spans(
             out,
             theme,
             &[
-                Span::Text(label, Theme::bold()),
-                Span::Text("not declared", Theme::undeclared()),
+                Span::Text("Not declared", Theme::undeclared()),
                 Span::Punctuation("."),
             ],
             undeclared,
             "",
-            "  ",
+            "",
         )?;
     }
-    write_findings_slot(out, &FindingsSlot)
+    write_findings_slot(out, theme, &FindingsSlot)
 }
 
 fn write_mixed_declarations(
@@ -812,15 +853,14 @@ fn write_mixed_declarations(
         spans.push(Span::Text(name, Theme::path()));
     }
     spans.push(Span::Punctuation("."));
-    writeln!(out, "{}", theme.paint(Theme::bold(), "What the code does:"))?;
-    write_spans(out, theme, &spans, "", "  ", "    ")?;
+    write_spans(out, theme, &spans, "", "", "  ")?;
     write_wrapped(
         out,
         theme,
         Style::new(),
         "The publisher does not say, and nothing limits it yet.",
-        "  ",
-        "    ",
+        "",
+        "",
     )?;
     Ok(())
 }
@@ -907,7 +947,14 @@ fn write_header(
         .iter()
         .map(|agent| agent.display_name())
         .collect::<Vec<_>>();
-    writeln!(out, "  for {}", names.join(" and "))
+    write_wrapped(
+        out,
+        theme,
+        Style::new(),
+        &format!("for {}", names.join(" and ")),
+        "  ",
+        "    ",
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -1381,18 +1428,16 @@ impl HookPreview {
         }
     }
 
-    fn write_omission(&self, out: &mut impl Write, theme: &Theme) -> io::Result<()> {
-        if self.omitted != 0 {
-            write_wrapped(
-                out,
-                theme,
-                Style::new(),
-                &format!("... {} more characters, run again with -v", self.omitted),
-                "  ",
-                "    ",
-            )?;
+    fn omission_lines(&self, theme: &Theme) -> Vec<String> {
+        if self.omitted == 0 {
+            return Vec::new();
         }
-        Ok(())
+        wrap(
+            &format!("... {} more characters, run again with -v", self.omitted),
+            theme.width,
+            "  ",
+            "    ",
+        )
     }
 
     fn display(&mut self, raw: &str) -> Option<String> {
@@ -1542,8 +1587,19 @@ fn write_declarations(
 
 struct FindingsSlot;
 
-fn write_findings_slot(out: &mut impl Write, FindingsSlot: &FindingsSlot) -> io::Result<()> {
-    writeln!(out, "  ks cannot verify this code.")
+fn write_findings_slot(
+    out: &mut impl Write,
+    theme: &Theme,
+    FindingsSlot: &FindingsSlot,
+) -> io::Result<()> {
+    write_wrapped(
+        out,
+        theme,
+        Style::new(),
+        "ks cannot verify this code.",
+        "",
+        "",
+    )
 }
 
 fn agent_label(name: &str) -> &str {
@@ -2694,12 +2750,134 @@ mod tests {
     #[test]
     fn review_leads_with_the_source_and_states_that_code_is_unverified() {
         let lines = review_lines(&[hook(Case::New)], false);
-        assert_eq!(lines[0], "hooky 1.0.0   new source");
+        assert_eq!(&lines[..2], ["Source", "hooky 1.0.0   new source"]);
         assert!(
             lines
                 .iter()
-                .any(|line| line == "  ks cannot verify this code.")
+                .any(|line| line == "ks cannot verify this code.")
         );
+    }
+
+    #[test]
+    fn undeclared_review_sections_keep_reasons_and_findings_in_their_own_sections() {
+        let sections = review_sections(&Theme::plain(44), &[hook(Case::Local)], false, false);
+        assert_eq!(section_titles(&sections), REVIEW_TITLES);
+        assert!(
+            sections[0]
+                .lines
+                .join(" ")
+                .contains("the lock approves this;")
+        );
+        assert_eq!(
+            sections[1].lines[..2],
+            [
+                "Runs code on your computer, as you, every",
+                "time, without asking.",
+            ]
+        );
+        assert_eq!(
+            sections[2].lines,
+            [
+                "Not declared. The publisher does not say,",
+                "and nothing limits it yet.",
+                "ks cannot verify this code.",
+            ]
+        );
+    }
+
+    #[test]
+    fn declared_review_sections_show_entries_under_what_the_code_does() {
+        let sections = review_sections(&Theme::plain(80), &[declared_hook()], true, false);
+        assert_eq!(section_titles(&sections), REVIEW_TITLES);
+        assert!(!sections[1].lines.join("\n").contains("The publisher says"));
+        let note = crate::output::powers::DECLARED_NOTE;
+        assert_eq!(
+            sections[2].lines,
+            [
+                &format!("The publisher says it only reads `./data`. {note}"),
+                "Declared entries:",
+                "  reads `./data`",
+                "ks cannot verify this code.",
+            ]
+        );
+    }
+
+    #[test]
+    fn mixed_review_sections_keep_declarations_beside_their_capability_rows() {
+        let sections = review_sections(
+            &Theme::plain(80),
+            &[declared_hook(), mcp(Case::New)],
+            false,
+            false,
+        );
+        assert_eq!(section_titles(&sections), REVIEW_TITLES);
+        let lines = sections[1].lines.join("\n");
+        let before_mcp = lines.split_once("  demo-mcp  1 MCP server").unwrap().0;
+        assert!(before_mcp.contains("    The publisher says it only reads `./data`."));
+        assert_eq!(
+            sections[2].lines,
+            [
+                "1 of 2 parts declares nothing: demo-mcp.",
+                "The publisher does not say, and nothing limits it yet.",
+                "ks cannot verify this code.",
+            ]
+        );
+    }
+
+    #[test]
+    fn compact_review_sections_lead_with_the_lock_and_keep_the_capability_rows() {
+        let sections = review_sections(
+            &Theme::plain(100),
+            &[hook(Case::Local).with_lock_match()],
+            false,
+            false,
+        );
+        assert_eq!(&section_titles(&sections)[1..], REVIEW_TITLES);
+        assert_eq!(sections[0].title, "What the lock says");
+        assert_eq!(
+            sections[0].lines[0],
+            "ks.lock lists hooky, which runs code on your computer, as you, every time, without asking."
+        );
+        assert_eq!(sections[1].lines[0], "hooky 1.0.0   matches ks.lock");
+        assert_eq!(
+            sections[2].lines[0],
+            "  ${PLUGIN_ROOT}/bin/demo-hook.sh  1 hook"
+        );
+    }
+
+    #[test]
+    fn review_sections_repeat_per_package_and_sort_only_when_requested() {
+        let mut second = mcp(Case::New);
+        second.package = "aaa".into();
+        let parts = [hook(Case::New), second, mcp(Case::New)];
+        for (sort, names) in [(false, ["hooky", "aaa"]), (true, ["aaa", "hooky"])] {
+            let sections = review_sections(&Theme::plain(80), &parts, false, sort);
+            assert_eq!(section_titles(&sections), REVIEW_TITLES.repeat(2));
+            assert_eq!(
+                sections
+                    .iter()
+                    .filter(|section| section.title == "Source")
+                    .map(|section| section.lines[0].split_once(' ').unwrap().0)
+                    .collect::<Vec<_>>(),
+                names
+            );
+        }
+    }
+
+    const REVIEW_TITLES: [&str; 3] = ["Source", "What it can do", "What the code does"];
+
+    fn section_titles(sections: &[ReviewSection]) -> Vec<&'static str> {
+        sections.iter().map(|section| section.title).collect()
+    }
+
+    fn declared_hook() -> Needed {
+        hook(Case::New).with_powers(PowerTable::canonical(
+            &["./data".into()],
+            &[],
+            &[],
+            &[],
+            &[],
+        ))
     }
 
     #[test]
@@ -3061,7 +3239,7 @@ mod tests {
                 let rendered = String::from_utf8(out).unwrap();
                 let plain = anstream::adapter::strip_str(&rendered).to_string();
                 assert_eq!(
-                    plain.lines().next(),
+                    plain.lines().nth(1),
                     Some("claude-security 0.13.1   new source")
                 );
                 assert_eq!(
@@ -3100,7 +3278,7 @@ mod tests {
                         rendered
                             .contains("  \x1b[36mhooks/hooks.sh\x1b[0m  \x1b[1m8 hooks\x1b[0m\n")
                     );
-                    assert!(rendered.contains("\x1b[1m\x1b[31mnot declared\x1b[0m."));
+                    assert!(rendered.contains("\x1b[1m\x1b[31mNot declared\x1b[0m."));
                     assert!(rendered.contains("\x1b[1m\x1b[33mcan answer"));
                 } else {
                     assert_eq!(rendered, plain);
@@ -3170,8 +3348,9 @@ mod tests {
         assert!(coloured.lines().any(|line| line == "  from \x1b[36mdoyled-it/doyled-it-skills\x1b[0m, through \x1b[36mdoyled-it-skills\x1b[0m."));
         let lines = review_lines(&[part], false);
         assert_eq!(
-            &lines[..3],
+            &lines[..4],
             [
+                "Source",
                 "nonfiction-superpowers 1.2.0   known source",
                 "  from doyled-it/doyled-it-skills, through doyled-it-skills.",
                 "  for Claude Code and Codex",
@@ -3179,15 +3358,15 @@ mod tests {
         );
         let powers = lines
             .iter()
-            .position(|line| line == "What the code does:")
+            .position(|line| line == "What the code does")
             .unwrap();
         let note = crate::output::powers::DECLARED_NOTE;
         assert_eq!(
             &lines[powers + 1..powers + 4],
             [
-                "  The publisher says it only reads `/Users` and runs `bash`, `dirname` and",
-                &format!("  `where`. {note}"),
-                "  ks cannot verify this code.",
+                "The publisher says it only reads `/Users` and runs `bash`, `dirname` and",
+                &format!("`where`. {note}"),
+                "ks cannot verify this code.",
             ]
         );
     }
@@ -3415,10 +3594,12 @@ mod tests {
         assert_eq!(
             review_lines(&[hook(Case::New), mcp(Case::New)], false),
             [
+                "Source",
                 "hooky 1.0.0   new source",
                 "  from path+hooky. You have not installed anything from it before.",
                 "  for Claude Code and Codex",
                 "",
+                "What it can do",
                 "Runs code on your computer, as you, every time, without asking.",
                 "It can read your files, your conversation and your environment, and use your",
                 "network. What each script can do to the agent:",
@@ -3436,9 +3617,9 @@ mod tests {
                 "    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`",
                 "  For all capabilities, events and arguments, run again with -v.",
                 "",
-                "What the code does: not declared. The publisher does not say, and nothing limits",
-                "  it yet.",
-                "  ks cannot verify this code.",
+                "What the code does",
+                "Not declared. The publisher does not say, and nothing limits it yet.",
+                "ks cannot verify this code.",
             ]
         );
     }
@@ -3465,8 +3646,9 @@ mod tests {
             ["  from the folder /work/team skills (declared as ../team skills)"]
         );
         assert_eq!(
-            output.lines().take(4).collect::<Vec<_>>(),
+            output.lines().take(5).collect::<Vec<_>>(),
             [
+                "Source",
                 "hooky 1.0.0   new source",
                 "  from path+hooky. You have not installed anything from it before.",
                 folder_lines[0],
@@ -3523,7 +3705,7 @@ mod tests {
 
         let lines = review_lines(&[part], false);
         assert_eq!(
-            lines[2],
+            lines[3],
             format!("  from the folder {parent}/team skills (declared as ../skills)")
         );
     }
@@ -3550,7 +3732,7 @@ mod tests {
         other.version = None;
         other.agents = vec!["codex"];
         let lines = review_lines(&[hook(Case::New), other, mcp(Case::New)], false);
-        assert_eq!(lines[0], "hooky 1.0.0   new source");
+        assert_eq!(lines[1], "hooky 1.0.0   new source");
         assert_eq!(
             lines
                 .iter()
@@ -3608,7 +3790,7 @@ mod tests {
             == "    \x1b[1m\x1b[33msends everything the event sees to a web address\x1b[0m"));
         let lines = review_lines(&[odd], false);
         assert_eq!(
-            &lines[7..11],
+            &lines[9..13],
             [
                 "  http hook",
                 "    sends everything the event sees to a web address",
@@ -3652,9 +3834,9 @@ mod tests {
                 crate::output::powers::DECLARED_NOTE
             )
         );
-        assert!(lines.contains(&format!("  {said}")), "{lines:?}");
+        assert!(lines.contains(&said), "{lines:?}");
         assert!(
-            !lines.iter().any(|line| line.contains("not declared")),
+            !lines.iter().any(|line| line.starts_with("Not declared.")),
             "{lines:?}"
         );
     }

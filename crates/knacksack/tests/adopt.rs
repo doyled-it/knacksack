@@ -1478,7 +1478,7 @@ esac
             .code(1)
             .stderr(contains("--trust"));
         if !prewrite_lock {
-            unattended.stdout(contains("What the code does:"));
+            unattended.stdout(contains("\nWhat the code does\n"));
             let result = command(&root)
                 .args(["adopt", "-g", "--agent", "codex", "--dry-run", "--json"])
                 .assert()
@@ -1498,7 +1498,7 @@ esac
                 .args(["adopt", "-g", "--agent", "codex", "--dry-run"])
                 .assert()
                 .success()
-                .stdout(contains("What the code does:"));
+                .stdout(contains("\nWhat the code does\n"));
         }
         assert_unchanged();
 
@@ -1506,7 +1506,7 @@ esac
         let declined = adopt("n");
         let output = String::from_utf8_lossy(&declined.stdout);
         assert!(!declined.status.success(), "{output}");
-        assert!(output.contains("What the code does:"), "{output}");
+        assert!(output.contains("What the code does"), "{output}");
         assert_unchanged();
 
         if prewrite_lock {
@@ -1529,7 +1529,7 @@ esac
                 .stderr(contains("has no pending approval").not())
                 .stderr(contains("does not match").not());
             let stderr = String::from_utf8_lossy(&accepted.get_output().stderr);
-            let review = stderr.find("What the code does:").unwrap();
+            let review = stderr.find("\nWhat the code does\n").unwrap();
             let applied = stderr.find("restart Codex").unwrap();
             assert!(review < applied, "{stderr}");
             let json: serde_json::Value =
@@ -2656,7 +2656,7 @@ exec "$FIXTURE_GIT" "$@"
             assert!(output.status.success(), "{transcript}");
             assert_eq!(transcript.matches(question).count(), 1, "{transcript}");
             assert_eq!(
-                transcript.matches("What the code does:").count(),
+                transcript.matches("What the code does").count(),
                 usize::from(command == "echo native"),
                 "{transcript}"
             );

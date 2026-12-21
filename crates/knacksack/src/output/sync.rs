@@ -685,7 +685,7 @@ mod prompt_tests {
             verbose.contains("is a program Claude can call as a tool"),
             "{verbose}"
         );
-        assert!(verbose.contains("What the code does:"), "{verbose}");
+        assert!(verbose.contains("\nWhat the code does\n"), "{verbose}");
         assert!(!verbose.contains("weaker"), "{verbose}");
     }
 
@@ -838,7 +838,7 @@ mod prompt_tests {
     fn findings_close_the_code_block_above_the_confirmation() {
         for part in [mcp_part("serve"), locked_mcp("demo")] {
             let text = transcript(&[part], false, &Theme::plain(80));
-            let (_, block) = text.split_once("What the code does:").unwrap();
+            let (_, block) = text.split_once("\nWhat the code does\n").unwrap();
             let (findings, _) = block.split_once("\n? ").unwrap();
             assert!(
                 findings.trim_end().ends_with("ks cannot verify this code."),
@@ -933,20 +933,22 @@ mod prompt_tests {
                             bold(&format!("{intro} without asking."))
                         )
                     };
+                    expected.insert_str(0, &format!("{}\n", bold("What the lock says")));
                     for part in &parts[..count] {
                         let name = &part.package;
                         let path = format!("path+{name}");
                         expected.push_str(&format!(
-                            "\n{} 1.0.0   matches ks.lock\n  from {}\n  {}  {}\n    {}: run again with -v\n    runs `server`\n  {}\n\n{} {}. The publisher does not say, and nothing limits{}\n  ks cannot verify this code.\n",
+                            "\n{}\n{} 1.0.0   matches ks.lock\n  from {}\n\n{}\n  {}  {}\n    {}: run again with -v\n    runs `server`\n  {}\n\n{}\n{}. The publisher does not say, and nothing limits it yet.\nks cannot verify this code.\n",
+                            bold("Source"),
                             bold(name),
                             theme.paint(Theme::path(), &path),
+                            bold("What it can do"),
                             theme.paint(Theme::path(), "serve"),
                             bold("1 MCP server"),
                             bold("and 1 weaker"),
                             theme.paint(Theme::dim(), "For all capabilities, events and arguments, run again with -v."),
-                            bold("What the code does:"),
-                            theme.paint(Theme::undeclared(), "not declared"),
-                            if width == 80 { "\n  it yet." } else { " it yet." },
+                            bold("What the code does"),
+                            theme.paint(Theme::undeclared(), "Not declared"),
                         ));
                     }
                     let name = if count == 1 {
@@ -1241,10 +1243,10 @@ mod prompt_tests {
         );
         assert!(out.contains(DECLARED_NOTE), "{out}");
         assert!(
-            out.contains("What the code does:\n  1 of 2 parts declares nothing: demo-mcp."),
+            out.contains("\nWhat the code does\n1 of 2 parts declares nothing: demo-mcp."),
             "{out}"
         );
-        assert!(out.contains("  ks cannot verify this code.\n"), "{out}");
+        assert!(out.contains("\nks cannot verify this code.\n"), "{out}");
     }
 
     #[test]

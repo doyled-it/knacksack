@@ -1120,8 +1120,12 @@ fn skipping_a_hook_cannot_authorize_a_newly_eligible_agent() {
             let mut prompt = Vec::new();
             write_prompt_lines(&mut prompt, &Theme::plain(80), needed, skippable, false).unwrap();
             assert_eq!(
-                String::from_utf8(prompt).unwrap().lines().next(),
-                Some(self.header)
+                String::from_utf8(prompt)
+                    .unwrap()
+                    .lines()
+                    .take(2)
+                    .collect::<Vec<_>>(),
+                ["Source", self.header]
             );
             if self.skip {
                 assert_eq!(skippable.len(), 2);
