@@ -112,6 +112,7 @@ impl<'a> Reader<'a, '_> {
                 self.open_file(first, syntax.arg(open, end, 1), line)?;
             }
             Action::Read => self.read(first, line)?,
+            Action::Metadata => {}
             Action::ReadFile => {
                 // Node's file readers also accept an open descriptor. Descriptor 0
                 // is inherited stdin, whose launch redirection is read separately.

@@ -187,6 +187,7 @@ tested_table! {
     cmp => ("cmp", QueryWrites::None),
     column => ("column", QueryWrites::None),
     cut => ("cut", QueryWrites::None),
+    cygpath => ("cygpath", QueryWrites::None),
     date => ("date", QueryWrites::None),
     diff => ("diff", QueryWrites::None),
     dirname => ("dirname", QueryWrites::None),
@@ -216,6 +217,16 @@ tested_table! {
     wc => ("wc", QueryWrites::None),
     which => ("which", QueryWrites::None),
     whoami => ("whoami", QueryWrites::None),
+}
+
+tested_table! {
+    PATH_CONVERSIONS: (&str, Arguments), path_conversions, path_conversion;
+    basename => ("basename", Arguments::Any),
+    cygpath => ("cygpath", Arguments::Any),
+    dirname => ("dirname", Arguments::Any),
+    pwd_physical => ("pwd", Arguments::FirstOf(&["-P"])),
+    readlink => ("readlink", Arguments::Any),
+    realpath => ("realpath", Arguments::Any),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -772,6 +783,15 @@ mod tests {
                 .writes
                 .is_empty()
         );
+    }
+
+    pub(super) fn path_conversion((program, arguments): (&str, Arguments)) {
+        let got = read(&format!(
+            "{program} {} \"$HOME/.claude\"",
+            example(arguments)
+        ));
+        assert!(got.findings.reads.is_empty(), "{got:?}");
+        assert!(got.findings.unfollowed.is_empty(), "{got:?}");
     }
 
     pub(super) fn writes((program, operands, _): (&str, WriteOperands, &[&str])) {

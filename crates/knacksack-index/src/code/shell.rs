@@ -1957,24 +1957,24 @@ impl<'a, 'b> Reader<'a, 'b> {
             .find(|(program, _, _)| name == *program);
         if let Some((_, operands, options)) = write_program {
             self.write_program(*operands, options, args, line);
-        } else if !matches!(
-            name,
-            "echo"
-                | "printf"
-                | ":"
-                | "test"
-                | "["
-                | "[["
-                | "cd"
-                | "pushd"
-                | "popd"
-                | "basename"
-                | "dirname"
-                | "tr"
-                | "curl"
-                | "wget"
-                | "ssh"
-        ) {
+        } else if !matches_table(tables::PATH_CONVERSIONS, name, args)
+            && !matches!(
+                name,
+                "echo"
+                    | "printf"
+                    | ":"
+                    | "test"
+                    | "["
+                    | "[["
+                    | "cd"
+                    | "pushd"
+                    | "popd"
+                    | "tr"
+                    | "curl"
+                    | "wget"
+                    | "ssh"
+            )
+        {
             let mut options_ended = false;
             let mut count_operand = false;
             for arg in args {
