@@ -7,6 +7,8 @@ pub mod json;
 pub mod powers;
 pub mod prompt;
 pub mod sanitize;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod screen;
 pub mod script;
 mod selector;
 pub mod status;
