@@ -105,7 +105,10 @@ impl ReadOutput {
         ownership.extend(&self.shell);
         let helpers = self.shell.helper_assignments(&ownership.functions);
         for observation in self.shell.observations.drain(..) {
-            if !ownership.owns(&observation, Some(&helpers)) {
+            if !ownership.owns(&observation, Some(&helpers))
+                && !(matches!(observation.kind, ObservationKind::Invocation { .. })
+                    && ownership.functions.contains(&observation.fact.name))
+            {
                 observation.emit(&mut self.findings, self.shell.opaque_load);
             }
         }
@@ -553,7 +556,6 @@ impl<'a, 'b> Reader<'a, 'b> {
                     before_assignment: !self.scope().in_function,
                 },
                 site: self.output.shell.next_site(),
-                scope: self.binding_scope(),
             };
             self.output.shell.observations.push(expansion);
         }
@@ -850,9 +852,6 @@ impl<'a, 'b> Reader<'a, 'b> {
                         changes_directory: false,
                     }
                 };
-                if self.source_scope && self.scopes.len() == 1 {
-                    self.output.shell.bindings.functions.insert(name.into());
-                }
                 self.output.shell.functions.insert(name.into());
                 self.scope().functions.insert(name.into(), function);
                 function_body = Some(name);
@@ -1852,7 +1851,6 @@ impl<'a, 'b> Reader<'a, 'b> {
                     fact,
                     kind: ObservationKind::Invocation { unknown: false },
                     site,
-                    scope: self.binding_scope(),
                 });
             } else {
                 self.output.findings.programs.push(fact);
@@ -2845,11 +2843,25 @@ impl<'a, 'b> Reader<'a, 'b> {
         sourced: bool,
     ) {
         if let Some(value) = value {
+            let mut source_root = None;
             if value.dynamic {
                 self.uncertain(Reason::LoadsCodeAtRunTime, value.line);
                 self.output.shell.opaque_load |= sourced;
+                if sourced {
+                    source_root = value
+                        .spelling
+                        .as_ref()
+                        .map(|spelling| spelling.text.as_str())
+                        .filter(|spelling| {
+                            package_root_path(spelling).is_some_and(|path| {
+                                !path.is_empty()
+                                    && !path
+                                        .contains(['$', '`', '*', '?', '[', '{', '\\', '"', '\''])
+                            })
+                        });
+                }
             }
-            for text in &value.texts {
+            for text in value.texts.iter().map(String::as_str).chain(source_root) {
                 if !value.dynamic || sourced && package_root_path(text).is_some() {
                     if sourced && self.source_scope {
                         let site = self.output.shell.next_site();

@@ -3,11 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{CodeFindings, Finding, Reason};
 
 #[derive(Debug, Default)]
-pub(in crate::code) struct Bindings {
-    pub functions: BTreeSet<String>,
-}
-
-#[derive(Debug, Default)]
 pub(in crate::code) struct Ownership {
     pub variables: BTreeSet<String>,
     pub guards: BTreeSet<String>,
@@ -40,7 +35,6 @@ impl Ownership {
 
 #[derive(Debug, Default)]
 pub(in crate::code) struct ShellFacts {
-    pub bindings: Bindings,
     pub observations: Vec<Observation>,
     pub opaque_load: bool,
     pub variables: BTreeSet<String>,
@@ -96,7 +90,6 @@ pub(in crate::code) struct Observation {
     pub fact: Finding,
     pub kind: ObservationKind,
     pub site: usize,
-    pub scope: usize,
 }
 
 impl Observation {

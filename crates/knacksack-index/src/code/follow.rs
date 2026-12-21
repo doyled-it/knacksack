@@ -122,7 +122,6 @@ fn package_files<'a, 'p>(
 type Reach = Rc<BTreeSet<String>>;
 type ReadingKey<'a> = (&'a str, Language, BinPath);
 type Content<'a> = Result<Script<'a>, &'static str>;
-type SourceSite<'a> = (usize, usize, &'a str);
 
 #[derive(Clone, Copy)]
 struct Script<'a> {
@@ -279,7 +278,7 @@ struct Reader<'a, 'p, 'r> {
     shell_observations: Vec<Observation>,
     shell_files: BTreeMap<&'a str, Rc<CachedReading>>,
     shell_launches: Vec<(String, ShellFacts)>,
-    shell_sources: BTreeMap<String, BTreeSet<SourceSite<'a>>>,
+    shell_sources: BTreeMap<String, BTreeSet<String>>,
     opaque_shell_loads: BTreeSet<String>,
     bytes_left: usize,
 }
@@ -378,6 +377,7 @@ impl<'a> Reader<'a, '_, '_> {
         for (_, facts) in facts.clone() {
             ownership.extend(facts);
         }
+        let source_functions = source_functions(&self.shell_sources, facts.clone().collect());
         let helpers = facts
             .filter(|(_, facts)| !facts.helper_arguments.is_empty())
             .map(|(file, facts)| {
@@ -388,9 +388,13 @@ impl<'a> Reader<'a, '_, '_> {
             })
             .collect::<BTreeMap<_, _>>();
         for observation in std::mem::take(&mut self.shell_observations) {
-            if !ownership.owns(&observation, helpers.get(&observation.fact.file))
-                && !self.bound_by_source(&observation)
-            {
+            let name = observation.fact.name.as_str();
+            let file = observation.fact.file.as_str();
+            let is_function = matches!(observation.kind, ObservationKind::Invocation { .. })
+                && source_functions
+                    .get(file)
+                    .is_some_and(|names| names.contains(name));
+            if !ownership.owns(&observation, helpers.get(&observation.fact.file)) && !is_function {
                 let opaque_load = self.opaque_shell_loads.contains(&observation.fact.file);
                 observation.emit(&mut self.findings, opaque_load);
             }
@@ -400,48 +404,6 @@ impl<'a> Reader<'a, '_, '_> {
         }
         self.findings.finish();
         self.findings
-    }
-
-    fn bound_by_source(&mut self, observation: &Observation) -> bool {
-        if !matches!(observation.kind, ObservationKind::Invocation { .. }) {
-            return false;
-        }
-        let Some(sources) = self.shell_sources.get(&observation.fact.file) else {
-            return false;
-        };
-        let mut pending = Vec::new();
-        let mut visited = BTreeSet::from([observation.fact.file.as_str()]);
-        for &(_, scope, source) in sources.range(..(observation.site, 0, "")) {
-            if self.package.spend(1).is_err() {
-                return false;
-            }
-            if (scope == 0 || scope == observation.scope) && visited.insert(source) {
-                pending.push(source);
-            }
-        }
-        while let Some(source) = pending.pop() {
-            if let Some(reading) = self.shell_files.get(source) {
-                if reading
-                    .output
-                    .shell
-                    .bindings
-                    .functions
-                    .contains(&observation.fact.name)
-                {
-                    return true;
-                }
-            }
-            // A helper's own sources run before it returns to its caller.
-            for &(_, scope, path) in self.shell_sources.get(source).into_iter().flatten() {
-                if self.package.spend(1).is_err() {
-                    return false;
-                }
-                if scope == 0 && visited.insert(path) {
-                    pending.push(path);
-                }
-            }
-        }
-        false
     }
 
     fn admit(&mut self, bytes: usize) -> Result<(), &'static str> {
@@ -938,13 +900,15 @@ impl<'a> Reader<'a, '_, '_> {
 
     fn read(&mut self, entry: &'a Entry, edge: &Edge) {
         let reading = self.read_file(entry, edge.kind);
-        if reading.is_ok()
-            && let EdgeKind::Source { site, scope, .. } = edge.kind
-        {
+        if reading.is_ok() && matches!(edge.kind, EdgeKind::Source { .. }) {
             self.shell_sources
                 .entry(edge.file.clone())
                 .or_default()
-                .insert((site, scope, entry.path.as_str()));
+                .insert(entry.path.clone());
+            self.shell_sources
+                .entry(entry.path.clone())
+                .or_default()
+                .insert(edge.file.clone());
         }
         match reading {
             Ok(Some(reading)) => {
@@ -1094,6 +1058,42 @@ impl<'a> Reader<'a, '_, '_> {
             .push((path.into(), error.why.into()));
         self.findings.uncertain(error.reason, &edge.file, edge.line);
     }
+}
+
+fn source_functions<'a>(
+    sources: &'a BTreeMap<String, BTreeSet<String>>,
+    files: BTreeMap<&'a str, &'a ShellFacts>,
+) -> BTreeMap<&'a str, Rc<BTreeSet<&'a str>>> {
+    // Sourced files share the caller's shell. A script started as a separate
+    // program has its own function definitions.
+    let mut by_file = BTreeMap::new();
+    let mut visited = BTreeSet::new();
+    for root in sources.keys().map(String::as_str) {
+        if !visited.insert(root) {
+            continue;
+        }
+        let mut pending = vec![root];
+        let mut component = Vec::new();
+        let mut functions = BTreeSet::new();
+        while let Some(file) = pending.pop() {
+            component.push(file);
+            if let Some(facts) = files.get(file) {
+                functions.extend(facts.functions.iter().map(String::as_str));
+            }
+            for neighbor in sources[file].iter().map(String::as_str) {
+                if visited.insert(neighbor) {
+                    pending.push(neighbor);
+                }
+            }
+        }
+        let functions = Rc::new(functions);
+        by_file.extend(
+            component
+                .into_iter()
+                .map(|file| (file, Rc::clone(&functions))),
+        );
+    }
+    by_file
 }
 
 #[derive(Clone, Copy)]

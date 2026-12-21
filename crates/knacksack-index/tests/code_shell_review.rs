@@ -104,6 +104,71 @@ fn literal_alias_body_is_read_at_use() {
     let opaque = shell("alias gs=\"$BODY\"\ngs");
     assert!(opaque.programs.is_empty(), "{opaque:?}");
     assert!(!opaque.unfollowed.is_empty());
+
+    let got = hook(
+        r#"bash "${CLAUDE_PLUGIN_ROOT}/scripts/entry.sh""#,
+        &[("scripts/entry.sh", "alias gs='git status'\ngs")],
+    );
+    assert_eq!(names(&got.programs), ["git"]);
+    assert_eq!(got.programs[0].file, "scripts/entry.sh");
+    assert_eq!(got.programs[0].line, 2);
+}
+
+#[test]
+fn sources_share_function_definitions_across_files_and_branches() {
+    let got = hook(
+        r#"bash "${CLAUDE_PLUGIN_ROOT}/scripts/entry.sh""#,
+        &[
+            (
+                "scripts/entry.sh",
+                r#"
+source "$(dirname "$0")/consumer.sh"
+source "$(dirname "$0")/definitions.sh"
+PLUGIN_ROOT="$PIPELINE_DIR"
+source "$PLUGIN_ROOT/scripts/log.sh"
+consumer"#,
+            ),
+            (
+                "scripts/consumer.sh",
+                r#"
+consumer() {
+    declare -f _remember_python >/dev/null && _remember_python
+    p=$(_remember_forward_slash "$HOME")
+    log "$p"
+}"#,
+            ),
+            (
+                "scripts/definitions.sh",
+                r#"
+if [ -n "$LAZY" ]; then
+    _remember_python() { :; }
+fi
+case "$STYLE" in
+    path) _remember_forward_slash() { :; };;
+esac"#,
+            ),
+            ("scripts/log.sh", "log() { touch log; }"),
+        ],
+    );
+    assert!(
+        got.files.read.iter().any(|path| path == "scripts/log.sh"),
+        "{got:?}"
+    );
+    assert_eq!(names(&got.programs), ["dirname", "dirname", "touch"]);
+    assert_eq!(names(&got.writes), ["log"]);
+    assert!(
+        !got.unfollowed
+            .iter()
+            .any(|site| site.reason == Reason::UnknownProgram),
+        "{got:?}"
+    );
+    assert!(
+        got.unfollowed
+            .iter()
+            .any(|site| site.reason == Reason::LoadsCodeAtRunTime
+                && site.file == "scripts/entry.sh"
+                && site.line == 5)
+    );
 }
 
 #[test]
