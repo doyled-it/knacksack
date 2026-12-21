@@ -16,7 +16,11 @@ const UNKNOWN_PATH: &str = "(path built at run time)";
 const UNKNOWN_PROGRAM: &str = "(a program chosen at run time)";
 
 fn is_rooted(path: &str) -> bool {
-    path.starts_with('/') || path == "~" || path.starts_with("~/")
+    path.starts_with('/')
+        || path == "~"
+        || path.starts_with("~/")
+        || path == "__dirname"
+        || path.starts_with("__dirname/")
 }
 
 fn home_relative(path: &str) -> Option<&str> {
@@ -301,7 +305,21 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn read(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
-        if let Some(path) = self.path(path, 0)? {
+        if self.transcript_path_end(path.start)? == Some(path.end) {
+            self.output
+                .findings
+                .reads
+                .push(Finding::new(tables::TRANSCRIPT, self.file, line));
+            return Ok(());
+        }
+        let exact = self.path(path.clone(), 0)?;
+        let candidate = if exact.is_none() {
+            self.uncertain(Reason::ComputedAccess, line);
+            self.resolve_path(path, 0, true)?
+        } else {
+            exact
+        };
+        if let Some(path) = candidate {
             let (resolved, escaped_home) = self.resolved_path(&path)?;
             let relative_home = home_relative(&resolved);
             if tables::sensitive_path(&resolved)
@@ -319,10 +337,43 @@ impl<'a> Reader<'a, '_> {
             } else if escaped_home || resolved == "/" || relative_home == Some("") {
                 self.uncertain(Reason::ComputedAccess, line);
             }
-        } else {
-            self.uncertain(Reason::ComputedAccess, line);
         }
         Ok(())
+    }
+
+    pub(super) fn stdin_json_end(&mut self, start: usize) -> Result<Option<usize>, LimitReached> {
+        let syntax = self.syntax;
+        if !syntax.is(start, "JSON")
+            || self.lookup(start)?.is_some()
+            || syntax.member(start + 1) != Some(("parse", start + 3))
+        {
+            return Ok(None);
+        }
+        let open = start + 3;
+        let Some(close) = syntax.close(open, "(") else {
+            return Ok(None);
+        };
+        let input = syntax.arg(open, close, 0);
+        let (target, cursor) = self.target(input.start)?;
+        if target != Target::new("fs", "readFileSync")
+            || syntax.close(cursor, "(") != input.end.checked_sub(1)
+        {
+            return Ok(None);
+        }
+        let descriptor = syntax.arg(cursor, input.end - 1, 0);
+        Ok((descriptor.len() == 1 && syntax.is(descriptor.start, "0")).then_some(close + 1))
+    }
+
+    pub(super) fn transcript_path_end(&mut self, at: usize) -> Result<Option<usize>, LimitReached> {
+        Ok(match self.lookup(at)? {
+            Some(Binding::Transcript) => Some(at + 1),
+            Some(Binding::StdinJson) => self
+                .syntax
+                .member(at + 1)
+                .filter(|(name, _)| *name == "transcript_path")
+                .map(|(_, end)| end),
+            _ => None,
+        })
     }
 
     fn change_directory(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
@@ -535,6 +586,45 @@ impl<'a> Reader<'a, '_> {
         expr: Range<usize>,
         depth: usize,
     ) -> Result<Option<Cow<'a, str>>, LimitReached> {
+        self.resolve_path(expr, depth, false)
+    }
+
+    pub(super) fn fallback_path_end(
+        &mut self,
+        start: usize,
+        target: Target<'a>,
+        cursor: usize,
+    ) -> Result<Option<usize>, LimitReached> {
+        let syntax = self.syntax;
+        if target == Target::new("path", "join") {
+            return Ok(syntax
+                .close(cursor, "(")
+                .map(|end| end + 1)
+                .filter(|end| syntax.ends_expression(*end)));
+        }
+        let Some((_, operator)) = syntax.member(cursor).filter(|_| target.is_env()) else {
+            return Ok(None);
+        };
+        if !syntax.is(operator, "??") {
+            return Ok(None);
+        }
+        let mut end = operator + 1;
+        while end < syntax.0.len() {
+            self.budget.spend(1)?;
+            end = syntax.next(end);
+            if syntax.ends_expression(end) {
+                return Ok(Some(end).filter(|end| *end > start));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn resolve_path(
+        &mut self,
+        expr: Range<usize>,
+        depth: usize,
+        fallback: bool,
+    ) -> Result<Option<Cow<'a, str>>, LimitReached> {
         if let Some(text) = self.literal(expr.clone())? {
             return Ok(Some(Cow::Borrowed(text)));
         }
@@ -544,7 +634,15 @@ impl<'a> Reader<'a, '_> {
         if expr.len() == 1 {
             match self.lookup(expr.start)? {
                 Some(Binding::Home) => return Ok(Some(Cow::Borrowed("~"))),
+                None if self.syntax.is(expr.start, "__dirname") => {
+                    return Ok(Some(Cow::Borrowed("__dirname")));
+                }
                 Some(Binding::Path(index)) => {
+                    let path = &self.constant_paths[&index];
+                    self.budget.spend(path.len().max(1))?;
+                    return Ok(Some(Cow::Owned(path.clone())));
+                }
+                Some(Binding::FallbackPath(index)) if fallback => {
                     let path = &self.constant_paths[&index];
                     self.budget.spend(path.len().max(1))?;
                     return Ok(Some(Cow::Owned(path.clone())));
@@ -557,6 +655,14 @@ impl<'a> Reader<'a, '_> {
             return self.template_path(expr, depth);
         }
         let (target, cursor) = self.target(expr.start)?;
+        if fallback
+            && target.is_env()
+            && let Some((_, end)) = syntax.member(cursor)
+            && syntax.is(end, "??")
+            && end + 1 < expr.end
+        {
+            return self.resolve_path(end + 1..expr.end, depth + 1, true);
+        }
         if target.is_env()
             && syntax
                 .member(cursor)
@@ -578,7 +684,7 @@ impl<'a> Reader<'a, '_> {
         {
             let mut path = String::new();
             for arg in syntax.range_arg(cursor, close) {
-                let Some(segment) = self.path(arg, depth + 1)? else {
+                let Some(segment) = self.resolve_path(arg, depth + 1, fallback)? else {
                     return Ok(None);
                 };
                 self.budget.spend(segment.len().max(1))?;

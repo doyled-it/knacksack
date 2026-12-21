@@ -117,6 +117,7 @@ pub(super) struct Value {
     may_split: bool,
     may_be_inherited: bool,
     spelling: Option<Spelling>,
+    transcript: bool,
     line: usize,
 }
 
@@ -147,6 +148,7 @@ impl Value {
             may_split: false,
             may_be_inherited: false,
             spelling: None,
+            transcript: false,
             line,
         }
     }
@@ -319,6 +321,7 @@ enum Function {
 enum Invocation {
     Shell,
     WithoutFunctions,
+    Builtin,
     External,
     Array,
 }
@@ -985,6 +988,27 @@ impl<'a, 'b> Reader<'a, 'b> {
                 });
             }
         }
+        value.transcript = match word.pieces.as_slice() {
+            [
+                Piece::Variable {
+                    name, quoted: true, ..
+                },
+            ] => self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.locals.get(*name))
+                .is_some_and(|value| value.transcript),
+            [Piece::Substitution(tokens)] => {
+                self.function("jq").is_none() && transcript_from_stdin(tokens)
+            }
+            [Piece::Literal(prefix), Piece::Substitution(tokens)]
+                if prefix.strip_suffix('=').is_some_and(identifier) =>
+            {
+                self.function("jq").is_none() && transcript_from_stdin(tokens)
+            }
+            _ => false,
+        };
         Ok(value)
     }
 
@@ -1535,7 +1559,13 @@ impl<'a, 'b> Reader<'a, 'b> {
     ) -> Result<(), LimitReached> {
         self.budget.spend(5)?;
         let name = program.rsplit('/').next().unwrap_or(program);
-        let shell = matches!(invocation, Invocation::Shell | Invocation::WithoutFunctions);
+        let shell = matches!(
+            invocation,
+            Invocation::Shell | Invocation::WithoutFunctions | Invocation::Builtin
+        );
+        if invocation == Invocation::Builtin && !tables::BUILTINS.contains(&program) {
+            return Ok(());
+        }
         if matches!(invocation, Invocation::Shell | Invocation::Array) {
             match self.function(program) {
                 Some(Function::Defined { changes_directory }) => {
@@ -1564,8 +1594,9 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         if shell
-            && program == "command"
-            && args.first().is_some_and(|arg| arg.is_one_of(&["-v", "-V"]))
+            && (program == "type"
+                || program == "command"
+                    && args.first().is_some_and(|arg| arg.is_one_of(&["-v", "-V"])))
         {
             return Ok(());
         }
@@ -1587,16 +1618,8 @@ impl<'a, 'b> Reader<'a, 'b> {
         } else {
             None
         };
-        // A direct replacement by a package script keeps the script as the program.
-        let replaces_with_script = program == "exec"
-            && forwarded.is_some_and(
-                |(callee, _)| matches!(callee.texts.as_slice(), [callee] if callee.contains('/') && is_script_path(callee)),
-            );
         let mut observation = None;
-        if invocation != Invocation::Array
-            && !replaces_with_script
-            && (!shell || !tables::BUILTINS.contains(&program))
-        {
+        if invocation != Invocation::Array && (!shell || !tables::BUILTINS.contains(&program)) {
             let fact = Finding::new(package_path(program), self.file, line);
             if invocation == Invocation::Shell && self.follow_sources && identifier(program) {
                 let site = self.output.shell.next_site();
@@ -1661,6 +1684,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             let invocation = match program {
                 "exec" => Invocation::External,
+                "builtin" => Invocation::Builtin,
                 "time" => Invocation::Shell,
                 _ => Invocation::WithoutFunctions,
             };
@@ -1687,6 +1711,14 @@ impl<'a, 'b> Reader<'a, 'b> {
                 .findings
                 .reads
                 .push(Finding::new("keychain", self.file, line));
+        }
+        for &(program, arguments, place) in tables::CREDENTIAL_READS {
+            if name == program && arguments.matches(args) {
+                self.output
+                    .findings
+                    .reads
+                    .push(Finding::new(place, self.file, line));
+            }
         }
         let git_write = matches_table(tables::GIT_WRITES, name, args);
         if git_write {
@@ -1722,8 +1754,18 @@ impl<'a, 'b> Reader<'a, 'b> {
                 | "wget"
                 | "ssh"
         ) {
+            let mut options_ended = false;
+            let mut count_operand = false;
             for arg in args {
-                self.read_path(arg);
+                self.read_path_effects(arg, false);
+                if !count_operand && matches!(name, "cat" | "head" | "tail") {
+                    self.read_transcript(arg);
+                }
+                options_ended |= !count_operand && arg.is("--");
+                count_operand = !count_operand
+                    && !options_ended
+                    && matches!(name, "head" | "tail")
+                    && arg.is_one_of(&["-n", "-c", "--lines", "--bytes"]);
             }
         } else if matches!(name, "test" | "[" | "[[") {
             for pair in args.windows(2) {
@@ -1738,7 +1780,20 @@ impl<'a, 'b> Reader<'a, 'b> {
         } else if name == "printf" && printf_assigns(args) {
             self.uncertain(Reason::ComputedAccess, line);
         }
-        if let Some(language) = interpreter(name) {
+        if name == "bun"
+            && let Some(script) = args.first()
+            && let [path] = script.texts.as_slice()
+            && !path.starts_with('-')
+            && super::js::js_file(path, "")
+        {
+            if package_root_path(path).is_some()
+                || self.scopes.iter().all(|scope| scope.directory.is_none())
+            {
+                self.script_operand(Some(script), line, Language::JavaScript, false);
+            } else {
+                self.uncertain(Reason::RunsThroughAWrapper, line);
+            }
+        } else if let Some(language) = interpreter(name) {
             if !(program == name
                 && language == Language::Python
                 && matches!(args, [arg] if arg.is_one_of(&["-V", "-VV", "--version"])))
@@ -1970,6 +2025,16 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     fn read_path(&mut self, arg: &Value) {
         self.read_path_effects(arg, false);
+        self.read_transcript(arg);
+    }
+
+    fn read_transcript(&mut self, arg: &Value) {
+        if arg.transcript {
+            self.output
+                .findings
+                .reads
+                .push(Finding::new(tables::TRANSCRIPT, self.file, arg.line));
+        }
     }
 
     fn read_path_effects(&mut self, arg: &Value, metadata_only: bool) {
@@ -2540,6 +2605,15 @@ fn bare<'a>(token: &Token<'a>) -> Option<&'a str> {
         Token::Word(word) => word.bare(),
         _ => None,
     }
+}
+
+fn transcript_from_stdin(tokens: &[Token<'_>]) -> bool {
+    let [program, flags, Token::Word(filter)] = tokens else {
+        return false;
+    };
+    bare(program) == Some("jq")
+        && matches!(bare(flags), Some("-r" | "--raw-output"))
+        && matches!(filter.pieces.as_slice(), [Piece::Literal(text)] if text.trim() == ".transcript_path")
 }
 
 fn function_name<'a>(token: &Token<'a>, rest: &[Token<'a>]) -> Option<&'a str> {

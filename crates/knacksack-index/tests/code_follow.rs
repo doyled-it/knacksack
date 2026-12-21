@@ -375,7 +375,6 @@ fn shell_sourced_function_is_not_a_program() {
         got.programs,
         [
             finding("/usr/bin/git", "entry.sh", 3),
-            finding("command", "entry.sh", 3),
             finding("git", "entry.sh", 3)
         ]
     );

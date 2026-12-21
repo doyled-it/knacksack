@@ -43,24 +43,32 @@ impl Reader<'_, '_, '_> {
     pub(super) fn open(
         &mut self,
         path: Option<&str>,
+        transcript: bool,
         open: usize,
         mode_pos: usize,
         line: usize,
     ) -> Result<(), LimitReached> {
+        let read = |reader: &mut Self| {
+            if transcript {
+                reader.sensitive_read(super::super::tables::TRANSCRIPT, line);
+            } else {
+                reader.read(path, line);
+            }
+        };
         let mode = self.argument(open, mode_pos, "mode")?;
         if let Some(mode) = mode {
             match self.value(mode, true, 0)? {
                 Value::Text(mode, _) if mode.contains(['w', 'a', 'x', '+']) => {
                     self.write(path, line);
                     if mode.contains('+') {
-                        self.read(path, line);
+                        read(self);
                     }
                 }
-                Value::Text(..) => self.read(path, line),
+                Value::Text(..) => read(self),
                 _ => self.uncertain(Reason::ComputedAccess, line),
             }
         } else {
-            self.read(path, line);
+            read(self);
         }
         Ok(())
     }

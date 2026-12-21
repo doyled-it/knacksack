@@ -7,6 +7,7 @@ const MAX_EXPRESSION_DEPTH: usize = 16;
 pub(super) enum Value<'s> {
     Text(Cow<'s, str>, Option<usize>),
     Path(Option<Cow<'s, str>>),
+    Transcript,
     List(usize),
     Unknown,
 }
@@ -66,12 +67,15 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 self.budget.spend(text.len())?;
                 return Ok(Value::Text(Cow::Borrowed(text), Some(at)));
             }
-            if constants && let Some(name) = self.tokens.name(at) {
+            if let Some(name) = self.tokens.name(at) {
                 self.budget.spend(1)?;
                 if !self.is_parameter(name, at)
                     && let Some(rhs) = self.bindings.constant(name, at)
                 {
-                    return self.value(rhs, false, depth + 1);
+                    let value = self.value(rhs, false, depth + 1)?;
+                    if constants || matches!(value, Value::Path(_) | Value::Transcript) {
+                        return Ok(value);
+                    }
                 }
             }
             return Ok(Value::Unknown);
@@ -88,6 +92,9 @@ impl<'a, 's> Reader<'a, 's, '_> {
         if self.tokens.name(at).is_some() {
             let chain = self.tokens.chain(at);
             if chain < range.end {
+                if self.transcript_field(at, chain, range.end)? {
+                    return Ok(Value::Transcript);
+                }
                 return self.path_atom(range, chain, constants, depth);
             }
         }
@@ -105,6 +112,70 @@ impl<'a, 's> Reader<'a, 's, '_> {
             return Ok(Value::Text(Cow::Owned(text), None));
         }
         Ok(Value::Unknown)
+    }
+
+    fn transcript_field(
+        &mut self,
+        at: usize,
+        chain: usize,
+        end: usize,
+    ) -> Result<bool, LimitReached> {
+        let bracket = chain == at + 1 && self.tokens.mark(chain, b'[');
+        let get = chain == at + 3
+            && self.tokens.name(at + 2) == Some("get")
+            && self.tokens.mark(chain, b'(');
+        if !(bracket || get)
+            || chain + 3 != end
+            || self.tokens.close(chain) != Some(end - 1)
+            || !matches!(&self.tokens.0[chain + 1].kind, Kind::Text(key) if key == "transcript_path")
+        {
+            return Ok(false);
+        }
+        let local = self.tokens.name(at).expect("field has a receiver");
+        let Some(rhs) = self
+            .bindings
+            .constant(local, at)
+            .filter(|_| !self.is_parameter(local, at))
+        else {
+            return Ok(false);
+        };
+        let open = self.tokens.chain(rhs.start);
+        if !self.tokens.mark(open, b'(') || self.tokens.close(open) != Some(rhs.end - 1) {
+            return Ok(false);
+        }
+        let Some(first) = self.tokens.name(rhs.start) else {
+            return Ok(false);
+        };
+        if !self.bindings.imported_module(first, rhs.start)
+            || self.bindings.conflicting(first, rhs.start)
+            || self.is_parameter(first, rhs.start)
+        {
+            return Ok(false);
+        }
+        let parser = self.resolved_name(rhs.start, open, first)?;
+        let Some(input) = self.argument(open, 0, "fp")? else {
+            return Ok(false);
+        };
+        let Some(first) = self.tokens.name(input.start) else {
+            return Ok(false);
+        };
+        if !self.bindings.imported_module(first, input.start)
+            || self.bindings.conflicting(first, input.start)
+            || self.is_parameter(first, input.start)
+        {
+            return Ok(false);
+        }
+        let member = self.tokens.chain(input.start);
+        let source = self.resolved_name(input.start, member, first)?;
+        Ok(match (parser.as_ref(), source.as_ref()) {
+            ("json.load", "sys.stdin" | "sys.stdin.buffer") => member == input.end,
+            ("json.loads", "sys.stdin.read" | "sys.stdin.buffer.read") => {
+                self.tokens.mark(member, b'(')
+                    && self.tokens.close(member) == Some(member + 1)
+                    && member + 2 == input.end
+            }
+            _ => false,
+        })
     }
 
     fn path_atom(

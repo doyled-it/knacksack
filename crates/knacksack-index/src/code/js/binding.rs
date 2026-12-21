@@ -115,7 +115,10 @@ pub(super) enum Binding<'a> {
     Function(usize),
     Literal(&'a str),
     Path(usize),
+    FallbackPath(usize),
     Home,
+    StdinJson,
+    Transcript,
     Other,
     Ambiguous,
 }
@@ -474,6 +477,18 @@ impl<'a> Reader<'a, '_> {
                 && syntax.ends_expression(after + 2)
         {
             Binding::Home
+        } else if constant
+            && self
+                .stdin_json_end(rhs)?
+                .is_some_and(|end| syntax.ends_expression(end))
+        {
+            Binding::StdinJson
+        } else if constant
+            && self
+                .transcript_path_end(rhs)?
+                .is_some_and(|end| syntax.ends_expression(end))
+        {
+            Binding::Transcript
         } else if let Some(text) = syntax
             .literal(rhs)
             .filter(|_| syntax.ends_expression(rhs + 1))
@@ -488,6 +503,13 @@ impl<'a> Reader<'a, '_> {
         {
             self.constant_paths.insert(rhs, path.into_owned());
             Binding::Path(rhs)
+        } else if constant
+            && self.collecting_bindings.is_none()
+            && let Some(end) = self.fallback_path_end(rhs, target, after)?
+            && let Some(path) = self.resolve_path(rhs..end, 0, true)?
+        {
+            self.constant_paths.insert(rhs, path.into_owned());
+            Binding::FallbackPath(rhs)
         } else if syntax.is(rhs, "new") && syntax.is(rhs + 1, "XMLHttpRequest") {
             Binding::Target(Target::module("@xhr"))
         } else if syntax.function_expression(rhs) {

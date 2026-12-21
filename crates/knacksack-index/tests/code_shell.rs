@@ -2,6 +2,66 @@ mod common;
 
 use knacksack_index::code::{Budget, Reason, read_shell};
 
+macro_rules! shell_programs {
+    ($test:ident, $script:expr, $expected:expr) => {
+        #[test]
+        fn $test() {
+            let got = read_shell($script, "hook.sh", 1, &mut Budget::default()).findings;
+            let names: Vec<_> = got.programs.iter().map(|item| item.name.as_str()).collect();
+            assert_eq!(names, $expected, "{got:?}");
+        }
+    };
+}
+
+shell_programs!(
+    exec_lists_its_literal_operand,
+    "exec python3 -V",
+    ["python3"]
+);
+shell_programs!(
+    assignment_lists_only_its_substitution,
+    "py=$(uname -s)",
+    ["uname"]
+);
+shell_programs!(
+    command_lookup_starts_no_program,
+    "command -v x",
+    [] as [&str; 0]
+);
+shell_programs!(type_lookup_starts_no_program, "type x", [] as [&str; 0]);
+shell_programs!(
+    builtin_does_not_start_external_command,
+    "builtin x",
+    [] as [&str; 0]
+);
+shell_programs!(
+    eval_is_not_a_program,
+    "eval 'some command'",
+    [] as [&str; 0]
+);
+shell_programs!(
+    source_is_not_a_program,
+    "source ./helper.sh",
+    [] as [&str; 0]
+);
+shell_programs!(function_is_not_a_program, "f() { :; }; f", [] as [&str; 0]);
+
+#[test]
+fn unresolved_exec_operand_is_a_program_from_variable() {
+    let got = read_shell(
+        r#"py=$(printf '%s' python3)
+exec "$py""#,
+        "hook.sh",
+        1,
+        &mut Budget::default(),
+    )
+    .findings;
+    assert!(got.programs.is_empty(), "{got:?}");
+    assert!(got.unfollowed.iter().any(|item| {
+        item.reason == Reason::ProgramFromVariable && item.file == "hook.sh" && item.line == 2
+    }));
+}
+
 #[test]
 fn package_root_variables_are_not_environment_findings_in_shell() {
     let got = read_shell(
@@ -566,7 +626,7 @@ macro_rules! function_case {
                     .iter()
                     .map(|item| (item.name.as_str(), item.line))
                     .collect::<Vec<_>>(),
-                [("/usr/bin/git", 4), ("command", 3), ("git", 3)]
+                [("/usr/bin/git", 4), ("git", 3)]
             );
         }
     };
