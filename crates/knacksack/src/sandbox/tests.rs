@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::powers::PowerTable;
 
 use super::capability::{Capability, Enforcement, Mode, Os};
-use super::env::{REMOVE_WITH_PROXY, filter_env, proxy_env};
+use super::env::{REMOVE_WITH_PROXY, filter_env, proxy_env, tmpdir_override};
 use super::hosts::{Allowlist, HostRule, is_internal_address};
 use super::policy::{Context, Policy, Resolver};
 use super::seatbelt::{SANDBOX_EXEC, profile, sandbox_exec_args};
@@ -177,6 +177,13 @@ fn internal_address_guard_requires_an_explicit_matching_literal() {
     for internal in [
         "127.0.0.1",
         "0.0.0.0",
+        "0.255.255.255",
+        "192.0.0.1",
+        "192.0.0.255",
+        "198.18.0.0",
+        "198.19.255.255",
+        "240.0.0.1",
+        "255.255.255.255",
         "10.0.0.1",
         "172.16.0.1",
         "192.168.1.1",
@@ -192,6 +199,11 @@ fn internal_address_guard_requires_an_explicit_matching_literal() {
         "ff02::1",
         "::ffff:10.0.0.1",
         "::ffff:127.0.0.1",
+        "::192.0.2.1",
+        "64:ff9b::169.254.169.254",
+        "2002:7f00:1::1",
+        "fec0::1",
+        "feff::1",
     ] {
         let ip = internal.parse::<IpAddr>().unwrap();
         assert!(is_internal_address(ip), "{internal}");
@@ -200,7 +212,17 @@ fn internal_address_guard_requires_an_explicit_matching_literal() {
             "{internal}"
         );
     }
-    for public in ["100.63.255.255", "100.128.0.0", "192.0.2.1", "2001:db8::1"] {
+    for public in [
+        "1.0.0.1",
+        "100.63.255.255",
+        "100.128.0.0",
+        "192.0.1.1",
+        "192.0.2.1",
+        "198.20.0.1",
+        "2001:db8::1",
+        "64:ff9b::192.0.2.1",
+        "2002:c000:201::1",
+    ] {
         let ip = public.parse().unwrap();
         assert!(!is_internal_address(ip), "{public}");
         assert!(list.allows_resolved("api.example.org", 443, ip), "{public}");
@@ -224,15 +246,32 @@ fn environment_keeps_only_base_and_declared_names() {
         "LANG",
         "TERM",
         "TZ",
-        "TMPDIR",
         "PWD",
         "LC_CTYPE",
+        "__CF_USER_TEXT_ENCODING",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "CLAUDECODE",
+        "AI_AGENT",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
         "CLAUDE_PLUGIN_ROOT",
-        "CODEX_HOME",
+        "CLAUDE_PLUGIN_DATA",
+        "CLAUDE_PROJECT_DIR",
+        "CLAUDE_ENV_FILE",
+        "CLAUDE_PID",
         "PLUGIN_ROOT",
+        "PLUGIN_DATA",
         "EXTRA",
     ];
     let rejected = [
+        "TMPDIR",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_CHILD_TOKEN",
+        "CODEX_HOME",
         "AWS_SECRET_ACCESS_KEY",
         "GITHUB_TOKEN",
         "LANGUAGE",
@@ -251,7 +290,7 @@ fn environment_keeps_only_base_and_declared_names() {
     assert_eq!(
         filter_env(
             pairs(&base).into_iter().chain(pairs(&rejected)),
-            &strings(&["EXTRA"])
+            &strings(&["EXTRA", "TMPDIR"])
         ),
         pairs(&base)
     );
@@ -275,6 +314,15 @@ fn proxy_environment_matches_the_proxy_listener() {
         ]
     );
     assert_eq!(REMOVE_WITH_PROXY, ["NO_PROXY", "no_proxy"]);
+}
+
+#[test]
+fn tmpdir_override_uses_the_private_state_directory() {
+    let state_tmp = Path::new("/state/part temp");
+    assert_eq!(
+        tmpdir_override(state_tmp),
+        ("TMPDIR".into(), state_tmp.as_os_str().to_owned())
+    );
 }
 
 struct FakeResolver;

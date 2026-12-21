@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Eq, PartialEq)]
 enum Host {
@@ -111,17 +111,26 @@ pub fn is_internal_address(ip: IpAddr) -> bool {
             ip.is_loopback()
                 || ip.is_private()
                 || ip.is_link_local()
-                || ip.is_unspecified()
                 || ip.is_multicast()
-                || matches!(ip.octets(), [100, 64..=127, _, _])
+                || matches!(
+                    ip.octets(),
+                    [0 | 240..=255, ..]
+                        | [100, 64..=127, _, _]
+                        | [192, 0, 0, _]
+                        | [198, 18..=19, _, _]
+                )
         }
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-        }
+        IpAddr::V6(ip) => match ip.segments() {
+            // NAT64 and 6to4 may reach the IPv4 destination embedded in the address.
+            [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => {
+                let [a, b] = high.to_be_bytes();
+                let [c, d] = low.to_be_bytes();
+                is_internal_address(Ipv4Addr::new(a, b, c, d).into())
+            }
+            // IPv4-compatible addresses (including :: and ::1) and site-local addresses.
+            [0, 0, 0, 0, 0, 0, ..] | [0xfec0..=0xfeff, ..] => true,
+            _ => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_multicast(),
+        },
     }
 }
 

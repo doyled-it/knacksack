@@ -1,6 +1,6 @@
 use std::ffi::OsString;
+use std::path::Path;
 
-// Confirm agent-set names from a real hook and server run before wiring enforcement.
 const BASE_ENV: &[&str] = &[
     "PATH",
     "HOME",
@@ -10,29 +10,51 @@ const BASE_ENV: &[&str] = &[
     "LANG",
     "TERM",
     "TZ",
-    "TMPDIR",
     "PWD",
+    "__CF_USER_TEXT_ENCODING",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "CLAUDECODE",
+    "AI_AGENT",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_PLUGIN_ROOT",
+    "CLAUDE_PLUGIN_DATA",
+    "CLAUDE_PROJECT_DIR",
+    "CLAUDE_ENV_FILE",
+    "CLAUDE_PID",
     "PLUGIN_ROOT",
+    "PLUGIN_DATA",
 ];
-const BASE_PREFIXES: &[&str] = &["LC_", "CLAUDE_", "CODEX_"];
 
 /// Variables to remove when the proxy is in use.
 pub const REMOVE_WITH_PROXY: [&str; 2] = ["NO_PROXY", "no_proxy"];
 
-/// Retain base and declared variables while preserving their original values.
+/// Retain base and declared variables, reserving TMPDIR for the launcher.
 pub fn filter_env(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     declared: &[String],
 ) -> Vec<(OsString, OsString)> {
     vars.into_iter()
         .filter(|(name, _)| {
-            name.to_str().is_some_and(|name| {
-                BASE_ENV.contains(&name)
-                    || BASE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-                    || declared.iter().any(|allowed| allowed == name)
-            })
+            let name = name.as_encoded_bytes();
+            name != b"TMPDIR"
+                && (name.starts_with(b"LC_")
+                    || BASE_ENV
+                        .iter()
+                        .copied()
+                        .chain(declared.iter().map(String::as_str))
+                        .any(|allowed| allowed.as_bytes() == name))
         })
         .collect()
+}
+
+/// Set TMPDIR to the part's private writable temporary directory.
+pub fn tmpdir_override(state_tmp: &Path) -> (OsString, OsString) {
+    ("TMPDIR".into(), state_tmp.as_os_str().to_owned())
 }
 
 /// Build the environment overrides needed to use the local HTTP proxy.
