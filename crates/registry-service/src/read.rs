@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use knacksack::manifest::Powers;
 use knacksack_index::code::{CodeFindings, Finding, Reason};
+use knacksack_index::manifest::Powers;
 
 use crate::scan::{declares_program, write_allowed};
 

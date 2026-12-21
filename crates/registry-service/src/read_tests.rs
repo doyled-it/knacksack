@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use knacksack::manifest::{FsPowers, Powers};
+use knacksack_index::manifest::{FsPowers, Powers};
 use knacksack_index::{
     checksum::{Entry, EntryKind},
     code::{CodeFindings, Finding, Reason, Unfollowed, read_parts},
