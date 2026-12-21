@@ -308,10 +308,23 @@ fn follows_a_bare_skills_frontmatter_hook() {
 #[test]
 fn a_module_launch_starts_at_the_package_root() {
     let got = read(&[
-        file("hooks/hooks.json", r#"{"modules":["./hooks/main.js"]}"#),
+        file("hooks/hooks.json", r#"{"modules":["./main.js"]}"#),
         file("hooks/main.js", "import './helper.js'"),
         file("hooks/helper.js", "fetch('https://module.test')"),
     ]);
     assert_eq!(got.files.read, ["hooks/helper.js", "hooks/main.js"]);
     assert_eq!(got.hosts, [finding("module.test", "hooks/helper.js", 1)]);
+}
+
+#[test]
+fn a_module_launch_reads_the_file_the_hooks_directory_selects() {
+    // Claude Code resolves a module entry from the folder of the hooks file, so
+    // `./main.js` in hooks/hooks.json is hooks/main.js and never the root main.js.
+    let got = read(&[
+        file("hooks/hooks.json", r#"{"modules":["./main.js"]}"#),
+        file("hooks/main.js", "fetch('https://loaded.test')"),
+        file("main.js", "fetch('https://not-loaded.test')"),
+    ]);
+    assert_eq!(got.files.read, ["hooks/main.js"]);
+    assert_eq!(got.hosts, [finding("loaded.test", "hooks/main.js", 1)]);
 }
