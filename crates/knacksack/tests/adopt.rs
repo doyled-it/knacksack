@@ -1478,7 +1478,7 @@ esac
             .code(1)
             .stderr(contains("--trust"));
         if !prewrite_lock {
-            unattended.stdout(contains("What the code does:"));
+            unattended.stdout(contains("\nWhat the code does\n"));
             let result = command(&root)
                 .args(["adopt", "-g", "--agent", "codex", "--dry-run", "--json"])
                 .assert()
@@ -1498,7 +1498,7 @@ esac
                 .args(["adopt", "-g", "--agent", "codex", "--dry-run"])
                 .assert()
                 .success()
-                .stdout(contains("What the code does:"));
+                .stdout(contains("\nWhat the code does\n"));
         }
         assert_unchanged();
 
@@ -1506,7 +1506,7 @@ esac
         let declined = adopt("n");
         let output = String::from_utf8_lossy(&declined.stdout);
         assert!(!declined.status.success(), "{output}");
-        assert!(output.contains("What the code does:"), "{output}");
+        assert!(output.contains("What the code does"), "{output}");
         assert_unchanged();
 
         if prewrite_lock {
@@ -1529,7 +1529,7 @@ esac
                 .stderr(contains("has no pending approval").not())
                 .stderr(contains("does not match").not());
             let stderr = String::from_utf8_lossy(&accepted.get_output().stderr);
-            let review = stderr.find("What the code does:").unwrap();
+            let review = stderr.find("\nWhat the code does\n").unwrap();
             let applied = stderr.find("restart Codex").unwrap();
             assert!(review < applied, "{stderr}");
             let json: serde_json::Value =
@@ -2656,7 +2656,7 @@ exec "$FIXTURE_GIT" "$@"
             assert!(output.status.success(), "{transcript}");
             assert_eq!(transcript.matches(question).count(), 1, "{transcript}");
             assert_eq!(
-                transcript.matches("What the code does:").count(),
+                transcript.matches("What the code does").count(),
                 usize::from(command == "echo native"),
                 "{transcript}"
             );
@@ -2718,6 +2718,42 @@ exec "$FIXTURE_GIT" "$@"
             preview.contains("note: 1 plugin copy not adopted (reasons above)"),
             "{preview}"
         );
+
+        assert_cmd::Command::from_std({
+            let mut command = Command::new("python3");
+            command
+                .env_clear()
+                .env("HOME", root.join("home"))
+                .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+                .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+                .env("KNACKSACK_STATE_DIR", root.join("state"))
+                .env("KNACKSACK_TEST_PTY_ROWS", "24")
+                .env("LANG", "C.UTF-8")
+                .env(
+                    "PATH",
+                    std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()])
+                        .unwrap(),
+                )
+                .current_dir(&root)
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py"))
+                .args([
+                    "n",
+                    env!("CARGO_BIN_EXE_ks"),
+                    "--color",
+                    "never",
+                    "adopt",
+                    "-g",
+                ]);
+            command
+        })
+        .timeout(std::time::Duration::from_secs(15))
+        .assert()
+        .success()
+        .stdout(contains("\x1b[?1049h").and(contains("\x1b[?1049l")))
+        .stdout(contains("╭─ Adopt into ks ").count(1))
+        .stdout(contains("Adopt into ks").count(1))
+        .stdout(contains("leave  1  not adoptable, left as they are"))
+        .stdout(contains("note: 1 plugin copy not adopted (reasons above)"));
 
         let result = command(&root)
             .args(["adopt", "-g", "--yes", "--json"])

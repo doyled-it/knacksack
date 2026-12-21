@@ -303,12 +303,16 @@ Registry lookups need a configured registry, like `ks search`.
 | --- | --- |
 | `--local` | Look up the package in the current lock and read its verified tree. |
 
-With `--local`, a part that runs on one targeted agent names that agent.
-For example, `hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md), Claude Code only`.
-An ignored part reports why the targeted agents do not run it. For a bare
-skill, the listing follows the generated skill wrapper and includes only
-its frontmatter hooks. A loose hook is marked as unable to be skipped on
-its own.
+With `--local`, the **Source** section identifies the package and says it
+matches `ks.lock`. **What it can do** describes the capabilities of the
+parts the targeted agents load. **What the code does** explains what the
+publisher declared. Add `-v` to expand capabilities and see raw part IDs,
+commands and arguments, part digests, and powers digests.
+
+The review prints to standard output without prompting. Parts ignored by
+all targeted agents are listed below it with the reason. For a bare skill,
+the review follows the generated skill wrapper and includes its frontmatter
+hooks. A loose hook is marked as unable to be skipped on its own.
 
 If the command cannot verify the tree, it lists any recorded approvals and
 suggests running `ks sync` to refresh the tree. If there are no recorded

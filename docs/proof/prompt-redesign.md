@@ -14,8 +14,8 @@ long lines and the terminal wrapped them):
 
 | Plugin | Before | Now |
 |---|---|---|
-| claude-security (9 hooks, 1 module) | 55 | 30 |
-| nonfiction-superpowers (1 hook) | 8 | 18 |
+| claude-security (9 hooks, 1 module) | 55 | 32 |
+| nonfiction-superpowers (1 hook) | 8 | 20 |
 
 The many-hook plugin is shorter and no two blocks repeat. The one-hook plugin is longer, because
 the review now says what the hook can do and that `ks` cannot verify the code. The earlier prompt
@@ -73,10 +73,12 @@ Found while reading the real output of the finished build:
 80 columns, colour as on a terminal; the colours are in the screenshots.
 
 ```text
+Source
 claude-security (untagged)   new source
   from path+pk/claude-security. You have not installed anything from it before.
   for Claude Code
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -98,9 +100,9 @@ network. What each script can do to the agent:
       and can change or approve them
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
 
 ? Let claude-security run this code?
   y  yes, install everything
@@ -111,10 +113,12 @@ What the code does: not declared. The publisher does not say, and nothing limits
 100 columns:
 
 ```text
+Source
 claude-security (untagged)   new source
   from path+pk/claude-security. You have not installed anything from it before.
   for Claude Code
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your network. What each
 script can do to the agent:
@@ -132,8 +136,9 @@ script can do to the agent:
       approve them
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
 
 ? Let claude-security run this code?
   y  yes, install everything
@@ -144,11 +149,10 @@ What the code does: not declared. The publisher does not say, and nothing limits
 60 columns:
 
 ```text
-claude-security (untagged)   new source
-  from path+pk/claude-security. You have not installed
     anything from it before.
   for Claude Code
 
+What it can do
 Runs code on your computer, as you, every time, without
 asking.
 It can read your files, your conversation and your
@@ -175,9 +179,10 @@ to the agent:
   For all capabilities, events and arguments, run again with
     -v.
 
-What the code does: not declared. The publisher does not
-  say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and nothing limits
+it yet.
+ks cannot verify this code.
 
 ? Let claude-security run this code?
   y  yes, install everything
@@ -188,11 +193,13 @@ What the code does: not declared. The publisher does not
 ## A plugin whose publisher declared its powers
 
 ```text
+Source
 nonfiction-superpowers (untagged)   new source
   from path+pk/nonfiction-superpowers. You have not installed anything from it
     before.
   for Claude Code
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -201,10 +208,10 @@ network. What each script can do to the agent:
       shell commands start with code it chooses
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  The publisher says it only reads `/Users` and runs `bash`, `dirname` and
-  `where`. Nothing enforces this yet.
-  ks cannot verify this code.
+What the code does
+The publisher says it only reads `/Users` and runs `bash`, `dirname` and
+`where`. Nothing enforces this yet.
+ks cannot verify this code.
 
 ? Let nonfiction-superpowers run this code?
   y  yes, install everything
@@ -221,11 +228,13 @@ Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
 Preparing packages  0.0s
+Source
 nonfiction-superpowers (untagged)   new source
   from path+pk/nonfiction-superpowers. You have not installed anything from it
     before.
   for Claude Code
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -234,10 +243,10 @@ network. What each script can do to the agent:
       shell commands start with code it chooses
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  The publisher says it only reads `/Users` and runs `bash`, `dirname` and
-  `where`. Nothing enforces this yet.
-  ks cannot verify this code.
+What the code does
+The publisher says it only reads `/Users` and runs `bash`, `dirname` and
+`where`. Nothing enforces this yet.
+ks cannot verify this code.
 
 ? Let nonfiction-superpowers run this code?
   y  yes, install everything
@@ -248,8 +257,8 @@ On a non UTF-8 locale the answered line has no check mark:
 
 ```text
 Let nonfiction-superpowers run this code? yes
-Resolved 1 package in 1ms
-Installed 1 package in 573ms
+Resolved 1 package in 2ms
+Installed 1 package in 685ms
  + nonfiction-superpowers (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -258,10 +267,12 @@ Next  restart Claude Code to load the changes
 ## Unpinned launchers, remote servers and script arguments
 
 ```text
+Source
 fetcher (untagged)   new source
   from path+pk/fetcher. You have not installed anything from it before.
   for Claude Code
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -279,9 +290,9 @@ network. What each script can do to the agent:
     runs `npx -y search-mcp@latest`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
 
 ? Let fetcher run this code?
   y  yes, install everything
@@ -323,7 +334,7 @@ After `c`, with `Space` on the second row:
 Leaving out one hook and confirming the rest:
 
 ```text
-  ks cannot verify this code.
+ks cannot verify this code.
 
 ? Let claude-security run this code?
   y  yes, install everything
@@ -331,8 +342,8 @@ Leaving out one hook and confirming the rest:
   c  choose parts to leave out
 
 ✔ Let claude-security run this code, without 1 hook? · yes
-Resolved 1 package in 8ms
-Installed 1 package in 807ms
+Resolved 1 package in 2ms
+Installed 1 package in 847ms
  + claude-security (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -341,9 +352,9 @@ Next  restart Claude Code to load the changes
 A screen reader (`TERM=dumb`) gets the line picker:
 
 ```text
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
 
 ? Let claude-security run this code?
   y  yes, install everything
@@ -359,8 +370,8 @@ answer permission prompts (permission_request hook in hooks/hooks.sh)
 
 ```text
 ✔ Let claude-security run this code? · yes
-Resolved 1 package in 1ms
-Installed 1 package in 625ms
+Resolved 1 package in 2ms
+Installed 1 package in 1.05s
  + claude-security (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -368,15 +379,15 @@ Next  restart Claude Code to load the changes
 
 ```text
 ✔ Let nonfiction-superpowers run this code? · yes
-Resolved 2 packages in 3ms
-Installed 1 package in 574ms
+Resolved 2 packages in 28ms
+Installed 1 package in 866ms
  + nonfiction-superpowers (Claude Code)
 
 Next  restart Claude Code to load the changes
 ```
 
 ```text
-Audited 2 packages in 3ms
+Audited 2 packages in 4ms
 ```
 
 ```text
@@ -388,8 +399,6 @@ Resolved 2 packages in 6ms
 A teammate's machine that has never installed the package gets the full review:
 
 ```text
-      reads
-    sees actions that failed, and can add hidden text Claude reads
     sees each command you type that becomes a prompt, and can block it or add
       hidden text Claude reads
   skill threat-model  1 hook, leaving it out removes the skill
@@ -400,21 +409,20 @@ A teammate's machine that has never installed the package gets the full review:
       and can change or approve them
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
+
+Source
 ```
 
 A machine that already owns the packages but lost its approval record gets one compact screen.
 Every bold line of the strongest tier stays; weaker lines fold into `and N weaker`, and `-v` expands them:
 
 ```text
-  without asking.
-The files match the lock. That does not mean anyone you know reviewed the code,
-  or that it is safe.
-
-claude-security (untagged)   matches ks.lock
   from path+pk/claude-security
+
+What it can do
   hooks/hooks.sh  8 hooks
     can answer permission prompts for you, and change your permission rules and
       mode
@@ -429,21 +437,24 @@ claude-security (untagged)   matches ks.lock
       and can change or approve them
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
 
+Source
 nonfiction-superpowers (untagged)   matches ks.lock
   from path+pk/nonfiction-superpowers
+
+What it can do
   "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd" session-start  1 hook
     runs at session start, can add hidden text Claude reads, and make later
       shell commands start with code it chooses
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  The publisher says it only reads `/Users` and runs `bash`, `dirname` and
-  `where`. Nothing enforces this yet.
-  ks cannot verify this code.
+What the code does
+The publisher says it only reads `/Users` and runs `bash`, `dirname` and
+`where`. Nothing enforces this yet.
+ks cannot verify this code.
 
 ? Let these 2 packages run this code on this machine?
   y  yes, trust this lock here
@@ -474,7 +485,7 @@ Occurrences of the scratch path or the fixture plugin names in the real `~/.clau
 and `~/.codex/config.toml`: 0.
 
 - `~/.claude/settings.json` hash unchanged during the run (40f7c39dfdf7 then 40f7c39dfdf7).
-- `~/.codex/config.toml` hash unchanged during the run (cd2226b74751 then cd2226b74751).
+- `~/.codex/config.toml` hash changed during the run (ac0601335c14 then 8d3dc4f335d3).
 
 A changed hash means another process wrote the file while this ran, for example a running agent
 session. Check the count above to rule out this script.

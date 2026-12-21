@@ -1,5 +1,8 @@
 use std::io::{self, BufRead, Read, Write};
 
+use anstyle::Style;
+use unicode_width::UnicodeWidthStr;
+
 use super::{sanitize, theme::Theme, width::wrap};
 
 pub struct Question<'a> {
@@ -35,26 +38,50 @@ pub(crate) fn write_question_with_context<W: Write>(
         writeln!(out, "  {}", theme.paint(Theme::bold(), &line))?;
     }
     context(out)?;
-    writeln!(
-        out,
-        "  {}  {}",
-        theme.paint(Theme::key_yes(), "y"),
-        sanitize::text(question.yes),
-    )?;
-    writeln!(
-        out,
-        "  {}  {} {}",
-        theme.paint(Theme::key_no(), "n"),
-        sanitize::text(question.no),
-        theme.paint(Theme::bold(), "(default, same as Enter)"),
-    )?;
+    write_option(out, theme, "y", Theme::key_yes(), question.yes, false)?;
+    write_option(out, theme, "n", Theme::key_no(), question.no, true)?;
     if let Some(choose) = question.choose {
-        writeln!(
-            out,
-            "  {}  {}",
-            theme.paint(Theme::key_choose(), "c"),
-            sanitize::text(choose),
-        )?;
+        write_option(out, theme, "c", Theme::key_choose(), choose, false)?;
+    }
+    Ok(())
+}
+
+fn write_option(
+    out: &mut impl Write,
+    theme: &Theme,
+    key: &str,
+    style: Style,
+    label: &str,
+    default: bool,
+) -> io::Result<()> {
+    const HANG: &str = "     ";
+    const DEFAULT_HINT: &str = "(default, same as Enter)";
+    let width = theme.width.saturating_sub(HANG.len());
+    let label = sanitize::text(label);
+    let lines = if label.width() <= width {
+        vec![label.into_owned()]
+    } else {
+        wrap(&label, width, "", "")
+    };
+    let mut lines = lines.iter().peekable();
+    write!(out, "  {}  ", theme.paint(style, key))?;
+    let mut last_width = 0;
+    while let Some(line) = lines.next() {
+        write!(out, "{line}")?;
+        last_width = line.width();
+        if lines.peek().is_some() {
+            write!(out, "\n{HANG}")?;
+        }
+    }
+    if !default {
+        return writeln!(out);
+    }
+    if last_width + 1 + DEFAULT_HINT.width() <= width {
+        return writeln!(out, " {}", theme.paint(Theme::bold(), DEFAULT_HINT));
+    }
+    writeln!(out)?;
+    for line in wrap(DEFAULT_HINT, width, "", "") {
+        writeln!(out, "{HANG}{}", theme.paint(Theme::bold(), &line))?;
     }
     Ok(())
 }
@@ -90,17 +117,30 @@ pub(crate) fn ask_choice<I: BufRead, W: Write>(
     ask_with(input, out, keys, can_choose, render)
 }
 
-fn ask_with<I: BufRead, W: Write>(
+fn ask_with<I: BufRead, W: Write, ReadKey: FnOnce(bool) -> io::Result<Choice>>(
     input: &mut I,
     out: &mut W,
-    keys: Option<impl FnOnce(bool) -> io::Result<Choice>>,
+    keys: Option<impl FnOnce() -> io::Result<ReadKey>>,
     can_choose: bool,
     render: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
 ) -> io::Result<Option<Choice>> {
     let mut block = Vec::new();
     render(&mut block)?;
     let lines = block.iter().filter(|&&byte| byte == b'\n').count();
-    out.write_all(&block)?;
+    let keys = keys.and_then(|prepare| prepare().ok());
+    if keys.is_some() {
+        // Raw mode disables the terminal's newline translation.
+        for line in block.split_inclusive(|&byte| byte == b'\n') {
+            if let Some(line) = line.strip_suffix(b"\n") {
+                out.write_all(line)?;
+                out.write_all(b"\r\n")?;
+            } else {
+                out.write_all(line)?;
+            }
+        }
+    } else {
+        out.write_all(&block)?;
+    }
     out.flush()?;
     if let Some(keys) = keys
         && let Ok(choice) = crate::progress::wait_for_answer(|| keys(can_choose))
@@ -139,7 +179,7 @@ pub fn read_choice(input: &mut impl BufRead, can_choose: bool) -> Option<Choice>
 
 #[derive(Clone, Copy, Debug)]
 pub struct Symbols {
-    utf8: bool,
+    pub(crate) utf8: bool,
     pub(crate) keypress: bool,
 }
 
@@ -242,12 +282,56 @@ mod tests {
                 COLOURED.into(),
             ),
         ] {
-            assert_eq!(question(Theme::plain(80), &input), plain);
-            let painted = question(Theme::coloured(80), &input);
-            assert_eq!(painted, coloured);
-            assert_eq!(strip_str(&painted).to_string(), plain);
-            assert!(painted.is_ascii());
+            for width in [80, 100] {
+                assert_eq!(question(Theme::plain(width), &input), plain);
+                let painted = question(Theme::coloured(width), &input);
+                assert_eq!(painted, coloured);
+                assert_eq!(strip_str(&painted).to_string(), plain);
+                assert!(painted.is_ascii());
+            }
         }
+    }
+
+    #[test]
+    fn wraps_the_default_hint_at_44_columns_with_its_style() {
+        let painted = question(Theme::coloured(44), &QUESTION);
+        assert_eq!(
+            strip_str(&painted).to_string(),
+            concat!(
+                "? Let claude-security run this code?\n",
+                "  y  yes, install everything\n",
+                "  n  no, install nothing\n",
+                "     (default, same as Enter)\n",
+                "  c  choose parts to leave out\n",
+            )
+        );
+        assert!(painted.contains("\n     \x1b[1m(default, same as Enter)\x1b[0m\n"));
+    }
+
+    #[test]
+    fn wraps_long_options_after_the_context_at_60_columns() {
+        let input = Question {
+            yes: "yes, install everything selected for both Claude Code and Codex",
+            choose: Some("choose hooks and servers to leave out of this installation"),
+            ..QUESTION
+        };
+        let mut out = Vec::new();
+        write_question_with_context(&mut out, &Theme::plain(60), &input, |out| {
+            writeln!(out, "  Left out: one hook")
+        })
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                "? Let claude-security run this code?\n",
+                "  Left out: one hook\n",
+                "  y  yes, install everything selected for both Claude Code\n",
+                "     and Codex\n",
+                "  n  no, install nothing (default, same as Enter)\n",
+                "  c  choose hooks and servers to leave out of this\n",
+                "     installation\n",
+            )
+        );
     }
 
     #[test]
@@ -264,8 +348,12 @@ mod tests {
                 "  run\n",
                 "  `ks info team/example`\n",
                 "  on this machine?\n",
-                "  y  yes, install everything\n",
-                "  n  no, install nothing (default, same as Enter)\n",
+                "  y  yes, install\n",
+                "     everything\n",
+                "  n  no, install\n",
+                "     nothing\n",
+                "     (default, same as\n",
+                "     Enter)\n",
             )
         );
     }
@@ -411,7 +499,7 @@ mod tests {
         let choice = ask_with(
             &mut line.as_bytes(),
             &mut out,
-            keys.map(|key| move |_| key),
+            keys.map(|key| move || key.map(|choice| move |_| Ok(choice))),
             can_choose,
             render,
         )
@@ -423,7 +511,7 @@ mod tests {
     fn a_keypress_answer_erases_the_question_for_the_answered_line() {
         let (choice, out) = asked(Some(Ok(Choice::Yes)), "", false);
         assert_eq!(choice, Some(Choice::Yes));
-        assert_eq!(out, "? Question?\n  y  yes\n  n  no\n\x1b[3A\x1b[J");
+        assert_eq!(out, "? Question?\r\n  y  yes\r\n  n  no\r\n\x1b[3A\x1b[J");
         let (choice, out) = asked(Some(Ok(Choice::No)), "", false);
         assert_eq!(choice, Some(Choice::No));
         assert!(out.ends_with("\x1b[3A\x1b[J"), "{out:?}");
@@ -433,7 +521,7 @@ mod tests {
     fn choosing_leaves_the_question_in_place_for_the_picker() {
         let (choice, out) = asked(Some(Ok(Choice::Choose)), "", true);
         assert_eq!(choice, Some(Choice::Choose));
-        assert_eq!(out, "? Question?\n  y  yes\n  n  no\n");
+        assert_eq!(out, "? Question?\r\n  y  yes\r\n  n  no\r\n");
     }
 
     #[test]

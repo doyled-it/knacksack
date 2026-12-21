@@ -217,15 +217,16 @@ Sync asks once before installing executable parts that need confirmation.
 Installing a package for an agent that does not own it in this scope requires
 review of the parts the agent runs, even when the lock and machine already
 approve them. This includes installing from a lock written before sync.
-The review shows each package once with its locked source, any marketplace
-it came through, the agents that need approval, and why it needs approval
-again. A source is known when this machine has confirmed executable parts
+The **Source** section shows each package once with its locked source, any
+marketplace it came through, the agents that need approval, and why approval
+is needed. A source is known when this machine has confirmed executable parts
 from that exact source. A folder marketplace also shows the resolved folder
 and its declared path.
 
-Hook rows group commands that run the same script. Each row describes what the
-hooks can do on each agent and names the events an agent skips. If a script or
-exec-form hook has any argument containing whitespace or `:/=@%+`, the review
+Under **What it can do**, hook rows group commands that run the same script.
+Each row describes what the hooks can do on each agent and names the events
+an agent skips. If a script or exec-form hook has any argument containing
+whitespace or `:/=@%+`, the review
 shows its argument list. Plain arguments, such as `-rf .` in `rm -rf .`, stay
 hidden until you use `-v`. When grouped hooks use different argument lists, the
 review labels each displayed list with its event. HTTP hooks show their
@@ -274,15 +275,20 @@ separate command that runs the downloaded file. It does not resolve shell
 aliases such as `alias a='npx pkg'; a`. It does not flag `node URL`,
 `bun run URL`, `deno run npm:pkg` or `python -m pipx run`. It also flags remote
 MCP servers and unencrypted HTTP connections for MCP servers and HTTP hooks.
-The review marks a missing powers declaration as `not declared` and an empty one as `declares nothing`; `ks info` and `ks why` use the same `declares nothing` line for an empty declaration.
+Under **What the code does**, a package with no powers declarations starts
+with `Not declared.` If only some parts have declarations, the review shows
+those declarations beside their capability rows and lists the missing ones
+under **What the code does**. An empty declaration says `declares nothing`,
+as it does in `ks info` and `ks why`.
 For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
 The review also says `ks cannot verify this code.`
 
 When sync or add needs only local confirmation, it shows a compact review if
 every agent that will run the package owns it in this scope and the approvals
-match both `ks.lock` and the last successful sync. Each row lists its strongest
-capabilities and counts the weaker ones. Run the same command again with `-v`
+match both `ks.lock` and the last successful sync. It opens with
+**What the lock says**. Each row lists its strongest capabilities and counts
+the weaker ones. Run the same command again with `-v`
 for the full review. A first installation for an agent, a missing sync record,
 or an approval added or changed since the last successful sync gets the full
 review.
@@ -296,6 +302,28 @@ review.
 | Local confirmation needed | `the lock approves this; confirm it on this machine` |
 | Codex hook grant needed | `this hook needs a Codex trust grant` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
+
+### Full-screen reviews
+
+In a UTF-8 terminal, the review opens on a separate screen with scrollable
+sections and a Decision box that stays in view. Scroll with Up and Down or
+`k` and `j`, use Page Up and Page Down to move a page, and use Home or End to
+jump to the start or end. Press `y` to accept or `n`, Enter, Esc or Ctrl-C to
+decline.
+
+When offered, `c` opens the part picker. Move with Up and Down or `k` and
+`j`. Press Space to select or clear a row and Enter to review the resulting
+choice before confirming. Esc returns with your previous selection and Ctrl-C
+declines the review.
+
+After you answer, the terminal returns to its usual scrollback and shows your
+answer. An acceptance also lists what you approved, what you left out, and the
+`ks info <package> --local` command for reviewing the package again. Set
+`KNACKSACK_NO_FULLSCREEN=1` for the plain layout. See
+[environment variables](environment.md#variables) for the other conditions
+that select it.
+
+### Plain reviews
 
 At `Let <package> run this code?`, press `y` to accept, or press Enter or `n`
 to decline. When `c` is offered, press it to choose parts to leave out. On a

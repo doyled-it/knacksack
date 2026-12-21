@@ -7,6 +7,7 @@ pub mod json;
 pub mod powers;
 pub mod prompt;
 pub mod sanitize;
+pub(crate) mod screen;
 pub mod script;
 mod selector;
 pub mod status;

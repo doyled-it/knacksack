@@ -21,6 +21,13 @@ use super::{
     diagnostic::Diagnostic,
     prompt::{self, Choice, Question, Symbols},
     sanitize,
+    screen::{
+        self,
+        driver::{self, PickerView, QuestionView, RunError, ScreenModel},
+        layout::{KeyHints, Section},
+        session::{StderrTerminal, Terminal},
+        summary::{SummaryInput, write_summary},
+    },
     sync::{self, GroupPicker, LinePicker, PickRow},
     theme::Theme,
     width::wrap,
@@ -39,7 +46,7 @@ pub(crate) fn preview(
         plan,
         dry_run,
         remove_project_scope,
-        (confirming, show_target_reviews),
+        (confirming, show_target_reviews, false),
         (&mut io::stdout().lock(), &mut io::stderr().lock()),
     )
 }
@@ -49,7 +56,7 @@ fn preview_to(
     plan: &mut Plan,
     dry_run: bool,
     remove_project_scope: bool,
-    (confirming, show_target_reviews): (bool, bool),
+    (confirming, show_target_reviews, boxed_group): (bool, bool, bool),
     (stdout, stderr): (&mut impl Write, &mut impl Write),
 ) -> io::Result<()> {
     if globals.quiet && confirming && plan.packages.is_empty() {
@@ -76,7 +83,12 @@ fn preview_to(
         (stdout, Theme::for_stdout(globals))
     };
     let shown = if confirming {
-        let shown = write_compact_preview(&mut out, &theme, plan, globals.global)?;
+        let shown = if boxed_group {
+            compact_shown(plan)
+        } else {
+            write_compact_preview(&mut out, &theme, plan, globals.global)?;
+            compact_shown(plan)
+        };
         if verbose {
             writeln!(out)?;
             write_preview(out, plan, remove_project_scope, verbose, dry_run)?
@@ -109,7 +121,17 @@ fn write_compact_preview(
     theme: &Theme,
     plan: &Plan,
     global: bool,
-) -> io::Result<BTreeSet<usize>> {
+) -> io::Result<()> {
+    write_compact_body(out, theme, plan, global, true)
+}
+
+fn write_compact_body(
+    out: &mut impl Write,
+    theme: &Theme,
+    plan: &Plan,
+    global: bool,
+    inline_heading: bool,
+) -> io::Result<()> {
     let agents = plan
         .preview_rows
         .iter()
@@ -125,12 +147,10 @@ fn write_compact_preview(
     } else {
         format!("{}, {scope}", agent_names(&agents))
     };
-    writeln!(
-        out,
-        "{}  {}\n",
-        theme.paint(Theme::bold(), "Adopt into ks"),
-        theme.paint(Theme::dim(), &context)
-    )?;
+    if inline_heading {
+        write!(out, "{}  ", theme.paint(Theme::bold(), "Adopt into ks"))?;
+    }
+    writeln!(out, "{}\n", theme.paint(Theme::dim(), &context))?;
     let matching = plan.packages.len() - plan.code_changes.len();
     let leave = plan.skipped.len();
     let count_width = matching
@@ -193,8 +213,11 @@ fn write_compact_preview(
             )
         )?;
     }
-    Ok(plan
-        .skipped
+    Ok(())
+}
+
+fn compact_shown(plan: &Plan) -> BTreeSet<usize> {
+    plan.skipped
         .iter()
         .enumerate()
         .filter_map(|(index, skip)| {
@@ -203,7 +226,7 @@ fn write_compact_preview(
                 && !skip.reason.contains(['\r', '\n']))
             .then_some(index)
         })
-        .collect())
+        .collect()
 }
 
 fn write_target_reviews(
@@ -672,29 +695,71 @@ fn version_change(row: &Candidate, package: &Package) -> Option<String> {
 
 pub(crate) fn confirm_selection(
     globals: &Globals,
-    plan: &Plan,
+    plan: &mut Plan,
     reviews: &BTreeMap<String, Vec<Needed>>,
+    remove_project_scope: bool,
+    show_target_reviews: bool,
 ) -> io::Result<Option<BTreeSet<String>>> {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
-    let io = RefCell::new((
-        io::stdin().lock(),
-        anstream::AutoStream::new(io::stderr().lock(), colour),
-    ));
-    let picker = LinePicker {
-        io: &io,
-        theme: &theme,
+    let symbols = Symbols::from_process().with_keypress(prompt::keypress_available(true, true));
+    let rows = matching_rows(plan);
+    let mut stderr = anstream::AutoStream::new(io::stderr(), colour);
+    let boxed = if !rows.is_empty() && screen::available(globals, symbols) {
+        confirm_group_screen(
+            &mut StderrTerminal,
+            &mut stderr,
+            &theme,
+            plan,
+            globals.global,
+            symbols,
+        )
+    } else {
+        ScreenSelection::Fallback
     };
-    select_from(
+    let preview = preview_to(
+        globals,
+        plan,
+        false,
+        remove_project_scope,
+        (
+            true,
+            show_target_reviews,
+            !matches!(boxed, ScreenSelection::Fallback),
+        ),
+        (&mut io::stdout().lock(), &mut stderr),
+    );
+    if let Err(error) = preview
+        && boxed != ScreenSelection::Declined
+    {
+        return Err(error);
+    }
+    let io = RefCell::new((io::stdin().lock(), stderr));
+    let accepted = match boxed {
+        ScreenSelection::Declined => return Ok(None),
+        ScreenSelection::Selected(names) => Some(names),
+        ScreenSelection::Fallback => {
+            let picker = LinePicker {
+                io: &io,
+                theme: &theme,
+            };
+            select_group(&io, &theme, &rows, &picker, symbols)?
+        }
+    };
+    let Some(accepted) = accepted else {
+        return Ok(None);
+    };
+    select_changed(
         &io,
         &theme,
         plan,
         reviews,
-        &picker,
         globals.verbose > 0,
-        Symbols::from_process().with_keypress(prompt::keypress_available(true, true)),
+        symbols,
+        accepted,
     )
 }
 
+#[cfg(test)]
 fn select_from(
     io: &RefCell<(impl BufRead, impl Write)>,
     theme: &Theme,
@@ -704,8 +769,15 @@ fn select_from(
     verbose: bool,
     symbols: Symbols,
 ) -> io::Result<Option<BTreeSet<String>>> {
-    let rows: Vec<_> = plan
-        .packages
+    let rows = matching_rows(plan);
+    let Some(accepted) = select_group(io, theme, &rows, picker, symbols)? else {
+        return Ok(None);
+    };
+    select_changed(io, theme, plan, reviews, verbose, symbols, accepted)
+}
+
+fn matching_rows(plan: &Plan) -> Vec<PickRow> {
+    plan.packages
         .iter()
         .filter(|package| !plan.code_changes.contains_key(&package.locked.name))
         .map(|package| {
@@ -727,45 +799,197 @@ fn select_from(
                 capability_first: false,
             }
         })
-        .collect();
-    let mut checked = vec![true; rows.len()];
-    let mut accepted = BTreeSet::new();
-    loop {
-        let count = checked.iter().filter(|&&checked| checked).count();
-        if count == 0 {
-            break;
-        }
-        let names = rows
+        .collect()
+}
+
+fn matching_names<'a>(rows: &'a [PickRow], checked: &[bool]) -> Vec<&'a str> {
+    rows.iter()
+        .zip(checked)
+        .filter_map(|(row, &checked)| checked.then_some(row.name.as_str()))
+        .collect()
+}
+
+fn matching_text(names: &[&str]) -> (String, String) {
+    let subject = if names.len() == 1 {
+        "this package".into()
+    } else {
+        format!("these {} packages", names.len())
+    };
+    (
+        format!(
+            "Adopt {subject}: {}, whose code matches what runs now?",
+            names.join(", ")
+        ),
+        format!("Adopt {subject}?"),
+    )
+}
+
+fn matching_question(text: &str) -> Question<'_> {
+    Question {
+        text,
+        yes: "yes, adopt them",
+        no: "no, adopt nothing",
+        choose: Some("choose plugins to leave out"),
+    }
+}
+
+struct AdoptReview<'a> {
+    theme: &'a Theme,
+    plan: &'a Plan,
+    global: bool,
+    rows: Vec<PickRow>,
+}
+
+impl ScreenModel for AdoptReview<'_> {
+    fn sections(&self, inner: usize, _: bool) -> Vec<Section> {
+        let theme = Theme {
+            width: inner,
+            ..*self.theme
+        };
+        let mut bytes = Vec::new();
+        write_compact_body(&mut bytes, &theme, self.plan, self.global, false)
+            .expect("writing the preview to a Vec cannot fail");
+        vec![Section {
+            title: "Adopt into ks".into(),
+            lines: screen::lines(bytes),
+        }]
+    }
+
+    fn question(&self, inner: usize, checked: &[bool]) -> QuestionView<'_> {
+        let theme = Theme {
+            width: inner,
+            ..*self.theme
+        };
+        let (text, _) = matching_text(&matching_names(&self.rows, checked));
+        screen::question_view(
+            &theme,
+            &matching_question(&text),
+            &self.left_out_labels(checked),
+            KeyHints {
+                wide: "↑↓ j k scroll   y yes   n no   c choose plugins   Ctrl-C cancel",
+                mid: "↑↓ scroll   PgUp/PgDn page   y n c   Ctrl-C cancel",
+                narrow: "↑↓ scroll   y yes   n no   c choose",
+            },
+        )
+    }
+
+    fn picker_title(&self) -> String {
+        "Choose what to install from these plugins".into()
+    }
+
+    fn picker_lines(&self, inner: usize, checked: &[bool], focus: usize) -> PickerView {
+        super::selector::picker_lines(
+            Theme {
+                width: inner,
+                ..*self.theme
+            },
+            &self.rows,
+            checked,
+            focus,
+        )
+        .expect("writing picker rows to a Vec cannot fail")
+    }
+
+    fn picker_rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn left_out_labels(&self, checked: &[bool]) -> Vec<String> {
+        self.rows
             .iter()
-            .zip(&checked)
-            .filter_map(|(row, &checked)| checked.then_some(row.name.as_str()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let subject = if count == 1 {
-            "this package".into()
-        } else {
-            format!("these {count} packages")
-        };
-        let text = format!("Adopt {subject}: {names}, whose code matches what runs now?");
-        let question = Question {
-            text: &text,
-            yes: "yes, adopt them",
-            no: "no, adopt nothing",
-            choose: Some("choose plugins to leave out"),
-        };
-        let summary = format!("Adopt {subject}?");
+            .zip(checked)
+            .filter(|(_, checked)| !**checked)
+            .map(|(row, _)| row.name.clone())
+            .collect()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ScreenSelection {
+    Fallback,
+    Declined,
+    Selected(BTreeSet<String>),
+}
+
+fn confirm_group_screen(
+    terminal: &mut impl Terminal,
+    out: &mut impl Write,
+    theme: &Theme,
+    plan: &Plan,
+    global: bool,
+    symbols: Symbols,
+) -> ScreenSelection {
+    let model = AdoptReview {
+        theme,
+        plan,
+        global,
+        rows: matching_rows(plan),
+    };
+    let outcome = match driver::run(terminal, theme, &model, true) {
+        Ok(outcome) => outcome,
+        Err(RunError::BeforeFrame) => return ScreenSelection::Fallback,
+        Err(RunError::DuringReview(_error)) => return ScreenSelection::Declined,
+    };
+    let names = matching_names(&model.rows, &outcome.checked);
+    let (text, summary) = matching_text(&names);
+    let question = matching_question(&text);
+    let answer_word = match outcome.answer {
+        driver::Answer::Yes => question.yes,
+        driver::Answer::No => question.no,
+        driver::Answer::NothingSelected => "no",
+    };
+    let names: Vec<_> = names.into_iter().map(str::to_owned).collect();
+    let scope = if global { " -g" } else { "" };
+    let written = (|| {
+        if outcome.answer == driver::Answer::NothingSelected {
+            writeln!(out, "Nothing selected.")?;
+        }
+        write_summary(
+            out,
+            theme,
+            &SummaryInput {
+                answered_text: answered_text(theme, &text, answer_word, &summary),
+                answer_word,
+                answer: outcome.answer,
+                approved: names.clone(),
+                left_out: model.left_out_labels(&outcome.checked),
+                pointer: Some(format!("ks adopt{scope} --dry-run -v")),
+            },
+            symbols,
+        )?;
+        out.flush()
+    })();
+    if written.is_err() {
+        return ScreenSelection::Declined;
+    }
+    match outcome.answer {
+        driver::Answer::Yes => ScreenSelection::Selected(names.into_iter().collect()),
+        driver::Answer::No => ScreenSelection::Declined,
+        driver::Answer::NothingSelected => ScreenSelection::Selected(BTreeSet::new()),
+    }
+}
+
+fn select_group(
+    io: &RefCell<(impl BufRead, impl Write)>,
+    theme: &Theme,
+    rows: &[PickRow],
+    picker: &dyn GroupPicker,
+    symbols: Symbols,
+) -> io::Result<Option<BTreeSet<String>>> {
+    let mut checked = vec![true; rows.len()];
+
+    loop {
+        let names = matching_names(rows, &checked);
+        if names.is_empty() {
+            return Ok(Some(BTreeSet::new()));
+        }
+        let (text, summary) = matching_text(&names);
+        let question = matching_question(&text);
         match ask(io, theme, &question, &summary, symbols)? {
-            Some(Choice::Yes) => {
-                accepted.extend(
-                    rows.iter()
-                        .zip(checked)
-                        .filter_map(|(row, checked)| checked.then_some(row.name.clone())),
-                );
-                break;
-            }
+            Some(Choice::Yes) => return Ok(Some(names.into_iter().map(str::to_owned).collect())),
             Some(Choice::Choose) => {
                 let Some(selection) =
-                    crate::progress::wait_for_answer(|| picker.pick(&rows, &checked))
+                    crate::progress::wait_for_answer(|| picker.pick(rows, &checked))
                 else {
                     return Ok(None);
                 };
@@ -774,6 +998,17 @@ fn select_from(
             Some(Choice::No) | None => return Ok(None),
         }
     }
+}
+
+fn select_changed(
+    io: &RefCell<(impl BufRead, impl Write)>,
+    theme: &Theme,
+    plan: &Plan,
+    reviews: &BTreeMap<String, Vec<Needed>>,
+    verbose: bool,
+    symbols: Symbols,
+    mut accepted: BTreeSet<String>,
+) -> io::Result<Option<BTreeSet<String>>> {
     for package in &plan.packages {
         let name = &package.locked.name;
         let Some(change) = plan.code_changes.get(name) else {
@@ -828,14 +1063,18 @@ fn ask(
             Choice::No => question.no,
             Choice::Choose => question.choose.expect("choose is enabled"),
         };
-        let text = if question.text.width() + answer.width() < theme.width {
-            question.text
-        } else {
-            summary
-        };
+        let text = answered_text(theme, question.text, answer, summary);
         prompt::write_answered(out, theme, text, answer, symbols)?;
     }
     Ok(choice)
+}
+
+fn answered_text<'a>(theme: &Theme, text: &'a str, answer: &str, summary: &'a str) -> &'a str {
+    if text.width() + answer.width() < theme.width {
+        text
+    } else {
+        summary
+    }
 }
 
 fn write_changed_review(
@@ -1173,12 +1412,120 @@ fn write_outcome(
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
     use crate::{
         adopt::Candidate,
         agents::{NativePlugin, NativeScope},
     };
 
     use super::*;
+
+    #[test]
+    fn clearing_every_adoption_choice_prints_the_declined_question() {
+        let (selection, summary) = scripted_group_review(
+            &[
+                KeyCode::Char('c'),
+                KeyCode::Char(' '),
+                KeyCode::Down,
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+            ],
+            false,
+        );
+        assert_eq!(selection, ScreenSelection::Selected(BTreeSet::new()));
+        assert_eq!(
+            summary,
+            "Nothing selected.\n✔ Adopt these 2 packages: demo, notes, whose code matches what runs now? · no\n"
+        );
+    }
+
+    #[test]
+    fn boxed_adoption_declines_after_a_terminal_read_or_write_error() {
+        for fail_draw in [false, true] {
+            let (selection, summary) = scripted_group_review(&[], fail_draw);
+            assert_eq!(selection, ScreenSelection::Declined);
+            assert!(summary.is_empty());
+        }
+    }
+
+    fn scripted_group_review(keys: &[KeyCode], fail_draw: bool) -> (ScreenSelection, String) {
+        use crate::output::screen::test_terminal::FakeTerminal;
+        let plan = Plan {
+            packages: vec![package_fixture("demo"), package_fixture("notes")],
+            ..Plan::default()
+        };
+        let mut terminal = FakeTerminal::new(
+            (100, 24),
+            keys.iter()
+                .map(|&key| Event::Key(KeyEvent::new(key, KeyModifiers::NONE))),
+        );
+        terminal.fail_draw = fail_draw;
+        let mut out = Vec::new();
+        let selection = confirm_group_screen(
+            &mut terminal,
+            &mut out,
+            &Theme::plain(100),
+            &plan,
+            false,
+            Symbols::detect(&|name| match name {
+                "TERM" => Some("xterm".into()),
+                "LANG" => Some("C.UTF-8".into()),
+                _ => None,
+            }),
+        );
+        (selection, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn boxed_adoption_shows_the_preview_and_confirms_the_remaining_names() {
+        use crate::output::screen::test_terminal::FakeTerminal;
+
+        let demo = package_fixture("demo");
+        let notes = package_fixture("notes");
+        let plan = Plan {
+            preview_rows: [demo.rows.clone(), notes.rows.clone()].concat(),
+            packages: vec![demo, notes],
+            ..Plan::default()
+        };
+        let mut terminal = FakeTerminal::new(
+            (100, 24),
+            [
+                KeyCode::Char('c'),
+                KeyCode::Down,
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+                KeyCode::Char('y'),
+            ]
+            .map(|key| Event::Key(KeyEvent::new(key, KeyModifiers::NONE))),
+        );
+        let mut out = Vec::new();
+        let selection = confirm_group_screen(
+            &mut terminal,
+            &mut out,
+            &Theme::plain(100),
+            &plan,
+            false,
+            Symbols::detect(&|_| None),
+        );
+        assert_eq!(
+            selection,
+            ScreenSelection::Selected(BTreeSet::from(["demo".into()]))
+        );
+        let frames = String::from_utf8(terminal.writes.lock().unwrap().concat()).unwrap();
+        assert!(frames.contains("╭─ Adopt into ks "));
+        assert!(frames.contains("Codex, project scope"));
+        assert!(frames.contains("  adopt  2  match what is installed now"));
+        assert!(frames.contains("  leave  0  not adoptable, left as they are"));
+        assert!(frames.contains("Names of all 2: ks adopt --dry-run -v"));
+        assert!(frames.contains("c choose plugins"));
+        assert!(frames.contains("Adopt this package: demo, whose code matches what runs now?"));
+        let summary = String::from_utf8(out).unwrap();
+        assert!(summary.contains("  approved  demo\n"));
+        assert!(summary.contains("  left out  notes\n"));
+        assert!(summary.ends_with("  Full review again: ks adopt --dry-run -v\n"));
+        assert!(!summary.contains("Adopt into ks"));
+    }
 
     fn package_fixture(name: &str) -> Package {
         let locked = crate::lock::Lock::parse(&format!(
@@ -1510,7 +1857,7 @@ mod tests {
             },
             false,
             false,
-            (true, true),
+            (true, true, false),
             (&mut out, &mut err),
         )
         .unwrap();
@@ -1826,7 +2173,7 @@ mod tests {
             &mut plan,
             false,
             false,
-            (false, true),
+            (false, true, false),
             (&mut stdout, &mut closed),
         )
         .unwrap_err();
@@ -1905,7 +2252,7 @@ mod tests {
                 &mut plan,
                 false,
                 false,
-                (true, false),
+                (true, false, false),
                 (&mut stdout, &mut stderr),
             )
             .unwrap();
@@ -1929,7 +2276,7 @@ mod tests {
                 &mut plan,
                 false,
                 false,
-                (true, false),
+                (true, false, false),
                 (&mut stdout, &mut closed),
             )
             .unwrap_err();

@@ -1,6 +1,9 @@
 //! Raw terminal picker for the trust review.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::Duration,
+};
 
 use anstyle::Style;
 use crossterm::{
@@ -12,6 +15,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
     prompt::Choice,
+    screen::{
+        driver::PickerView,
+        session::{StderrTerminal, Terminal},
+    },
     sync::{GroupPicker, PickRow, review_field},
     theme::Theme,
     width::{decide_width, wrap},
@@ -43,11 +50,17 @@ enum Key {
 
 trait KeySource {
     fn next(&mut self) -> Option<Key>;
+    fn discard_pending(&mut self) -> io::Result<()>;
 }
 
 struct TerminalKeys;
 
 impl KeySource for TerminalKeys {
+    fn discard_pending(&mut self) -> io::Result<()> {
+        while StderrTerminal.poll_event(Duration::ZERO)?.is_some() {}
+        Ok(())
+    }
+
     fn next(&mut self) -> Option<Key> {
         let Event::Key(key) = event::read().ok()? else {
             return Some(Key::Other);
@@ -76,18 +89,36 @@ impl KeySource for TerminalKeys {
     }
 }
 
-/// Read one answer key in raw mode so the terminal echoes nothing. Escape and
-/// Ctrl-C decline, and keys that are not an answer are ignored. An error means
-/// raw mode or the key reader is unavailable and the caller reads a line.
-pub(super) fn read_key_choice(can_choose: bool) -> io::Result<Choice> {
+struct RawChoice;
+
+impl Drop for RawChoice {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+    }
+}
+
+/// Enter raw mode and discard old input before the caller writes the question.
+/// Dropping the reader restores cooked mode, including on a failed write.
+pub(super) fn read_key_choice() -> io::Result<impl FnOnce(bool) -> io::Result<Choice>> {
     #[cfg(windows)]
     crossterm::ansi_support::supports_ansi();
-    let mut stderr = io::stderr().lock();
-    let _terminal = TerminalSession::start(&mut stderr, enable_raw_mode, || {
-        let _ = disable_raw_mode();
-    })?;
-    choice_from_keys(&mut TerminalKeys, can_choose)
-        .ok_or_else(|| io::Error::other("the terminal gave no key"))
+    enable_raw_mode()?;
+    let raw = RawChoice;
+    let read = prepare_key_choice(TerminalKeys)?;
+    Ok(move |can_choose| {
+        let _raw = raw;
+        read(can_choose)
+    })
+}
+
+fn prepare_key_choice(
+    mut keys: impl KeySource,
+) -> io::Result<impl FnOnce(bool) -> io::Result<Choice>> {
+    keys.discard_pending()?;
+    Ok(move |can_choose| {
+        choice_from_keys(&mut keys, can_choose)
+            .ok_or_else(|| io::Error::other("the terminal gave no key"))
+    })
 }
 
 fn choice_from_keys(keys: &mut impl KeySource, can_choose: bool) -> Option<Choice> {
@@ -242,6 +273,7 @@ fn select(
     if rows.len() != checked.len() || rows.is_empty() {
         return None;
     }
+    keys.discard_pending().ok()?;
     let mut checked = checked.to_vec();
     let mut focus = 0;
     let mut frame = Vec::new();
@@ -313,6 +345,41 @@ fn write_frame(
     )?;
     writeln!(out)?;
 
+    for line in picker_lines(theme, rows, checked, focus)?.lines {
+        writeln!(out, "{line}")?;
+    }
+    let excluded: Vec<_> = rows
+        .iter()
+        .zip(checked)
+        .filter(|(_, checked)| !**checked)
+        .map(|(row, _)| row.label_in(multiple))
+        .collect();
+    writeln!(out)?;
+    write_text(out, theme, HELP, 2, Style::new())?;
+    if excluded.is_empty() {
+        write_text(out, theme, "Installing everything.", 2, Theme::bold())
+    } else if excluded.len() == rows.len() {
+        write_status(
+            out,
+            theme,
+            "Nothing selected.",
+            "Enter declines the install.",
+        )
+    } else {
+        write_status(out, theme, "Leaving out:", &excluded.join("; "))
+    }
+}
+
+pub(crate) fn picker_lines(
+    theme: Theme,
+    rows: &[PickRow],
+    checked: &[bool],
+    focus: usize,
+) -> io::Result<PickerView> {
+    let package = rows.first().map(|row| row.key.package.as_str());
+    let multiple = rows
+        .iter()
+        .any(|row| Some(row.key.package.as_str()) != package);
     // Lead each row with what the part can do, as the review above it does, and
     // put the event and script after it, dimmed.
     let qualified = |row: &PickRow| {
@@ -354,7 +421,9 @@ fn write_frame(
         let tail = if tail.is_empty() { 0 } else { 2 + tail.width() };
         8 + lead_width + tail + 2 + "left out".width() <= theme.width
     });
-    let mut excluded = Vec::new();
+    let mut bytes = Vec::new();
+    let out = &mut bytes;
+    let mut focused = 0..0;
     for (i, (((row, lead), tail), &checked)) in
         rows.iter().zip(&leads).zip(&tails).zip(checked).enumerate()
     {
@@ -374,8 +443,8 @@ fn write_frame(
         };
         let pointer = if i == focus { ">" } else { " " };
         let checkbox = if checked { "[x]" } else { "[ ]" };
-        if !checked {
-            excluded.push(row.label_in(multiple));
+        if i == focus {
+            focused.start = out.len();
         }
         let prefix = format!(
             "  {} {}",
@@ -430,22 +499,16 @@ fn write_frame(
         }
         if i == focus {
             write_text(out, theme, &row.removes, 8, Style::new())?;
+            focused.end = out.len();
         }
     }
-    writeln!(out)?;
-    write_text(out, theme, HELP, 2, Style::new())?;
-    if excluded.is_empty() {
-        write_text(out, theme, "Installing everything.", 2, Theme::bold())
-    } else if excluded.len() == rows.len() {
-        write_status(
-            out,
-            theme,
-            "Nothing selected.",
-            "Enter declines the install.",
-        )
-    } else {
-        write_status(out, theme, "Leaving out:", &excluded.join("; "))
-    }
+    let text = String::from_utf8(bytes).expect("formatting only writes UTF-8");
+    let start = text[..focused.start].split_terminator('\n').count();
+    let len = text[focused].split_terminator('\n').count();
+    Ok(PickerView {
+        lines: text.split_terminator('\n').map(str::to_owned).collect(),
+        focused: start..start + len,
+    })
 }
 
 fn write_status(out: &mut impl Write, theme: Theme, label: &str, detail: &str) -> io::Result<()> {
