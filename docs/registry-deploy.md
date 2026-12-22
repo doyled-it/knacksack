@@ -35,15 +35,26 @@ Each Worker has its own `WRITER` namespace, GitHub OAuth app and client ID, GitH
 | Tool override | `KS_JQ` |
 | Tool override | `KS_GIT` |
 
+## Select the public host
+
+Set `env` to `staging` or `production`. Export the corresponding hostname before running the examples that use `KS_REGISTRY_HOST`.
+
+```sh
+case "$env" in
+    staging) export KS_REGISTRY_HOST=registry-staging.knacksack.doyled-it.com ;;
+    production) export KS_REGISTRY_HOST=registry.knacksack.doyled-it.com ;;
+esac
+```
+
 ## First deployment
 
-Complete staging first, then repeat for production. Run the scripts from the repository root. Set `env` to the environment name. The scripts select the public host from `scripts/registry/environments.env`. If you export `KS_REGISTRY_HOST` for the examples below, use the exact hostname for the selected environment. Use Wrangler, Git, curl, jq, shasum, `worker-build`, and the locked Rust toolchain on the deployment workstation.
+Complete staging first, then repeat for production. Run the scripts from the repository root. Set `env` to the environment name. The scripts select the public host from `scripts/registry/environments.env`. Follow [Select the public host](#select-the-public-host) before running the curl checks. Use Wrangler, Git, curl, jq, shasum, `worker-build`, and the locked Rust toolchain on the deployment workstation.
 
 1. Create or select the Cloudflare account, enable multifactor authentication, and subscribe to Workers Paid. Record the account ID from Workers & Pages. Set `CLOUDFLARE_ACCOUNT_ID` on the deployment workstation if Wrangler has access to several accounts.
 2. Set billing notifications at USD 10 and USD 25. Enable R2 for the account.
 3. Confirm the registry hostname is in a zone managed by that account. Choose the real contact domain for `CONTACT_DOMAIN`. Set up Email Routing and verify forwarding for `abuse@` and `security@` at that domain.
 4. Create a GitHub OAuth app for this environment with device flow enabled. Record its client ID and generate its secret. Create its GitHub API token with read access to public GitHub repository data.
-5. Create the mirror repository outside the Cloudflare account and enable its scheduled verification and alerts before launch. Create the public staging sample repository for publish and read checks.
+5. Create the mirror repository outside the Cloudflare account. The scheduled workflow arrives with the mirror task. Enable verification and alerts after that task lands and before launch. Create the public staging sample repository for publish and read checks.
 6. Record the abuse and security response targets, the key-list lifetime, the hold period, the minimum account age, and the daily limits. Name the second backup holder and confirm separate offline custody.
 7. Build the operator tools with `cargo build -p registry-tools --locked`. Put the binary on PATH or set `KS_REGISTRY_TOOLS`. Run `wrangler login` on the deployment workstation.
 8. Run `scripts/registry/bootstrap.sh "$env" --yes` from a terminal. Type the environment name, then enter each secret at its own Wrangler prompt. If Wrangler offers to create the initial Worker, verify the account and name before accepting.
@@ -55,10 +66,10 @@ Complete staging first, then repeat for production. Run the scripts from the rep
 14. Run `scripts/registry/deploy.sh "$env" --yes --first` before the domain is attached. Type the environment name after reviewing the checks. For production, use a clean `main` checkout at the current remote `main` tip and set `KS_STAGING_PROVEN` to the full commit SHA you exercised on staging.
 15. In Workers & Pages, add the custom domain under **Settings > Domains & Routes**. Leave the preview and `workers.dev` URLs disabled.
 16. Add the rate-limiting rule described below and test it against staging before applying it to production.
-17. Run `curl -sS -w '\nHTTP %{http_code}\n' "https://$KS_REGISTRY_HOST/v1/health"` and check the deployment ID, `"frozen":false`, and `"paused":false`. An HTTP 503 can report `daily job has not run` from two hours after the first signed metadata until the daily run at 04:00 UTC. Read the JSON reason before deciding whether it needs intervention.
+17. [Select the public host](#select-the-public-host), then run `curl -sS -w '\nHTTP %{http_code}\n' "https://$KS_REGISTRY_HOST/v1/health"` and check the deployment ID, `"frozen":false`, and `"paused":false`. An HTTP 503 can report `daily job has not run` from two hours after the first signed metadata until the daily run at 04:00 UTC. Read the JSON reason before deciding whether it needs intervention.
 18. Check the monitored contacts at `/.well-known/security.txt` and the maintenance and index state at `/status`. On a new empty store, the first hourly maintenance run can create signed metadata.
 19. Drill the kill switch on staging. Turn it on, wait up to 30 seconds for cached health, confirm the pause and the sample repository's blocked publish, then turn it off and verify publishing resumes.
-20. From a client configured with this environment's trusted roots, run `ks search example` and confirm the signed index loads. Record the staging commit only after the staging smoke checks pass. Confirm that the mirror can read the index and sends alerts.
+20. From a client configured with this environment's trusted roots, run `ks search example` and confirm the signed index loads. Record the staging commit only after the staging smoke checks pass. Confirm that the mirror can read the index and sends alerts before opening the registry to publishers.
 
 If production configuration changes the commit after the staging checks, deploy and smoke-test that commit on staging before proving it for production. For an update, omit `--first`. Reserve `--skip-staging-gate` for an explicit production decision.
 
@@ -88,7 +99,7 @@ Send the `unfreeze` action with body `{}` and one operator signature using the c
 
 ## Expiry and mirror alerts
 
-Run the mirror outside the Cloudflare account. Every 30 minutes it should fetch the keys, metadata, snapshot, and health status, verify the signatures against pinned roots, and append accepted metadata to protected history. Alert when metadata expires in less than 12 hours, the key list expires in less than 21 days, a serial decreases, or the writer is frozen. Investigate failed verification or fetches as well. Hourly maintenance retries stale metadata, and the daily run normally refreshes it. Use the [key list refresh procedure](registry-keys.md#refresh-the-key-list) before the key list expires.
+Launch waits for the external mirror workflow from the mirror task and for its alerts to be enabled. Every 30 minutes the mirror should fetch the keys, metadata, snapshot, and health status, verify the signatures against pinned roots, and append accepted metadata to protected history. Alert when metadata expires in less than 12 hours, the key list expires in less than 21 days, a serial decreases, or the writer is frozen. Investigate failed verification or fetches as well. Hourly maintenance retries stale metadata, and the daily run normally refreshes it. Use the [key list refresh procedure](registry-keys.md#refresh-the-key-list) before the key list expires.
 
 ## Operator requests and takedowns
 
@@ -102,7 +113,7 @@ registry-tools operator-sign --deployment-id "$env" --key-id "$operator_a" \
   --issued-at "$issued" --nonce "$nonce" --out sig-a.json
 ```
 
-For `transfer` and `redact`, get a second signature from the independent custodian using the same signing command with their key ID and seed and `--out sig-b.json`. Share the original `issued`, `nonce`, and exact body with that custodian. Reuse those values for signing and assembly. Assemble and send the one-signature request as follows. For two signatures, add `--sig sig-b.json --operator-key "$operator_b:$pub_b"` to assembly.
+For `transfer` and `redact`, get a second signature from the independent custodian using the same signing command with their key ID and seed and `--out sig-b.json`. Share the original `issued`, `nonce`, and exact body with that custodian. Reuse those values for signing and assembly. [Select the public host](#select-the-public-host), then assemble and send the one-signature request as follows. For two signatures, add `--sig sig-b.json --operator-key "$operator_b:$pub_b"` to assembly.
 
 ```sh
 registry-tools operator-assemble --deployment-id "$env" --operator-key "$operator_a:$pub_a" \
@@ -125,9 +136,9 @@ curl -fsS -H 'Content-Type: application/json' --data-binary @request.json \
 
 ## Script refusal conditions
 
-- `deploy.sh` rejects a dirty tree. Production requires a local `main` checkout whose HEAD equals the current `origin` main tip, plus staging proof or its explicit override. Staging requires HEAD on a remote-tracking branch. Deployment requires `--yes` and the exact typed phrase after the checks. Piped input can supply that phrase. A frozen writer, a recent unresolved cron failure, or invalid health blocks normal deployment. `--first` allows an unreachable host for the first deployment and is refused when a host responds. `--recover` skips only health and uses a recovery phrase.
-- `bootstrap.sh` prints its plan without `--yes`. Actual bootstrap requires a terminal, the typed environment, and successful Wrangler prompts for the secrets.
-- `publish-keys.sh` verifies the candidate against the selected Worker overlay. Missing or mismatched root pins, expired or invalid keys, and a serial at or below the live list block the upload. A valid candidate with less than 21 days left produces a warning. If the live list is unreachable, compare serials with deployment records and supply `--live-list-unreachable`. Review all checks before typing the environment. Serialize key uploads for each environment.
+- `deploy.sh` rejects a dirty tree. Production requires a local `main` checkout whose HEAD equals the current `origin` main tip, plus staging proof or its explicit override. Staging requires HEAD on a remote-tracking branch. Deployment requires `--yes` and the exact typed phrase after the checks. The script aborts if the checkout changes while it waits for confirmation. Piped input can supply that phrase. A frozen writer, a recent unresolved cron failure, or invalid health blocks normal deployment. `--first` allows an unreachable host for the first deployment and is refused when a host responds. `--recover` skips only health and uses a recovery phrase.
+- `bootstrap.sh` prints its plan without `--yes`. Actual bootstrap requires a terminal, the typed environment, an unchanged Worker configuration, and successful Wrangler prompts for the secrets.
+- `publish-keys.sh` verifies the candidate against the selected Worker overlay. Missing or mismatched root pins, expired or invalid keys, and a serial at or below the live list block the upload. A valid candidate with less than 21 days left produces a warning. If the live list is unreachable, compare serials with deployment records and supply `--live-list-unreachable`. Review all checks before typing the environment. The script rechecks the keys file, Worker configuration, and live serial after confirmation. Serialize key uploads for each environment.
 - `kill-switch.sh` requires the typed environment for `on` and `off`. These actions use the typed name without a `--yes` flag or health preflight so the switch remains usable in emergencies. The `status` command checks the deployment ID and pause state from health.
 - `backup.sh` rejects a destination inside Git, an existing backup folder, an invalid or oversized snapshot, mismatched bytes, or an unavailable state export. On an interrupted run, remove an abandoned `.partial` directory only after confirming no backup is still using it.
 - The scripts reject `KS_REGISTRY_HOST` when it differs from the selected environment’s tracked public host.
