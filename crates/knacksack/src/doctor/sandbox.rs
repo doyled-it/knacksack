@@ -448,7 +448,10 @@ pub(super) fn missing_paths(
     findings: &mut Vec<Finding>,
 ) {
     use crate::{
-        executable::applicability::approval_parts, lock::Approval, sandbox::policy::expand_path,
+        executable::{EntryFiles, applicability::approval_parts, executable_parts},
+        lock::approval_manifest,
+        resolve::lockgen::verified_path_entries,
+        sandbox::policy::expand_path,
     };
 
     let scope = &selected.session.scope;
@@ -460,22 +463,31 @@ pub(super) fn missing_paths(
         return;
     };
     for package in &lock.packages {
-        let tree = doctor.store.tree_path(&package.checksum);
-        let Ok((parts, manifest)) =
-            desired::verified_executables(&package.name, &package.checksum, &tree)
+        let Some(entries) = doctor
+            .store
+            .verified_entries(&package.checksum)
+            .ok()
+            .or_else(|| verified_path_entries(selected.session.manifest_dir(), package))
         else {
+            continue;
+        };
+        let Ok(manifest) = approval_manifest(&entries) else {
+            continue;
+        };
+        let Ok(parts) = executable_parts(&entries, &EntryFiles::new(&entries)) else {
             continue;
         };
         let missing: BTreeSet<_> = approval_parts(&parts)
             .filter_map(|part| {
-                let (approval, powers) = Approval::for_part(part, &manifest);
-                (package.approvals.contains(&approval)
-                    && !package
-                        .without
-                        .iter()
-                        .any(|exclusion| approval.excluded_by(exclusion)))
-                .then_some(powers)
-                .flatten()
+                let id = PartId::from(part);
+                if package
+                    .without
+                    .iter()
+                    .any(|exclusion| id.excluded_by(exclusion))
+                {
+                    return None;
+                }
+                manifest.powers_table(id.kind).get(&id.id)
             })
             .flat_map(|powers| powers.fs.read.iter().chain(&powers.fs.write))
             .filter(|entry| {

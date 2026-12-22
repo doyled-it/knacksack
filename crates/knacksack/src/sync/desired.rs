@@ -251,7 +251,7 @@ pub(crate) fn sandbox_tables(
         .collect())
 }
 
-pub(crate) fn verified_executables(
+fn verified_executables(
     name: &str,
     expected: &crate::checksum::Checksum,
     tree: &Path,

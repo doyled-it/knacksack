@@ -72,6 +72,53 @@ fn doctor_offline_names_registry_packages_in_cli_output() {
     assert_eq!(json["findings"][0]["severity"], "note");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_notes_missing_declared_paths_before_part_approval() {
+    use predicates::{prelude::PredicateBooleanExt, str::contains};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[hooks.'hooks/hooks.json:session_start:0:0']\nfs.read = ['./missing-fixture']\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugin/hooks/hooks.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}}"#,
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["doctor", "--offline"])
+        .assert()
+        .success()
+        .stderr(contains("demo declares").and(contains("./missing-fixture").not()));
+    command(root)
+        .args(["doctor", "--offline", "-v"])
+        .assert()
+        .success()
+        .stderr(contains("./missing-fixture"));
+    let result = command(root)
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .success();
+    let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(value["findings"][0]["id"], "sandbox_missing_paths");
+    assert_eq!(value["findings"][0]["severity"], "note");
+    assert_eq!(
+        value["findings"][0]["causes"],
+        serde_json::json!(["`./missing-fixture`"])
+    );
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
