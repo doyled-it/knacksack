@@ -46,6 +46,24 @@ fn updates_both_binaries_from_the_verified_archive() {
     release.finish();
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn self_update_refreshes_the_stable_launcher() {
+    let install = Install::new("bin");
+    let release = Release::new(&newer_version(), Assets::Verified);
+    let state = install.root.join("state");
+    install
+        .command(&release.base())
+        .env("KNACKSACK_STATE_DIR", &state)
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_link(state.join("bin/ks")).unwrap(),
+        install.ks.canonicalize().unwrap()
+    );
+    release.finish();
+}
+
 #[test]
 fn matching_release_is_already_up_to_date() {
     let install = Install::new("bin");
