@@ -136,11 +136,25 @@ pub fn verifies_signature(key: &VerifyingKey, value: &str, message: &str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
+    use ed25519_dalek::{Signer, SigningKey, Verifier};
     use serde_json::json;
 
     const EXPIRES: &str = "2026-06-01T00:00:00Z";
     const EXPIRED: &str = "2026-06-01T00:00:01Z";
+
+    #[test]
+    fn strict_verification_rejects_an_identity_key() {
+        let mut identity = [0; 32];
+        identity[0] = 1;
+        let key = VerifyingKey::from_bytes(&identity).unwrap();
+        let mut bytes = [0; 64];
+        bytes[..32].copy_from_slice(&identity);
+        let signature = EdSignature::from_bytes(&bytes);
+        let message = "registry signature verification";
+        assert!(key.verify(message.as_bytes(), &signature).is_ok());
+        assert!(key.verify_strict(message.as_bytes(), &signature).is_err());
+        assert!(!verifies_signature(&key, &STANDARD.encode(bytes), message));
+    }
 
     fn signed_list() -> (KeysFile, VerifyingKey) {
         let root = SigningKey::from_bytes(&[17; 32]);

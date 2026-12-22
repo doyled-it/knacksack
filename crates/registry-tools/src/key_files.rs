@@ -2,7 +2,7 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -36,25 +36,54 @@ pub fn check_directory(directory: &Path) -> io::Result<PathBuf> {
     if !resolved.is_dir() {
         return Err(io::Error::other("the key path must be a directory"));
     }
-    if let Ok(output) = Command::new("git")
-        .current_dir(&resolved)
-        .args(["rev-parse", "--is-inside-work-tree", "--is-bare-repository"])
-        .output()
-        && output.status.success()
-        && output
-            .stdout
-            .split(|&byte| byte == b'\n')
-            .any(|line| line == b"true")
-    {
-        return Err(io::Error::other(
-            "the key directory is inside a Git repository",
-        ));
-    }
+    reject_git_repository(&resolved)?;
     if missing.is_empty() {
         require_private(&resolved)?;
     }
     resolved.extend(missing.into_iter().rev());
     Ok(resolved)
+}
+
+fn reject_git_repository(directory: &Path) -> io::Result<()> {
+    let mut git = Command::new("git");
+    for (name, _) in env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let Ok(output) = git
+        .current_dir(directory)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .args(["rev-parse", "--is-inside-work-tree", "--is-bare-repository"])
+        .output()
+    else {
+        return Ok(());
+    };
+    if output.status.success() {
+        if output
+            .stdout
+            .split(|&byte| byte == b'\n')
+            .any(|line| line == b"true")
+        {
+            return Err(io::Error::other(
+                "the key directory is inside a Git repository",
+            ));
+        }
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut lines = stderr.trim().lines();
+        if let Some(first) = lines.next()
+            && (!first.starts_with("fatal: not a git repository") || lines.any(|line| {
+                line != "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set)."
+            }))
+        {
+            return Err(io::Error::other(
+                "Git could not decide whether the key directory is inside a repository",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn reject_git_ancestors(path: &Path) -> io::Result<()> {
@@ -108,11 +137,49 @@ pub fn read_seed(path: &Path) -> io::Result<SigningKey> {
     }
     require_private(path)?;
     let text = Zeroizing::new(fs::read_to_string(path)?);
-    let mut seed = Zeroizing::new([0; 32]);
-    if STANDARD.decode_slice(text.trim(), seed.as_mut()).ok() != Some(seed.len()) {
-        return Err(io::Error::other("invalid Ed25519 seed file"));
-    }
+    let seed = decode_seed(&text).ok_or_else(|| io::Error::other("invalid Ed25519 seed file"))?;
     Ok(SigningKey::from_bytes(&seed))
+}
+
+pub fn decode_seed(text: &str) -> Option<Zeroizing<[u8; 32]>> {
+    let mut seed = Zeroizing::new([0; 32]);
+    (STANDARD.decode_slice(text.trim(), seed.as_mut()).ok() == Some(seed.len())).then_some(seed)
+}
+
+pub fn reject_seed_match(directories: &[&Path], public: &[u8; 32]) -> io::Result<()> {
+    let configured = env::var_os("KS_REGISTRY_KEYS_DIR").filter(|path| !path.is_empty());
+    for directory in directories
+        .iter()
+        .copied()
+        .chain(configured.as_deref().map(Path::new))
+    {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if !path.extension().is_some_and(|ext| ext == "seed") {
+                continue;
+            }
+            match fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            }
+            let text = match fs::read_to_string(path) {
+                Ok(text) => Zeroizing::new(text),
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
+                Err(error) => return Err(error),
+            };
+            if decode_seed(&text).is_some_and(|seed| &*seed == public) {
+                return Err(io::Error::other("the public key looks like a seed"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn pending(path: &Path, text: &str) -> io::Result<tempfile::NamedTempFile> {
@@ -137,6 +204,13 @@ pub fn write_new(path: &Path, text: &str) -> io::Result<()> {
 }
 
 pub fn write_key_pair(directory: &Path, id: &str) -> io::Result<String> {
+    let mut seed = Zeroizing::new([0; 32]);
+    getrandom::getrandom(seed.as_mut())
+        .map_err(|_| io::Error::other("OS randomness is unavailable"))?;
+    persist_key_pair(directory, id, &SigningKey::from_bytes(&seed))
+}
+
+fn persist_key_pair(directory: &Path, id: &str, signing_key: &SigningKey) -> io::Result<String> {
     require_private(directory)?;
     let seed_path = directory.join(format!("{id}.seed"));
     let public_path = directory.join(format!("{id}.pub"));
@@ -153,11 +227,12 @@ pub fn write_key_pair(directory: &Path, id: &str) -> io::Result<String> {
         }
     }
 
-    let mut seed = Zeroizing::new([0; 32]);
-    getrandom::getrandom(seed.as_mut())
-        .map_err(|_| io::Error::other("OS randomness is unavailable"))?;
-    let signing_key = SigningKey::from_bytes(&seed);
-    let public = STANDARD.encode(signing_key.verifying_key().as_bytes());
+    let verifying_key = signing_key.verifying_key();
+    if verifying_key.as_bytes() == signing_key.as_bytes() {
+        return Err(io::Error::other("the public key looks like a seed"));
+    }
+    reject_seed_match(&[directory], verifying_key.as_bytes())?;
+    let public = STANDARD.encode(verifying_key.as_bytes());
 
     let encoded_seed = Zeroizing::new(STANDARD.encode(signing_key.as_bytes()));
     let seed_file = pending(&seed_path, &encoded_seed)?;
@@ -177,8 +252,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    #[test]
-    fn key_pair_is_private_and_never_overwrites_either_file() {
+    fn private_directory() -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();
         assert!(
             directory
@@ -192,6 +266,28 @@ mod tests {
                 })
         );
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
+
+    #[test]
+    fn rejects_a_generated_public_key_matching_a_seed_before_writing() {
+        let directory = private_directory();
+        let path = directory.path();
+        let key = SigningKey::from_bytes(&[17; 32]);
+        fs::write(
+            path.join("other.seed"),
+            STANDARD.encode(key.verifying_key().as_bytes()),
+        )
+        .unwrap();
+        let error = persist_key_pair(path, "new", &key).unwrap_err();
+        assert_eq!(error.to_string(), "the public key looks like a seed");
+        assert!(!path.join("new.seed").exists());
+        assert!(!path.join("new.pub").exists());
+    }
+
+    #[test]
+    fn key_pair_is_private_and_never_overwrites_either_file() {
+        let directory = private_directory();
         let path = directory.path();
         let public = write_key_pair(path, "example").unwrap();
         let seed_path = path.join("example.seed");

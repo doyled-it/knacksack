@@ -31,6 +31,7 @@ fi
 grep -F "registry-tools: $KS_REGISTRY_TOOLS" refusal.out
 grep -F "jq: $KS_JQ" refusal.out
 grep -F "wrangler: $KS_WRANGLER" refusal.out
+grep -F "git: $(command -v git)" refusal.out
 grep -F 'type staging to continue' refusal.out
 test ! -e "$KS_REGISTRY_KEYS_DIR"
 test ! -e "$WRANGLER_LOG"
@@ -49,6 +50,15 @@ expected_hash=$(shasum -a 256 < "$directory/staging-online-1.seed" | cut -d ' ' 
 printf '%s\n' secret put ONLINE_KEY_SEED --env staging "$expected_hash" > wrangler.expected
 diff -u wrangler.expected "$WRANGLER_LOG"
 grep -F 'secret put ONLINE_KEY_SEED --env staging <' init.out
+
+cp "$directory/staging-root.pub" tagged.pub
+sed 's/^ed25519-public://' tagged.pub > "$directory/staging-root.pub"
+if printf 'staging\n' | sh "$ceremony" rotate-online staging > legacy-public.out 2>&1; then
+    echo 'Expected the legacy public file to require a marker' >&2
+    exit 1
+fi
+grep -F 'this is either a seed or a public key file from an older version of the tool without the ed25519-public: marker; public keys must start with ed25519-public:' legacy-public.out
+mv tagged.pub "$directory/staging-root.pub"
 
 printf 'production\n' | sh "$ceremony" init production > production.out 2>&1
 diff -u wrangler.expected "$WRANGLER_LOG"
@@ -126,6 +136,11 @@ grep -F 'No unexpired online keys remain' expired-resign.out
 printf 'staging\n' | KS_REGISTRY_KEYS_DIR="$scratch/expired" sh "$ceremony" rotate-online staging > expired-rotate.out 2>&1
 grep -F 'keys.json expired at' expired-rotate.out
 "$KS_JQ" -e '.serial == 2 and [.keys[].key_id] == ["staging-online-2"]' "$scratch/expired/staging/keys.json"
+
+fixture_list expired-revoke staging-online-1 -181 -61 -1 > expired-revoke-setup.out
+printf 'staging\n' | KS_REGISTRY_KEYS_DIR="$scratch/expired-revoke" sh "$ceremony" revoke-online staging --key-id staging-online-1 > expired-revoke.out 2>&1
+grep -F 'keys.json expired at' expired-revoke.out
+"$KS_JQ" -e '.serial == 2 and [.keys[].key_id] == ["staging-online-2"]' "$scratch/expired-revoke/staging/keys.json"
 
 for seed_file in ./*/*/*.seed; do
     if grep -qF -f "$seed_file" ./*.out "$WRANGLER_LOG"; then

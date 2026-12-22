@@ -51,6 +51,7 @@ fn command(dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_registry-tools"));
     command
         .current_dir(dir)
+        .env_remove("KS_REGISTRY_KEYS_DIR")
         .env_remove("KS_REGISTRY_TOOLS_TEST_CLOCK");
     command
 }
@@ -174,6 +175,58 @@ fn gen_key_refuses_bare_git_repositories() {
     let out = dir.path().join("bare/keys");
     rejected(&generate(dir.path(), &out, "root1"), "Git repository");
     assert!(!out.exists());
+}
+
+#[test]
+fn git_probe_uses_the_checked_directory_and_ignores_inherited_git_settings() {
+    let dir = scratch();
+    let result = Command::new("git")
+        .current_dir(dir.path())
+        .args(["init", "--bare", "--template=", "bare"])
+        .output()
+        .unwrap();
+    success(&result);
+    let probe = |out: &str, git_dir: &Path| {
+        command(dir.path())
+            .env("GIT_DIR", git_dir)
+            .args(["check-key-dir", "--out", out])
+            .output()
+            .unwrap()
+    };
+    success(&probe("outside", &dir.path().join("bare")));
+    rejected(
+        &probe("bare/keys", &dir.path().join("elsewhere")),
+        "inside a Git repository",
+    );
+}
+
+#[test]
+fn git_probe_refuses_errors_but_accepts_an_absent_git_binary() {
+    let dir = scratch();
+    let git = dir.path().join("git");
+    let probe = || {
+        command(dir.path())
+            .env("PATH", dir.path())
+            .env("GIT_TEST_SENTINEL", "inherited")
+            .args(["check-key-dir", "--out", "keys"])
+            .output()
+            .unwrap()
+    };
+    success(&probe());
+    for error in [
+        "fatal: detected dubious ownership",
+        "fatal: invalid gitfile",
+    ] {
+        fs::write(
+            &git,
+            format!("#!/bin/sh\nprintf '%s\\n' '{error}' >&2\nexit 128\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+        rejected(&probe(), "Git could not decide");
+    }
+    fs::write(&git, "#!/bin/sh\nif [ -n \"${GIT_TEST_SENTINEL:-}\" ] || read -r line; then\n  echo 'unexpected Git probe input' >&2\nelse\n  echo 'fatal: not a git repository (or any of the parent directories): .git' >&2\nfi\nexit 128\n").unwrap();
+    success(&probe());
 }
 
 #[test]
@@ -436,6 +489,22 @@ fn sign_one(
     not_before: &str,
     serial_mode: &[&str],
 ) -> Output {
+    sign_one_with(
+        &mut command(dir),
+        serial,
+        public_file,
+        not_before,
+        serial_mode,
+    )
+}
+
+fn sign_one_with(
+    command: &mut Command,
+    serial: &str,
+    public_file: &str,
+    not_before: &str,
+    serial_mode: &[&str],
+) -> Output {
     let entry = format!("online:{public_file}:{not_before}:{ONLINE_END}");
     let mut args = vec![
         "sign-keys",
@@ -455,7 +524,11 @@ fn sign_one(
         "keys.json",
     ];
     args.extend(serial_mode);
-    run(dir, &args)
+    command
+        .env("KS_REGISTRY_TOOLS_TEST_CLOCK", "1")
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -466,7 +539,10 @@ fn refuses_bare_or_mislabeled_seed_material_as_public_keys() {
         let (seed, _) = fixture(dir.path(), "test", byte);
         fs::copy(dir.path().join("test.seed"), dir.path().join("x.bak")).unwrap();
         let result = sign_one(dir.path(), "1", "x.bak", NOW, &["--initial"]);
-        rejected(&result, "looks like a seed");
+        rejected(
+            &result,
+            "this is either a seed or a public key file from an older version of the tool without the ed25519-public: marker; public keys must start with ed25519-public:",
+        );
         no_seed(&result, &seed);
         assert!(!dir.path().join("keys.json").exists());
     }
@@ -483,6 +559,35 @@ fn refuses_bare_or_mislabeled_seed_material_as_public_keys() {
     let result = sign_one(dir.path(), "1", "root-mislabeled.pub", NOW, &["--initial"]);
     rejected(&result, "looks like a seed");
     no_seed(&result, &root_seed);
+}
+
+#[test]
+fn refuses_tagged_seed_copies_from_either_key_directory() {
+    let dir = scratch();
+    let other_dir = scratch();
+    fixture(dir.path(), "root", 17);
+    for (source, env_dir) in [
+        (dir.path(), None),
+        (other_dir.path(), Some(other_dir.path())),
+    ] {
+        let (seed, _) = fixture(source, "online", 3);
+        // This fixture can pass public-key parsing until it is compared with the seed.
+        assert!(knacksack_index::registry::decode_public_key(&seed).is_some());
+        fs::write(
+            dir.path().join("copied.pub"),
+            format!("ed25519-public:{seed}"),
+        )
+        .unwrap();
+        let mut command = command(dir.path());
+        if let Some(env_dir) = env_dir {
+            command.env("KS_REGISTRY_KEYS_DIR", env_dir);
+        }
+        let result = sign_one_with(&mut command, "1", "copied.pub", NOW, &["--initial"]);
+        rejected(&result, "looks like a seed");
+        no_seed(&result, &seed);
+        assert!(!dir.path().join("keys.json").exists());
+        fs::remove_file(source.join("online.seed")).unwrap();
+    }
 }
 
 #[test]

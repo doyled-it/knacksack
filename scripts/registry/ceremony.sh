@@ -42,8 +42,9 @@ esac
 registry_tools=$(command -v "${KS_REGISTRY_TOOLS:-registry-tools}") || registry_tools=
 jq_bin=$(command -v "${KS_JQ:-jq}") || jq_bin=
 wrangler_bin=$(command -v "${KS_WRANGLER:-wrangler}") || wrangler_bin=
-printf 'registry-tools: %s\njq: %s\nwrangler: %s\n' \
-    "${registry_tools:-unavailable}" "${jq_bin:-unavailable}" "${wrangler_bin:-unavailable}"
+git_bin=$(command -v git) || git_bin=
+printf 'registry-tools: %s\njq: %s\nwrangler: %s\ngit: %s\n' \
+    "${registry_tools:-unavailable}" "${jq_bin:-unavailable}" "${wrangler_bin:-unavailable}" "${git_bin:-unavailable}"
 
 [ -n "$registry_tools" ] || fail 'registry-tools was not found.'
 [ -n "${KS_REGISTRY_KEYS_DIR:-}" ] || fail 'Set KS_REGISTRY_KEYS_DIR to a private directory outside Git.'
@@ -68,7 +69,7 @@ public_key() {
     value=$(cat "$1") || fail 'Could not read a public key file.'
     case "$value" in
         ed25519-public:*) printf '%s\n' "${value#ed25519-public:}" ;;
-        *) fail 'The public key file looks like a seed. Use a tagged ed25519-public file.' ;;
+        *) fail 'this is either a seed or a public key file from an older version of the tool without the ed25519-public: marker; public keys must start with ed25519-public:' ;;
     esac
 }
 upload_command() {
@@ -106,11 +107,7 @@ case "$action" in
         esac
         pin=$(public_key "$directory/$root.pub")
         status=0
-        case "$action" in
-            resign-keys|rotate-online) set -- --allow-expired ;;
-            *) set -- ;;
-        esac
-        "$registry_tools" verify-keys --root "$root:$pin" --file "$keys" "$@" || status=$?
+        "$registry_tools" verify-keys --root "$root:$pin" --file "$keys" --allow-expired || status=$?
         [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || fail 'The current keys.json did not verify.'
         epoch=$(date -u +%s)
         # shellcheck disable=SC2016

@@ -278,7 +278,7 @@ fn pair(value: &str) -> Result<(String, &str)> {
     Ok((key_id(id)?, tail))
 }
 
-fn online_key(value: &str, root_seed: &str) -> Result<OnlineKey> {
+fn online_key(value: &str, root_seed: &[u8; 32]) -> Result<OnlineKey> {
     let (key_id, rest) = pair(value)?;
     // UTC timestamps each have 20 bytes and contain colons themselves.
     let (file, times) = rest
@@ -303,7 +303,7 @@ fn online_key(value: &str, root_seed: &str) -> Result<OnlineKey> {
     })
 }
 
-fn read_public(path: &Path, root_seed: Option<&str>) -> Result<String> {
+fn read_public(path: &Path, root_seed: Option<&[u8; 32]>) -> Result<String> {
     const SEED_LIKE: &str = "the file looks like a seed; use a tagged ed25519-public file";
     if path.extension().is_some_and(|ext| ext == "seed") {
         return Err(SEED_LIKE.into());
@@ -312,9 +312,29 @@ fn read_public(path: &Path, root_seed: Option<&str>) -> Result<String> {
     let value = text
         .trim()
         .strip_prefix(key_files::PUBLIC_PREFIX)
-        .ok_or(SEED_LIKE)?;
-    if root_seed == Some(value) {
-        return Err(SEED_LIKE.into());
+        .ok_or("this is either a seed or a public key file from an older version of the tool without the ed25519-public: marker; public keys must start with ed25519-public:")?;
+    if let Some(root_seed) = root_seed
+        && let Some(bytes) = key_files::decode_seed(value)
+    {
+        if root_seed == &*bytes {
+            return Err(SEED_LIKE.into());
+        }
+        let file = path.canonicalize()?;
+        let resolved = file
+            .parent()
+            .ok_or("could not locate the public key directory")?;
+        let supplied = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        let directories = [resolved, supplied.as_path()];
+        let directories = if resolved == supplied {
+            &directories[..1]
+        } else {
+            &directories[..]
+        };
+        key_files::reject_seed_match(directories, &bytes)?;
     }
     if decode_public_key(value).is_none() {
         return Err("invalid public key file".into());
@@ -342,11 +362,10 @@ fn sign_keys(args: SignKeysArgs) -> Result<()> {
     }
     let root = key_files::read_seed(&args.root_seed)?;
     check_serial(&args, root.verifying_key(), now)?;
-    let root_seed = Zeroizing::new(STANDARD.encode(root.as_bytes()));
     let mut keys = args
         .online
         .iter()
-        .map(|value| online_key(value, &root_seed))
+        .map(|value| online_key(value, root.as_bytes()))
         .collect::<Result<Vec<_>>>()?;
     for key in &keys {
         if key.not_after > args.expires_at {
