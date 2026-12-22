@@ -291,6 +291,8 @@ fn internal_address_guard_requires_an_explicit_matching_literal() {
 fn environment_keeps_only_base_and_declared_names() {
     let base = [
         "PATH",
+        #[cfg(target_os = "macos")]
+        "DEVELOPER_DIR",
         "HOME",
         "USER",
         "LOGNAME",
@@ -439,6 +441,7 @@ fn context() -> Context {
         plugin_dir: Some("/packages/example".into()),
         state_tmp: "/state/part-tmp".into(),
         path: Some("test-path".into()),
+        developer_dir: None,
     }
 }
 
@@ -492,6 +495,7 @@ fn shebang_inference_only_considers_read_only_plugin_files() {
         (plugin.join("hooks/outside-link"), cwd.as_path(), false),
         (cwd.join("start"), cwd.as_path(), false),
         (cwd.join("start"), plugin, true),
+        (plugin.join("hooks/start"), plugin.parent().unwrap(), true),
         (PathBuf::from("/outside/start"), plugin, false),
     ] {
         assert_eq!(
@@ -515,13 +519,14 @@ fn macos_runtime_helpers_use_exact_exec_and_config_rules() {
     const RESOURCES: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/Resources";
     const PYTHON: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/bin/python3";
     const CONFIG: &str = "/opt/homebrew/etc/openssl@4/openssl.cnf";
+    const OVERRIDE_PYTHON: &str = "/Applications/Alternate.app/Contents/Developer/usr/bin/python3";
 
-    struct Runtime;
+    struct Runtime(std::cell::Cell<usize>);
     impl Resolver for Runtime {
         fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
             match path.to_str()? {
                 "/developer/usr/bin/python3" => Some(PYTHON.into()),
-                "/usr/bin/python3" | APP | CONFIG => Some(path.to_owned()),
+                "/usr/bin/python3" | APP | CONFIG | OVERRIDE_PYTHON => Some(path.to_owned()),
                 _ => None,
             }
         }
@@ -546,17 +551,23 @@ fn macos_runtime_helpers_use_exact_exec_and_config_rules() {
             path.file_name() == Some(OsStr::new("openssl.cnf"))
         }
         fn is_regular_executable(&self, path: &Path) -> bool {
-            path == Path::new(PYTHON) || path == Path::new(APP)
+            [PYTHON, APP, OVERRIDE_PYTHON]
+                .iter()
+                .any(|tool| path == Path::new(tool))
         }
-        fn developer_dir(&self) -> Option<PathBuf> {
+        fn read_link(&self, path: &Path) -> Option<PathBuf> {
+            assert_eq!(path, Path::new("/var/db/xcode_select_link"));
+            self.0.set(self.0.get() + 1);
             Some("/developer".into())
         }
     }
+    let runtime = Runtime(std::cell::Cell::new(0));
+    let mut ctx = context();
     let resolved = Policy::resolve_for_os(
         &PowerTable::default(),
         "/usr/bin/python3",
-        &context(),
-        &Runtime,
+        &ctx,
+        &runtime,
         vec![],
         Os::Macos,
     )
@@ -578,6 +589,32 @@ fn macos_runtime_helpers_use_exact_exec_and_config_rules() {
             .contains("(allow file-read* (literal (param \"F0\")))")
     );
     assert!(seatbelt.params.contains(&("F0".into(), CONFIG.into())));
+    assert_eq!(runtime.0.get(), 1);
+
+    for developer_dir in [
+        "/Applications/Alternate.app",
+        "/Applications/Alternate.app/Contents/Developer",
+    ] {
+        ctx.developer_dir = Some(developer_dir.into());
+        let override_policy = Policy::resolve_for_os(
+            &PowerTable::default(),
+            "/usr/bin/python3",
+            &ctx,
+            &runtime,
+            vec![],
+            Os::Macos,
+        )
+        .unwrap();
+        assert_eq!(
+            override_policy.exec,
+            [OVERRIDE_PYTHON, "/usr/bin/python3"].map(PathBuf::from)
+        );
+        assert_eq!(
+            runtime.0.get(),
+            1,
+            "the override bypasses the selection link"
+        );
+    }
 }
 
 #[test]
@@ -1114,6 +1151,7 @@ fn seatbelt_macos_smoke() {
         plugin_dir: Some(read.clone()),
         state_tmp: temp,
         path: None,
+        developer_dir: None,
     };
     let launch = |program: &str, args: &[&OsStr], programs: &[&str]| {
         let table = PowerTable::canonical(

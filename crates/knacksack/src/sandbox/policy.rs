@@ -75,6 +75,8 @@ pub struct Context {
     pub state_tmp: PathBuf,
     /// Agent PATH used to find executable names.
     pub path: Option<OsString>,
+    /// Agent override for the active macOS developer tools.
+    pub developer_dir: Option<PathBuf>,
 }
 
 /// Filesystem and executable lookup supplied by the launcher.
@@ -97,7 +99,7 @@ pub trait Resolver {
         false
     }
 
-    fn developer_dir(&self) -> Option<PathBuf> {
+    fn read_link(&self, _path: &Path) -> Option<PathBuf> {
         None
     }
 }
@@ -242,7 +244,8 @@ impl Policy {
 
         let mut read_files = Vec::new();
         if os == Os::Macos {
-            let (programs, developer_reads) = developer_tools(&exec, resolver);
+            let (programs, developer_reads) =
+                developer_tools(&exec, ctx.developer_dir.as_deref(), resolver);
             exec.extend(programs);
             read.extend(developer_reads);
             let helpers = exec
@@ -304,7 +307,7 @@ pub(super) fn can_infer_shebang(
         return false;
     };
     candidate.starts_with(&plugin)
-        && (cwd == plugin || !candidate.starts_with(cwd))
+        && (cwd == plugin || !cwd.starts_with(&plugin) || !candidate.starts_with(cwd))
         && !write.iter().any(|root| candidate.starts_with(root))
 }
 
@@ -434,7 +437,30 @@ fn install_prefix<'a>(path: &'a Path, home: &Path, canonical_home: &Path) -> Opt
 
 const CLT: &str = "/Library/Developer/CommandLineTools";
 
-fn developer_tools(exec: &[PathBuf], resolver: &dyn Resolver) -> (Vec<PathBuf>, Vec<PathBuf>) {
+fn selected_developer_dir(override_dir: Option<&Path>, resolver: &dyn Resolver) -> Option<PathBuf> {
+    let dir = if let Some(path) = override_dir.filter(|path| !path.as_os_str().is_empty()) {
+        path.to_owned()
+    } else {
+        let selection = Path::new("/var/db/xcode_select_link");
+        let target = resolver.read_link(selection)?;
+        if target.is_absolute() {
+            target
+        } else {
+            resolver.canonicalize(selection)?
+        }
+    };
+    if dir.extension() == Some(OsStr::new("app")) {
+        Some(dir.join("Contents/Developer"))
+    } else {
+        Some(dir)
+    }
+}
+
+fn developer_tools(
+    exec: &[PathBuf],
+    override_dir: Option<&Path>,
+    resolver: &dyn Resolver,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let shims: Vec<_> = exec
         .iter()
         .filter_map(|path| {
@@ -448,7 +474,7 @@ fn developer_tools(exec: &[PathBuf], resolver: &dyn Resolver) -> (Vec<PathBuf>, 
     }
     let roots = sorted_unique(
         std::iter::once(PathBuf::from(CLT))
-            .chain(resolver.developer_dir())
+            .chain(selected_developer_dir(override_dir, resolver))
             .collect(),
     );
     let mut programs = Vec::new();
