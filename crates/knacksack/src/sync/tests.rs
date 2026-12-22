@@ -2688,7 +2688,13 @@ fn interrupted_recovering_hook_resumes_exact_evidence_without_a_second_prompt() 
     let hook_id = &package.codex_hook_ids[0];
     assert_eq!(
         entries,
-        json!([{"scope":"global","plugin":package.plugin_key,"hook":hook_id,"checksum":package.store_checksum}])
+        json!([{
+            "scope": "global",
+            "plugin": package.plugin_key,
+            "hook": hook_id,
+            "checksum": package.store_checksum,
+            "fingerprint": package.fingerprint
+        }])
     );
     let hook = json!({"key":format!("{}:{hook_id}", package.plugin_key),"pluginId":package.plugin_key,"source":"plugin","sourcePath":cache.join("hooks/hooks.json"),"handlerType":"command","command":"echo fixture","trustStatus":"untrusted","currentHash":format!("sha256:{}/sha256:{}", "1".repeat(64), "2".repeat(64))});
     let reply = json!({"id":2,"result":{"data":[{"hooks":[hook]}]}});

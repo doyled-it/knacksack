@@ -23,7 +23,9 @@ profile.
 ### macOS
 
 Seatbelt applies limits to files, direct program execution and outbound
-connections. With an empty network declaration it denies outbound connections.
+connections. It restricts executable launches to individually allowed paths,
+including the resolved paths of declared programs. With an empty network
+declaration it denies outbound connections.
 With declared hosts it allows the command to reach a local HTTP proxy that
 checks the destination. A client must honor the proxy settings to reach those
 hosts. The launcher filters the environment before starting the command.
@@ -38,10 +40,9 @@ UDP, raw sockets and pathname Unix sockets remain available. ABI 6 scopes
 abstract Unix sockets and signals. A program started by code within the part
 inherits the sandbox. The launcher filters the environment before execution.
 
-The executable allowlist limits direct starts. An allowed interpreter can
-execute code it can read, including code loaded from a file or memory. The
-same filesystem and network rules continue to apply. This distinction applies
-to both Linux and macOS.
+Landlock restricts direct starts to allowed executable paths. An allowed
+interpreter can execute code it can read, including code loaded from a file or
+memory. The same filesystem and network rules continue to apply.
 
 Linux adds rules only for declared filesystem paths that exist at launch.
 Declare an existing writable parent to create new entries. Rules add grants,
@@ -87,8 +88,9 @@ the status comes from the program or the system sandbox launcher.
   the home directory and its ancestors. The working directory grant lets the
   part list its immediate entry names.
   Each entry needs separate grants for contents and metadata.
-- Sandboxed HTTPS clients on macOS cannot read CA certificates from the
-  keychain. Use a CA bundle the part can read when it needs a custom CA.
+- Sandboxed HTTPS clients on macOS can fail to verify certificates that only
+  the system keychain trusts. The runtime proof did not verify this.
+  Use a CA bundle the part can read when it needs a custom CA.
 - The launcher keeps the base environment and allowlisted agent variables.
   Declare each `CLAUDE_PLUGIN_OPTION_<KEY>` the part reads. Existing open file
   descriptors stay open across execution. The part can keep using the access
@@ -117,7 +119,12 @@ new or changed commands unwrapped for that run. Run `ks sync` from an
 environment that can start the sandbox to rebuild those commands.
 
 `ks sync --no-sandbox` builds without wrappers for the scope. Run plain
-`ks sync` to restore them on a supported system.
+`ks sync` to restore them on a supported system. When either change replaces
+hook trust managed by ks for Codex, sync asks for fresh confirmation before
+switching the installation. An unattended run keeps the current generation
+and warns when only that review is pending. Repeat the same command with
+`--trust` to accept the grants without a prompt. Restart the affected agents
+after sync switches the generation.
 
 ## Reading JSON
 
@@ -131,9 +138,12 @@ The `net` limit is unenforced for that connection.
 The limit tokens are `fs`, `exec`, `env`, `net`, `udp`, `unix_sockets`,
 `truncate` and `exec_ceiling`. These refer to file access, direct program
 starts, inherited environment, network access, UDP, pathname Unix sockets,
-file truncation, and indirect code execution respectively. A null reason means the state needs no extra
-explanation. Other reason tokens are `disabled`, `probe_failed`, `no_landlock`, `wrapped_without_landlock`,
-`no_seatbelt`, `unsupported_platform`, `no_table`, `agent_launch`, `agent_does_not_run`,
+file truncation, and indirect program execution, respectively. The
+`exec_ceiling` token appears only on Linux, where Landlock restricts direct
+program starts. A null reason means the state needs no extra explanation.
+Other reason tokens are `disabled`, `probe_failed`, `no_landlock`,
+`wrapped_without_landlock`, `no_seatbelt`, `wrapped_without_seatbelt`,
+`unsupported_platform`, `no_table`, `agent_launch`, `agent_does_not_run`,
 `user_config_in_encoded_command`, `command_form_unavailable`,
 `installed_unwrapped`, `linux_host_allowlist` and `linux_tcp_unavailable`.
 Registry-only info can show a declaration without a local command definition.

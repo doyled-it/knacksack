@@ -17,7 +17,6 @@ const MACOS_RUNTIME: &[&str] = &[
     "/System",
     "/Library/Apple",
     "/Library/Preferences/Logging",
-    "/Library/Developer/CommandLineTools",
     "/private/etc",
     "/private/var/db/dyld",
     "/private/var/db/timezone",
@@ -74,7 +73,7 @@ pub struct Context {
     pub state_tmp: PathBuf,
     /// Agent PATH used to find executable names.
     pub path: Option<OsString>,
-    /// Agent override for the active macOS developer tools.
+    /// Agent override for selecting the active macOS developer tools.
     pub developer_dir: Option<PathBuf>,
 }
 
@@ -147,6 +146,8 @@ pub struct Policy {
     pub env: Vec<String>,
     /// Whether the policy needs a proxy.
     pub proxy: bool,
+    /// Developer directory to set for the child when a usable root was found.
+    pub(super) developer_dir: Option<PathBuf>,
 }
 
 impl Policy {
@@ -245,17 +246,26 @@ impl Policy {
         }
 
         let mut read_files = Vec::new();
+        let mut developer_dir = None;
         if os == Os::Macos {
-            let (programs, developer_reads) =
-                developer_tools(&exec, ctx.developer_dir.as_deref(), resolver);
-            exec.extend(programs);
-            read.extend(developer_reads);
+            if let Some(tools) = developer_tools(&exec, ctx.developer_dir.as_deref(), resolver) {
+                developer_dir = Some(tools.root);
+                exec.extend(tools.exec);
+                read.extend(tools.read);
+                read_files.extend(tools.read_files);
+            }
+            if developer_dir
+                .as_deref()
+                .is_none_or(|root| root == Path::new(CLT))
+            {
+                read.push(CLT.into());
+            }
             let helpers = exec
                 .iter()
                 .flat_map(|path| framework_helpers(path, resolver))
                 .collect::<Vec<_>>();
             exec.extend(helpers);
-            read_files = openssl_configs(resolver);
+            read_files.extend(openssl_configs(resolver));
         } else if os == Os::Linux {
             exec.extend(
                 LINUX_LOADERS
@@ -276,6 +286,7 @@ impl Policy {
             hosts: sorted_unique(table.net.clone()),
             env: sorted_unique(table.env.clone()),
             proxy: !table.net.is_empty(),
+            developer_dir,
         })
     }
 }
@@ -439,30 +450,36 @@ fn install_prefix<'a>(path: &'a Path, home: &Path, canonical_home: &Path) -> Opt
 
 const CLT: &str = "/Library/Developer/CommandLineTools";
 
-fn selected_developer_dir(override_dir: Option<&Path>, resolver: &dyn Resolver) -> Option<PathBuf> {
-    let dir = if let Some(path) = override_dir.filter(|path| !path.as_os_str().is_empty()) {
-        path.to_owned()
+fn system_developer_dir(resolver: &dyn Resolver) -> Option<PathBuf> {
+    let selection = Path::new("/var/db/xcode_select_link");
+    let target = resolver.read_link(selection)?;
+    if target.is_absolute() {
+        Some(target)
     } else {
-        let selection = Path::new("/var/db/xcode_select_link");
-        let target = resolver.read_link(selection)?;
-        if target.is_absolute() {
-            target
-        } else {
-            resolver.canonicalize(selection)?
-        }
-    };
-    if dir.extension() == Some(OsStr::new("app")) {
-        Some(dir.join("Contents/Developer"))
-    } else {
-        Some(dir)
+        resolver.canonicalize(selection)
     }
+}
+
+fn developer_root(dir: PathBuf) -> PathBuf {
+    if dir.extension() == Some(OsStr::new("app")) {
+        dir.join("Contents/Developer")
+    } else {
+        dir
+    }
+}
+
+struct DeveloperTools {
+    root: PathBuf,
+    exec: Vec<PathBuf>,
+    read: Vec<PathBuf>,
+    read_files: Vec<PathBuf>,
 }
 
 fn developer_tools(
     exec: &[PathBuf],
     override_dir: Option<&Path>,
     resolver: &dyn Resolver,
-) -> (Vec<PathBuf>, Vec<PathBuf>) {
+) -> Option<DeveloperTools> {
     let shims: Vec<_> = exec
         .iter()
         .filter_map(|path| {
@@ -472,43 +489,81 @@ fn developer_tools(
         })
         .collect();
     if shims.is_empty() {
-        return (Vec::new(), Vec::new());
+        return None;
     }
-    let roots = sorted_unique(
-        std::iter::once(PathBuf::from(CLT))
-            .chain(selected_developer_dir(override_dir, resolver))
-            .collect(),
-    );
-    let mut programs = Vec::new();
+    override_dir
+        .map(Path::to_owned)
+        .into_iter()
+        .chain(std::iter::once_with(|| system_developer_dir(resolver)).flatten())
+        .chain(std::iter::once(CLT.into()))
+        .map(developer_root)
+        .find_map(|root| developer_tools_at(root, &shims, resolver))
+}
+
+fn developer_tools_at(
+    root: PathBuf,
+    shims: &[&OsStr],
+    resolver: &dyn Resolver,
+) -> Option<DeveloperTools> {
+    if !valid_rooted_path(&root) || root == Path::new("/") {
+        return None;
+    }
+    let root = resolver.canonicalize(&root)?;
+    if !valid_rooted_path(&root) || root == Path::new("/") {
+        return None;
+    }
+    let shim_bin = root.join("usr/bin");
+    let bin = resolver.canonicalize(&shim_bin)?;
+    if !valid_rooted_path(&bin) || bin == Path::new("/") {
+        return None;
+    }
+    let mut exec = Vec::new();
     let mut read = Vec::new();
-    for root in roots {
-        if !valid_rooted_path(&root) || root == Path::new("/") {
-            continue;
-        }
-        let bin = root.join("usr/bin");
-        for name in &shims {
-            if let Some(tool) = resolver.canonicalize(&bin.join(name))
-                && valid_rooted_path(&tool)
-                && resolver.is_regular_executable(&tool)
-            {
-                read.push(bin.clone());
-                if let Some(version) = framework_version(&tool) {
-                    read.push(version.to_owned());
+    let mut read_files = Vec::new();
+    for name in shims {
+        if let Some(tool) = canonical_executable(&bin.join(name), resolver) {
+            if let Some(version) = framework_version(&tool) {
+                read.push(version.to_owned());
+            } else if !tool.starts_with(&bin) {
+                let parent = tool.parent().expect("an executable has a parent");
+                if parent != root && parent.starts_with(&root) {
+                    read.push(parent.to_owned());
+                } else {
+                    read_files.push(tool.clone());
                 }
-                programs.push(tool);
-                if *name == OsStr::new("python3") {
-                    let app = root.join("Library/Frameworks/Python3.framework/Versions/Current/Resources/Python.app/Contents/MacOS/Python");
-                    if let Some(app) = resolver.canonicalize(&app)
-                        && valid_rooted_path(&app)
-                        && resolver.is_regular_executable(&app)
-                    {
-                        programs.push(app);
-                    }
+            }
+            exec.push(tool);
+            if *name == OsStr::new("python3") {
+                let app = root.join("Library/Frameworks/Python3.framework/Versions/Current/Resources/Python.app/Contents/MacOS/Python");
+                if let Some(app) = canonical_executable(&app, resolver) {
+                    exec.push(app);
                 }
             }
         }
     }
-    (programs, read)
+    // Command Line Tools can service an Apple shim without a bundled xcrun.
+    let xcrun = shim_bin.join("xcrun");
+    if exec.is_empty() && !resolver.is_file(&xcrun) {
+        return None;
+    }
+    if let Some(resolved_xcrun) = canonical_executable(&xcrun, resolver) {
+        // The Apple shim invokes the usr/bin spelling even when it is a symlink.
+        read_files.extend([xcrun.clone(), resolved_xcrun.clone()]);
+        exec.extend([xcrun, resolved_xcrun]);
+    }
+    read.push(bin);
+    Some(DeveloperTools {
+        root,
+        exec,
+        read,
+        read_files,
+    })
+}
+
+fn canonical_executable(path: &Path, resolver: &dyn Resolver) -> Option<PathBuf> {
+    resolver
+        .canonicalize(path)
+        .filter(|path| valid_rooted_path(path) && resolver.is_regular_executable(path))
 }
 
 fn framework_version(program: &Path) -> Option<&Path> {

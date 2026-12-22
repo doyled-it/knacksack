@@ -2402,6 +2402,7 @@ pub(super) fn prepare(
         }
         let new_target = needs_installation_review(state.owned, &package.name, &package.source);
         let commands = build::commands_after_without(&package.tree, &package.without)?;
+        let fingerprint = package.generation_fingerprint();
         let event_scripts = event_scripts(&commands);
         let source_confirmed = local.source_confirmed(&package.source);
         let version = package.version.as_ref().map(ToString::to_string);
@@ -2447,37 +2448,34 @@ pub(super) fn prepare(
             let source = commands.iter().find(|command| {
                 command.part.kind == approval.kind && command.part.id == approval.id
             });
-            let status = runs_here.then(|| {
-                let run = if package.sandbox.mode == SandboxMode::Off {
-                    Run::Off
-                } else {
-                    Run::On
-                };
-                let launch = if scope.root().is_some()
+            let status = (runs_here
+                && !(scope.root().is_some()
                     && agent == Agent::Codex
-                    && approval.kind == ApprovalKind::Mcp
-                {
-                    SandboxLaunch::NotRun
-                } else {
-                    source
+                    && approval.kind == ApprovalKind::Mcp))
+                .then(|| {
+                    let run = if package.sandbox.mode == SandboxMode::Off {
+                        Run::Off
+                    } else {
+                        Run::On
+                    };
+                    let launch = source
                         .and_then(|command| {
                             command
                                 .sandbox_launch
                                 .iter()
                                 .find(|(target, _)| *target == agent)
                         })
-                        .map_or(SandboxLaunch::Unknown, |(_, launch)| *launch)
-                };
-                PartStatus {
-                    package: package.name.clone(),
-                    agent: agent.as_str().into(),
-                    kind: approval.kind,
-                    id: approval.id.clone(),
-                    run,
-                    launch,
-                    declares_hosts: declaration.as_ref().map(|powers| !powers.net.is_empty()),
-                }
-            });
+                        .map_or(SandboxLaunch::Unknown, |(_, launch)| *launch);
+                    PartStatus {
+                        package: package.name.clone(),
+                        agent: agent.as_str().into(),
+                        kind: approval.kind,
+                        id: approval.id.clone(),
+                        run,
+                        launch,
+                        declares_hosts: declaration.as_ref().map(|powers| !powers.net.is_empty()),
+                    }
+                });
             let grant = if runs_here
                 && agent == Agent::Codex
                 && source.is_some_and(supports_hook_command)
@@ -2487,6 +2485,7 @@ pub(super) fn prepare(
                     plugin: scope.plugin_key(&package.name)?,
                     hook: approval.id.clone(),
                     checksum: package.checksum.clone(),
+                    fingerprint: fingerprint.clone(),
                 })
             } else {
                 None
@@ -2879,12 +2878,18 @@ struct GrantEvidence {
     plugin: String,
     hook: String,
     checksum: Checksum,
+    #[serde(default)]
+    fingerprint: String,
 }
 
 impl GrantEvidence {
     fn committed(&self, owner: &crate::agents::marker::Owner) -> bool {
         let key = format!("{}:{}", self.plugin, self.hook);
-        owner
+        owner.packages.iter().any(|package| {
+            package.plugin_key == self.plugin
+                && package.store_checksum == self.checksum
+                && package.fingerprint == self.fingerprint
+        }) && owner
             .trusted
             .iter()
             .chain(&owner.user_trusted)
@@ -2952,12 +2957,13 @@ impl Evidence {
     pub(super) fn prune(&mut self, scope: &ScopeId, lock: &Lock) -> Result<(), AdapterError> {
         let count = self.entries.len();
         self.entries.retain(|entry| {
-            lock.packages.iter().any(|package| {
-                package.checksum == entry.checksum
-                    && scope
-                        .plugin_key(&package.name)
-                        .is_ok_and(|plugin| plugin == entry.plugin)
-            })
+            !entry.fingerprint.is_empty()
+                && lock.packages.iter().any(|package| {
+                    package.checksum == entry.checksum
+                        && scope
+                            .plugin_key(&package.name)
+                            .is_ok_and(|plugin| plugin == entry.plugin)
+                })
         });
         if self.entries.len() != count || self.foreign {
             self.foreign = false;
@@ -2996,6 +3002,7 @@ impl Evidence {
         self.entries.retain(|entry| {
             wanted.packages.iter().any(|package| {
                 package.checksum == entry.checksum
+                    && package.generation_fingerprint() == entry.fingerprint
                     && scope
                         .plugin_key(&package.name)
                         .is_ok_and(|key| key == entry.plugin)
@@ -3048,14 +3055,26 @@ impl Evidence {
         }
         let mut changed = false;
         for item in observed.pending {
+            let Some(installed) = owned
+                .iter()
+                .flat_map(|owner| &owner.packages)
+                .find(|package| {
+                    package.plugin_key == item.plugin_key
+                        && package.store_checksum == item.store_checksum
+                })
+            else {
+                continue;
+            };
             let entry = GrantEvidence {
                 scope: scope.key().into(),
                 plugin: item.plugin_key.clone(),
                 hook: item.hook.id.clone(),
                 checksum: item.store_checksum.clone(),
+                fingerprint: installed.fingerprint.clone(),
             };
             let package = wanted.packages.iter().find(|package| {
                 package.checksum == entry.checksum
+                    && package.generation_fingerprint() == entry.fingerprint
                     && scope
                         .plugin_key(&package.name)
                         .is_ok_and(|key| key == entry.plugin)
@@ -3100,6 +3119,7 @@ pub(super) fn recovery_warnings(
     needed: &[Needed],
     global: bool,
     raw_hook_ids: bool,
+    no_sandbox: bool,
 ) -> Vec<Diagnostic> {
     let mut packages = BTreeMap::<_, BTreeMap<_, usize>>::new();
     for part in needed {
@@ -3109,7 +3129,10 @@ pub(super) fn recovery_warnings(
             .entry(part.label(raw_hook_ids))
             .or_default() += 1;
     }
-    let sync = Operation::Sync.invocation(global);
+    let mut sync = Operation::Sync.invocation(global);
+    if no_sandbox {
+        sync.push_str(" --no-sandbox");
+    }
     packages.into_iter().map(|(package, hooks)| {
         let labels = hooks.into_iter().map(|(label, count)| {
             if count == 1 { label } else { format!("{label} ({count} hooks)") }
@@ -3377,6 +3400,16 @@ mod tests {
                 Launch::Command,
                 true,
                 "This Linux kernel has no Landlock, so the part runs without ks sandbox limits.",
+            ),
+            (
+                SandboxCapability {
+                    sandbox_exec: false,
+                    ..mac
+                },
+                Run::InstalledWrapped,
+                Launch::Command,
+                true,
+                "This Mac has no sandbox-exec. The installed sandbox launcher cannot start this part.",
             ),
             (
                 windows,
@@ -4580,6 +4613,7 @@ mod tests {
             plugin: first.plugin_key("demo").unwrap(),
             hook: "hooks/hooks.json:session_start:0:0".into(),
             checksum: format!("sha256:{}", "1".repeat(64)).parse().unwrap(),
+            fingerprint: "generation".into(),
         };
         fs::write(
             &path,

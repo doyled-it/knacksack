@@ -400,7 +400,7 @@ esac
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
-    fn doctor_flags_a_found_host_when_the_scope_turns_sandboxing_off() {
+    fn doctor_notes_a_found_host_when_the_scope_turns_sandboxing_off() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         wrapped_fixture(root);
@@ -415,7 +415,7 @@ esac
         let result = command(root)
             .args(["doctor", "--json", "--offline"])
             .assert()
-            .code(1);
+            .success();
         let report: serde_json::Value =
             serde_json::from_slice(&result.get_output().stdout).unwrap();
         let findings = report["findings"].as_array().unwrap();
@@ -428,7 +428,7 @@ esac
             .iter()
             .find(|finding| finding["id"] == "sandbox_observation")
             .unwrap();
-        assert_eq!(observation["severity"], "problem");
+        assert_eq!(observation["severity"], "note");
         assert!(
             observation["causes"][0]
                 .as_str()
@@ -525,9 +525,10 @@ esac
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
-        if sandbox_installed(root).is_none() {
+        let Some(installed) = sandbox_installed(root) else {
             return;
-        }
+        };
+        let original = fs::read(installed.join("hooks/hooks.json")).unwrap();
         let link = root.join("state/bin/ks");
         let doctor = |fix, exit_code: i32| {
             let mut cmd = command(root);
@@ -548,6 +549,15 @@ esac
         assert_eq!(finding["fix"], serde_json::json!(["run `ks sync`"]));
         doctor(true, 0);
         assert!(link.is_file());
+        command(root)
+            .arg("sync")
+            .assert()
+            .success()
+            .stderr(predicates::str::contains("Audited 1 package"));
+        assert_eq!(
+            fs::read(installed.join("hooks/hooks.json")).unwrap(),
+            original
+        );
 
         fs::remove_file(&link).unwrap();
         symlink(root.join("gone"), &link).unwrap();

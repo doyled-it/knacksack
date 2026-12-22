@@ -579,6 +579,8 @@ fn observation_findings(
         |kind, item: &knacksack_index::code::Finding, blocked, activity, blocked_effect| {
             let (severity, effect) = if blocked {
                 (Severity::Note, blocked_effect)
+            } else if status.reason == Some(part::Reason::Disabled) {
+                (Severity::Note, "You turned the sandbox off for this scope.")
             } else {
                 (
                     Severity::Problem,

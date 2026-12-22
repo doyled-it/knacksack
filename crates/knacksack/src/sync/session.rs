@@ -19,7 +19,10 @@ use crate::{
     lock::{Approval, Lock},
     output::diagnostic::Diagnostic,
     resolve::lockgen::paths_match,
-    sandbox::generation::{NotProbed, SandboxMode},
+    sandbox::{
+        generation::{NotProbed, SandboxMode},
+        part::Run,
+    },
     scope::ScopePaths,
 };
 
@@ -198,6 +201,13 @@ impl Stamp {
         (stamp.schema == SCHEMA && stamp.scope == scope.key()).then_some(stamp)
     }
 
+    /// Read installation facts for the same lock, even after a manifest edit.
+    /// An audit still requires the full input checks in `matching`.
+    pub(crate) fn for_lock(session: &Session, lock_bytes: &str) -> Option<Self> {
+        Self::read(&session.stamp_path(), &session.scope)
+            .filter(|stamp| stamp.matches_lock(lock_bytes))
+    }
+
     pub(super) fn matches_lock(&self, bytes: &str) -> bool {
         self.lock_sha256 == digest(bytes)
     }
@@ -259,6 +269,19 @@ impl Stamp {
         self.skipped
             .get(agent.as_str())
             .is_some_and(|skips| skips.contains_key(name))
+    }
+
+    pub(crate) fn probe_failures(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut failed = BTreeMap::<String, BTreeSet<String>>::new();
+        for part in self.sandbox_inputs.iter().flatten() {
+            if part.run == Run::ProbeFailed {
+                failed
+                    .entry(part.agent.clone())
+                    .or_default()
+                    .insert(part.package.clone());
+            }
+        }
+        failed
     }
 
     /// Atomically replace the stamp after a successful full sync.
