@@ -18,6 +18,8 @@ pub(crate) mod launch;
 /// Resolution of declared powers into a launch policy.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) mod policy;
+#[cfg(target_os = "macos")]
+mod proxy;
 /// macOS Seatbelt profiles and launcher arguments.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod seatbelt;

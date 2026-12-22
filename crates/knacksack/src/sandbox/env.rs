@@ -33,7 +33,7 @@ const BASE_ENV: &[&str] = &[
 ];
 
 /// Variables to remove when the proxy is in use.
-#[allow(dead_code)]
+#[cfg(any(target_os = "macos", test))]
 pub const REMOVE_WITH_PROXY: [&str; 2] = ["NO_PROXY", "no_proxy"];
 
 /// Retain base and declared variables, reserving TMPDIR for the launcher.
@@ -61,9 +61,9 @@ pub fn tmpdir_override(state_tmp: &Path) -> (OsString, OsString) {
 }
 
 /// Build the environment overrides needed to use the local HTTP proxy.
-#[allow(dead_code)]
-pub fn proxy_env(port: u16) -> Vec<(String, String)> {
-    let address = format!("http://127.0.0.1:{port}");
+#[cfg(any(target_os = "macos", test))]
+pub fn proxy_env(port: u16, token: &str) -> Vec<(String, String)> {
+    let address = format!("http://ks:{token}@127.0.0.1:{port}");
     [
         "HTTP_PROXY",
         "HTTPS_PROXY",
