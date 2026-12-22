@@ -185,6 +185,10 @@ pub(crate) fn write_prompt<'a>(
             });
         }
     }
+    if groups.is_empty() {
+        return Ok(());
+    }
+    write_line(out, theme, UNVERIFIED, "", "")?;
     let label_groups = groups.len() > 1;
     for group in groups {
         if label_groups {
@@ -201,7 +205,6 @@ pub(crate) fn write_prompt<'a>(
 }
 
 fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Result<()> {
-    write_line(out, theme, UNVERIFIED, "", "")?;
     let Some(part) = group.part else {
         return Ok(());
     };
@@ -222,9 +225,9 @@ fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Res
             .iter()
             .all(|gap| matches!(gap.reason, Reason::FileNotRead | Reason::LimitReached));
     if unread {
-        write_line(out, theme, UNREAD, "", "")?;
+        write_line(out, theme, UNREAD, "  ", "    ")?;
     } else if no_items && findings.unfollowed.is_empty() {
-        return write_line(out, theme, EMPTY, "", "  ");
+        return write_line(out, theme, EMPTY, "  ", "    ");
     }
     for (label, items) in topics {
         if items.is_empty() {
@@ -250,7 +253,7 @@ fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Res
     for package in group.downloads.iter().flatten() {
         let package = field(package, theme);
         let line = format!("{DOWNLOAD_PREFIX} (`{package}`) {DOWNLOAD_SUFFIX}");
-        write_line(out, theme, &line, "", "  ")?;
+        write_line(out, theme, &line, "  ", "    ")?;
     }
     if group.downloads.contains(&None) && !findings.unfollowed.is_empty() {
         let mut counts = BTreeMap::new();
@@ -273,7 +276,7 @@ fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Res
             UNFOLLOWED_SUFFIX_MANY
         };
         let line = format!("{UNFOLLOWED_PREFIX} {total} {suffix} {counts}");
-        write_line(out, theme, &line, "", "  ")?;
+        write_line(out, theme, &line, "  ", "    ")?;
     }
     Ok(())
 }

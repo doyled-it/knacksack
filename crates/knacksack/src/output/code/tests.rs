@@ -112,7 +112,7 @@ fn an_empty_reading_and_an_unavailable_tree_are_distinct() {
     let scan = part(CodeFindings::default(), "hooks.json");
     assert_eq!(
         render(&[("hook", Some(&scan))]),
-        "ks cannot verify this code.\nks found none of these in the code it read.\n"
+        "ks cannot verify this code.\n  ks found none of these in the code it read.\n"
     );
     assert_eq!(render(&[("hook", None)]), "ks cannot verify this code.\n");
 }
@@ -132,7 +132,7 @@ fn an_unread_entry_reports_the_gap() {
     );
     assert_eq!(
         render(&[("hook", Some(&scan))]),
-        "ks cannot verify this code.\nks did not read this code.\nks could not follow 1 place: 1 file it did not read\n"
+        "ks cannot verify this code.\n  ks did not read this code.\n  ks could not follow 1 place: 1 file it did not read\n"
     );
 }
 
@@ -154,7 +154,7 @@ fn a_download_keeps_the_launch_findings_and_replaces_the_gap_counts() {
             "ks cannot verify this code.\n",
             "  contacts: `registry.npmjs.org` .mcp.json:1\n",
             "  starts: `npx` .mcp.json:1\n",
-            "It runs a downloaded package (`pkg@version`) and ks cannot see its code.\n",
+            "  It runs a downloaded package (`pkg@version`) and ks cannot see its code.\n",
         )
     );
     let mut other = scan.clone();
@@ -165,8 +165,8 @@ fn a_download_keeps_the_launch_findings_and_replaces_the_gap_counts() {
             "ks cannot verify this code.\n",
             "  contacts: `registry.npmjs.org` .mcp.json:1\n",
             "  starts: `npx` .mcp.json:1\n",
-            "It runs a downloaded package (`pkg@version`) and ks cannot see its code.\n",
-            "It runs a downloaded package (`xyz@version`) and ks cannot see its code.\n",
+            "  It runs a downloaded package (`pkg@version`) and ks cannot see its code.\n",
+            "  It runs a downloaded package (`xyz@version`) and ks cannot see its code.\n",
         )
     );
 }
@@ -188,7 +188,7 @@ fn reason_counts_replace_places() {
     );
     assert_eq!(
         render(&[("hook", Some(&scan))]),
-        "ks cannot verify this code.\nks could not follow 5 places: 3 commands built at run time, 2 programs it has no reading for\n"
+        "ks cannot verify this code.\n  ks could not follow 5 places: 3 commands built at run time, 2 programs it has no reading for\n"
     );
 }
 
@@ -257,11 +257,10 @@ fn group_equality_ignores_only_part_definition_paths() {
             ("other.sh", Some(&other)),
         ]),
         concat!(
-            "`first.sh`, `second.sh`\n",
             "ks cannot verify this code.\n",
+            "`first.sh`, `second.sh`\n",
             "  starts: `git` a.json:1\n",
             "`other.sh`\n",
-            "ks cannot verify this code.\n",
             "  starts: `git` other.sh:1\n",
         )
     );
@@ -298,7 +297,7 @@ fn parts_that_differ_only_in_evidence_the_prompt_does_not_show_share_one_block()
         concat!(
             "ks cannot verify this code.\n",
             "  starts: `curl` hooks/hooks.sh:2\n",
-            "ks could not follow 1 place: 1 access computed at run time\n",
+            "  ks could not follow 1 place: 1 access computed at run time\n",
         )
     );
 }
