@@ -133,6 +133,14 @@ fn forwards_http_and_strips_proxy_credentials() {
         assert!(head.contains(&format!("Host: {address}\r\n")));
         assert!(!head.to_ascii_lowercase().contains("proxy-authorization"));
         stream
+            .set_read_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        // This origin discards the request if its peer closes the write side.
+        assert!(matches!(
+            stream.read(&mut [0]),
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+        ));
+        stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
             .unwrap();
     });

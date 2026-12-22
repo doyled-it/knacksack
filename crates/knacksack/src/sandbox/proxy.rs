@@ -325,16 +325,14 @@ fn relay(
     let mut to_remote = remote.get_ref().try_clone()?;
     let mut to_client = client.get_ref().try_clone()?;
     thread::scope(|scope| {
-        thread::Builder::new().spawn_scoped(scope, move || {
-            match body {
-                Some(len) => {
-                    let _ = io::copy(&mut client.take(len), &mut to_remote);
-                }
-                None => {
-                    let _ = io::copy(&mut client, &mut to_remote);
-                }
+        thread::Builder::new().spawn_scoped(scope, move || match body {
+            Some(len) => {
+                let _ = io::copy(&mut client.take(len), &mut to_remote);
             }
-            let _ = to_remote.shutdown(Shutdown::Write);
+            None => {
+                let _ = io::copy(&mut client, &mut to_remote);
+                let _ = to_remote.shutdown(Shutdown::Write);
+            }
         })?;
         let _ = io::copy(&mut remote, &mut to_client);
         let _ = to_client.shutdown(if body.is_some() {
