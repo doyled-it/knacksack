@@ -112,6 +112,7 @@ case "$*" in
             exit 1
         fi
         while [ "$1" != --file ]; do shift; done
+        case "$2" in *.partial/_state/.download) ;; *) exit 99 ;; esac
         printf '%s\n' '{"holds":[],"pins":[]}' > "$2"
         ;;
     'secret put KILL_SWITCH '*) test "$(cat)" = 1 ;;
@@ -391,6 +392,22 @@ EOF_INPUT
 
 deploy_cases
 
+with_tty() {
+    python3 -c '
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+with subprocess.Popen(sys.argv[2:], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+    os.close(slave)
+    os.write(master, sys.argv[1].encode())
+    try:
+        output, _ = child.communicate(timeout=20)
+    finally:
+        os.close(master)
+    sys.stdout.buffer.write(output)
+    sys.exit(child.returncode)
+' "$@"
+}
+
 bootstrap_cases() {
     bootstrap=$scripts/registry/bootstrap.sh
     clear_logs
@@ -401,11 +418,13 @@ bootstrap_cases() {
     grep -F 'publish-keys.sh' result
     test ! -s "$WRANGLER_LOG"
 
-    printf 'production\n' | reject 'type staging to continue' sh "$bootstrap" staging --yes
+    printf 'staging\n' | reject 'requires a terminal' sh "$bootstrap" staging --yes
+    with_input=$(printf 'production\n.')
+    reject 'type staging to continue' with_tty "${with_input%.}" sh "$bootstrap" staging --yes
     test ! -s "$WRANGLER_LOG"
 
-    printf 'production\nfixture-token\nfixture-secret\n' |
-        BUCKET_RESULT=exists sh "$bootstrap" production --yes > result
+    with_input=$(printf 'production\nfixture-token\nfixture-secret\n.')
+    BUCKET_RESULT=exists with_tty "${with_input%.}" sh "$bootstrap" production --yes > result
     grep -F 'already exists' result
     printf '%s\n'         'r2 bucket create knacksack-registry-production --env production'         'secret put GITHUB_API_TOKEN --env production'         'secret put OAUTH_CLIENT_SECRET --env production' > expected
     diff -u expected "$WRANGLER_LOG"
@@ -415,7 +434,8 @@ bootstrap_cases() {
     fi
 
     clear_logs
-    printf 'staging\n' | BUCKET_RESULT=denied reject 'Permission denied' sh "$bootstrap" staging --yes
+    with_input=$(printf 'staging\n.')
+    BUCKET_RESULT=denied reject 'Permission denied' with_tty "${with_input%.}" sh "$bootstrap" staging --yes
     test "$(wc -l < "$WRANGLER_LOG" | tr -d ' ')" -eq 1
 }
 
@@ -517,6 +537,29 @@ backup_cases() {
     test ! -s "$CURL_LOG"
 
     output=$BACKUP_TEST_DEST/staging-20261221T121500Z
+    printf '{"snapshot_digest":"sha256:wrong"}\n' > "$PUBLIC_FILES/v1/meta.json"
+    LIVE_KEYS='file' reject 'Snapshot SHA-256 mismatch' sh "$backup" staging "$BACKUP_TEST_DEST"
+    test ! -e "$output"
+    test ! -e "$output.partial"
+    test ! -s "$WRANGLER_LOG"
+
+    make_snapshot "$pkg"
+    check_limited_snapshot() {
+        snapshot_hash=$(shasum -a 256 < "$PUBLIC_FILES/v1/snapshot.json" | cut -d ' ' -f 1)
+        printf '{"snapshot_digest":"sha256:%s"}\n' "$snapshot_hash" > "$PUBLIC_FILES/v1/meta.json"
+        LIVE_KEYS='file' reject 'invalid snapshot entries' sh "$backup" staging "$BACKUP_TEST_DEST"
+        test ! -e "$output.partial"
+        test ! -s "$WRANGLER_LOG"
+    }
+    jq '.files[].len = 16777217' "$PUBLIC_FILES/v1/snapshot.json" > "$scratch/large-snapshot"
+    mv "$scratch/large-snapshot" "$PUBLIC_FILES/v1/snapshot.json"
+    check_limited_snapshot
+
+    jq -n '{v:1, files: (reduce range(10001) as $i
+        ({}; .["v1/p/owner/\($i).jsonl"] = {sha256: ("0" * 64), len:1}))}' > "$PUBLIC_FILES/v1/snapshot.json"
+    check_limited_snapshot
+
+    make_snapshot "$pkg"
     LIVE_KEYS='file' CORRUPT_FILE=$pkg reject 'SHA-256 mismatch'         sh "$backup" staging "$BACKUP_TEST_DEST" --date 2026-12-21
     test ! -e "$output"
     test ! -s "$WRANGLER_LOG"
@@ -531,6 +574,10 @@ backup_cases() {
         diff -u "$PUBLIC_FILES/$key" "$output/$key"
     done
     test -f "$output/_state/2026-12-21.json"
+    test ! -e "$output.partial"
+    grep -E -- '--max-filesize 16777216 .*v1/snapshot.json' "$CURL_LOG"
+    grep -E -- '--max-filesize [1-9][0-9]* .*v1/p/owner/package.jsonl' "$CURL_LOG"
+    grep -F "$output.partial/_state/.download" "$WRANGLER_LOG"
     grep -F 'r2 object get knacksack-registry-staging/_state/2026-12-21.json --remote' "$WRANGLER_LOG"
     reject 'Backup destination exists' sh "$backup" staging "$BACKUP_TEST_DEST"
 

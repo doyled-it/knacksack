@@ -73,17 +73,26 @@ directory=$(CDPATH='' cd -- "$directory" && pwd -P)
 outside_git "$directory"
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-output=$directory/$environment-$stamp
+destination=$directory/$environment-$stamp
+output=$destination.partial
+[ ! -e "$destination" ] && [ ! -L "$destination" ] || fail "Backup destination exists: $destination"
 if ! mkdir -- "$output"; then
-    [ ! -e "$output" ] && [ ! -L "$output" ] || fail "Backup destination exists: $output"
+    [ ! -e "$output" ] && [ ! -L "$output" ] || fail "Partial backup destination exists: $output"
     fail "Could not create backup destination: $output"
 fi
 trap 'rm -rf -- "$output"' EXIT
 trap 'exit 1' HUP INT TERM
 
+# Bound each public transfer, the number of listed files and their total.
+max_file_bytes=16777216
+max_files=10000
+max_snapshot_bytes=536870912
+
 download() {
+    max_bytes=${2:-$max_file_bytes}
+    [ "$max_bytes" -ne 0 ] || max_bytes=1
     mkdir -p -- "$output/$(dirname -- "$1")"
-    status=$(registry_curl -fsS -H 'Cache-Control: no-cache' -o "$output/$1" -w '%{http_code}' "$origin/$1") &&
+    status=$(registry_curl -fsS --max-filesize "$max_bytes" -H 'Cache-Control: no-cache' -o "$output/$1" -w '%{http_code}' "$origin/$1") &&
         [ "$status" = 200 ] || fail "Could not download $1."
 }
 
@@ -99,23 +108,26 @@ digest=$("$jq_bin" -er '.snapshot_digest | select(type == "string")' "$output/v1
     fail 'Snapshot SHA-256 mismatch against meta.json.'
 
 # shellcheck disable=SC2016
-"$jq_bin" -r '
+"$jq_bin" -rs --argjson max_file "$max_file_bytes" --argjson max_files "$max_files" \
+    --argjson max_total "$max_snapshot_bytes" '
     def valid:
         (.key | length <= 511 and test("\\Av1/(p|s)/[A-Za-z0-9._/-]+\\z")
             and (split("/") | all(. != "" and . != "." and . != "..")))
         and (.value.sha256 | type == "string" and test("\\A[0-9a-f]{64}\\z"))
-        and (.value.len | type == "number" and . >= 0 and . <= 9007199254740991 and floor == .);
-    if .v != 1 or (.files | type) != "object" then error("expected a v1 snapshot")
-    else (.files | to_entries) as $entries
-        | if all($entries[]; valid)
-          then $entries[] | [.key, .value.sha256, .value.len] | @tsv
-          else error("invalid path or digest")
-          end
-    end
+        and (.value.len | type == "number" and . >= 0 and . <= $max_file and floor == .);
+    if length != 1 then error("expected one snapshot") else .[0] end
+    | if .v != 1 or (.files | type) != "object" then error("expected a v1 snapshot")
+      elif (.files | length) > $max_files then error("too many entries")
+      else (.files | to_entries) as $entries
+          | if all($entries[]; valid) and (([$entries[].value.len] | add // 0) <= $max_total)
+            then $entries[] | [.key, .value.sha256, .value.len] | @tsv
+            else error("invalid path, digest or size")
+            end
+      end
 ' "$output/v1/snapshot.json" > "$output/.entries" || fail 'Registry returned invalid snapshot entries.'
 
 while read -r path hash length; do
-    download "$path"
+    download "$path" "$length"
     [ "$(sha256 "$output/$path")" = "$hash" ] || fail "SHA-256 mismatch for $path."
     size=$(wc -c < "$output/$path" | tr -d ' ')
     [ "$size" -eq "$length" ] || fail "Length mismatch for $path."
@@ -137,5 +149,7 @@ elif ! get_state "$(date -u +%Y-%m-%d)"; then
     get_state "$yesterday" || fail 'Could not fetch the state export for today or yesterday.'
 fi
 
+[ ! -e "$destination" ] && [ ! -L "$destination" ] || fail "Backup destination exists: $destination"
+mv -- "$output" "$destination"
 trap - EXIT HUP INT TERM
-printf 'Backup written to %s\n' "$output"
+printf 'Backup written to %s\n' "$destination"

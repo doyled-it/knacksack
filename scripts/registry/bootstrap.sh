@@ -33,6 +33,7 @@ printf '%s\n' \
     "wrangler secret put OAUTH_CLIENT_SECRET --env $environment"
 if [ "$yes" = true ]; then
     require_tool wrangler "$wrangler_bin"
+    [ -t 0 ] || fail 'Bootstrap requires a terminal for Wrangler secret prompts.'
     confirm_environment
     if output=$(wrangler r2 bucket create "$bucket" --env "$environment" </dev/null 2>&1); then
         printf '%s\n' "$output"
