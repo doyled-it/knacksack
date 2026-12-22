@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    io::{self, Write},
-};
+use std::io::{self, Write};
 
 use anstyle::Style;
 
@@ -17,8 +14,6 @@ pub struct Diagnostic {
     pub help: Vec<String>,
     pub code: ExitCode,
     pub(crate) is_note: bool,
-    /// Lines printed under the cause with the same index, as `(depth, text)`.
-    pub(crate) nested: BTreeMap<usize, Vec<(usize, String)>>,
 }
 
 impl Diagnostic {
@@ -30,7 +25,6 @@ impl Diagnostic {
             help: Vec::new(),
             code,
             is_note: false,
-            nested: BTreeMap::new(),
         }
     }
 
@@ -51,21 +45,6 @@ impl Diagnostic {
 
     pub fn cause(mut self, cause: impl Into<String>) -> Self {
         self.causes.push(cause.into());
-        self
-    }
-
-    /// Add a cause with lines indented under it. Depth 0 sits just inside the cause text.
-    pub(crate) fn cause_with(
-        mut self,
-        cause: impl Into<String>,
-        lines: impl IntoIterator<Item = (usize, String)>,
-    ) -> Self {
-        let index = self.causes.len();
-        self.causes.push(cause.into());
-        let lines: Vec<_> = lines.into_iter().collect();
-        if !lines.is_empty() {
-            self.nested.insert(index, lines);
-        }
         self
     }
 
@@ -101,16 +80,8 @@ impl Diagnostic {
         label: &str,
     ) -> io::Result<()> {
         writeln!(out, "{label}: {}", terminal_text(&self.headline))?;
-        for (index, cause) in self.causes.iter().enumerate() {
+        for cause in &self.causes {
             render_entry(out, theme, "cause", Style::new(), cause)?;
-            for (depth, line) in self.nested.get(&index).into_iter().flatten() {
-                let indent = " ".repeat("  cause: ".len() + 2 * depth + 2);
-                let line = terminal_text(line);
-                let continuation = format!("{indent}  ");
-                for line in wrap(&line, wrap_width(theme.width), &indent, &continuation) {
-                    writeln!(out, "{line}")?;
-                }
-            }
         }
         for line in &self.body {
             writeln!(out, "{line}")?;

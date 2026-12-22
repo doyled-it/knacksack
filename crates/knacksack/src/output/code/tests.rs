@@ -562,7 +562,7 @@ fn hooks_that_differ_only_in_where_their_own_launcher_sits_share_one_block() {
 }
 
 #[test]
-fn grouped_parts_show_only_the_first_definition_location() {
+fn grouped_parts_keep_each_definition_location() {
     let make = |line| {
         part(
             CodeFindings {

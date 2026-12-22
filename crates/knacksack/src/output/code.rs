@@ -270,38 +270,7 @@ struct Group<'a> {
     parts: Vec<&'a PartFindings>,
 }
 
-impl<'a> Group<'a> {
-    /// Items for one topic, ordered by file and line. A part's own definition file says
-    /// where that part is declared, so only the first part of the group contributes items
-    /// found there. Parts in one group print the same text, so the first one stands for all.
-    fn items(&self, pick: impl Fn(&'a CodeFindings) -> &'a [Finding]) -> Vec<&'a Finding> {
-        let mut items = self.located(|part| {
-            pick(&part.findings)
-                .iter()
-                .map(|item| (item, item.file.as_str()))
-                .collect()
-        });
-        items.sort_by(|a, b| (&a.file, a.line, &a.name).cmp(&(&b.file, b.line, &b.name)));
-        items
-    }
-
-    fn located<T: Ord>(
-        &self,
-        pick: impl Fn(&'a PartFindings) -> Vec<(&'a T, &'a str)>,
-    ) -> Vec<&'a T> {
-        let mut seen = BTreeSet::new();
-        let mut items = Vec::new();
-        for (index, part) in self.parts.iter().enumerate() {
-            for (item, file) in pick(part) {
-                let own_definition = part.definition_paths.iter().any(|path| path == file);
-                if (index == 0 || !own_definition) && seen.insert(item) {
-                    items.push(item);
-                }
-            }
-        }
-        items
-    }
-
+impl Group<'_> {
     fn names_line(&self, theme: &Theme, verbose: bool) -> String {
         self.names
             .iter()
@@ -431,12 +400,13 @@ fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
     let Some(part) = group.parts.first() else {
         return text;
     };
+    let findings = || group.parts.iter().map(|part| &part.findings);
     let topics = [
-        (CONTACTS, group.items(|item| &item.hosts)),
-        (STARTS, group.items(|item| &item.programs)),
-        (WRITES, group.items(|item| &item.writes)),
-        (VARIABLES, group.items(|item| &item.env)),
-        (SENSITIVE, group.items(|item| &item.reads)),
+        (CONTACTS, distinct(findings().flat_map(|item| &item.hosts))),
+        (STARTS, distinct(findings().flat_map(|item| &item.programs))),
+        (WRITES, distinct(findings().flat_map(|item| &item.writes))),
+        (VARIABLES, distinct(findings().flat_map(|item| &item.env))),
+        (SENSITIVE, distinct(findings().flat_map(|item| &item.reads))),
     ];
     let no_items = topics.iter().all(|(_, items)| items.is_empty());
     let findings = &part.findings;
@@ -552,6 +522,11 @@ fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
         }
     }
     text
+}
+
+fn distinct<'a, T: Ord + 'a>(items: impl Iterator<Item = &'a T>) -> Vec<&'a T> {
+    let mut seen = BTreeSet::new();
+    items.filter(|item| seen.insert(*item)).collect()
 }
 
 fn download_field(raw: &str, verbose: bool) -> (String, bool) {

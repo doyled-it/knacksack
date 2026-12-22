@@ -47,19 +47,6 @@ pub(crate) fn diagnostic(value: &Diagnostic) -> Diagnostic {
             .collect(),
         code: value.code,
         is_note: value.is_note,
-        nested: value
-            .nested
-            .iter()
-            .map(|(index, lines)| {
-                (
-                    *index,
-                    lines
-                        .iter()
-                        .map(|(depth, line)| (*depth, text(line).into_owned()))
-                        .collect(),
-                )
-            })
-            .collect(),
     }
 }
 
