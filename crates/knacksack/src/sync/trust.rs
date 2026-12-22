@@ -3166,7 +3166,7 @@ mod tests {
         let review = review_lines(&parts, false).join("\n");
         assert!(
             review.contains(
-                "It runs a downloaded package (`pkg@latest`) and ks cannot see its code."
+                "It downloads `pkg@latest` from npm each time it starts, and ks cannot see its"
             ),
             "{review}"
         );

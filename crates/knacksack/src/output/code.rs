@@ -10,7 +10,12 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::executable::{ExecPart, PartKind};
 
-use super::{capabilities, sanitize, theme::Theme, width::wrap};
+use super::{
+    capabilities::{self, Download},
+    sanitize,
+    theme::Theme,
+    width::wrap,
+};
 
 const UNVERIFIED: &str = "ks cannot verify this code.";
 const EMPTY: &str = "ks found none of these in the code it read.";
@@ -27,8 +32,7 @@ const MORE_SUFFIX: &str = "more, run ks info -v";
 const UNFOLLOWED_PREFIX: &str = "ks could not follow";
 const UNFOLLOWED_SUFFIX_ONE: &str = "place:";
 const UNFOLLOWED_SUFFIX_MANY: &str = "places:";
-const DOWNLOAD_PREFIX: &str = "It runs a downloaded package";
-const DOWNLOAD_SUFFIX: &str = "and ks cannot see its code.";
+const MUTABLE_DOWNLOAD: &str = " The publisher can change what it runs without a new release.";
 const TRUNCATED: &str = "...";
 
 fn reason_label(reason: Reason) -> (&'static str, &'static str) {
@@ -97,7 +101,7 @@ const FIELD_LIMIT: usize = 48;
 pub(crate) struct PartFindings {
     pub findings: CodeFindings,
     pub definition_paths: Vec<String>,
-    pub downloaded_package: Option<String>,
+    pub downloaded_package: Option<Download>,
 }
 
 pub(crate) fn part_findings(part: &ExecPart, findings: CodeFindings) -> PartFindings {
@@ -109,19 +113,22 @@ pub(crate) fn part_findings(part: &ExecPart, findings: CodeFindings) -> PartFind
     }
 }
 
-fn downloaded_package(part: &ExecPart, findings: &CodeFindings) -> Option<String> {
+fn downloaded_package(part: &ExecPart, findings: &CodeFindings) -> Option<Download> {
+    let [launcher] = findings.programs.as_slice() else {
+        return None;
+    };
     if !findings.files.read.is_empty()
         || !findings.files.skipped.is_empty()
         || !findings.files.remote.is_empty()
         || !findings.writes.is_empty()
         || !findings.env.is_empty()
         || !findings.reads.is_empty()
-        || findings.programs.len() != 1
-        || findings.unfollowed.is_empty()
-        || findings
-            .unfollowed
-            .iter()
-            .any(|gap| gap.reason != Reason::DownloadsAndRuns)
+        || findings.unfollowed.iter().any(|gap| {
+            gap.reason != Reason::DownloadsAndRuns
+                && !(gap.reason == Reason::UnknownProgram
+                    && gap.file == launcher.file
+                    && gap.line == launcher.line)
+        })
     {
         return None;
     }
@@ -150,7 +157,7 @@ fn downloaded_package(part: &ExecPart, findings: &CodeFindings) -> Option<String
     });
     let package = packages.next()??;
     packages
-        .all(|other| other.as_deref() == Some(&package))
+        .all(|other| other.as_ref() == Some(&package))
         .then_some(package)
 }
 
@@ -217,7 +224,7 @@ impl PartFindings {
 struct Group<'a> {
     names: Vec<&'a str>,
     part: Option<&'a PartFindings>,
-    downloads: BTreeSet<Option<&'a str>>,
+    downloads: BTreeSet<Option<&'a Download>>,
 }
 
 pub(crate) fn write_prompt<'a>(
@@ -229,7 +236,7 @@ pub(crate) fn write_prompt<'a>(
 ) -> io::Result<()> {
     let mut groups: Vec<Group<'_>> = Vec::new();
     for (name, findings) in parts {
-        let download = findings.and_then(|part| part.downloaded_package.as_deref());
+        let download = findings.and_then(|part| part.downloaded_package.as_ref());
         let group = groups
             .iter_mut()
             .find(|group| match (group.part, findings) {
@@ -299,7 +306,10 @@ fn write_group(
             .all(|gap| matches!(gap.reason, Reason::FileNotRead | Reason::LimitReached));
     if unread {
         write_line(out, theme, UNREAD, indent, continuation)?;
-    } else if no_items && findings.unfollowed.is_empty() {
+    } else if no_items
+        && findings.unfollowed.is_empty()
+        && group.downloads.iter().all(Option::is_none)
+    {
         return write_line(out, theme, EMPTY, indent, continuation);
     }
     for (label, items) in topics {
@@ -323,9 +333,15 @@ fn write_group(
             continuation,
         )?;
     }
-    for package in group.downloads.iter().flatten() {
-        let package = field(package, theme);
-        let line = format!("{DOWNLOAD_PREFIX} (`{package}`) {DOWNLOAD_SUFFIX}");
+    for download in group.downloads.iter().flatten() {
+        let spec = sanitize::entry(&download.spec);
+        let source = sanitize::entry(&download.source);
+        let mut line = format!(
+            "It downloads `{spec}` from {source} each time it starts, and ks cannot see its code."
+        );
+        if !download.exact {
+            line.push_str(MUTABLE_DOWNLOAD);
+        }
         write_line(out, theme, &line, indent, continuation)?;
     }
     if group.downloads.contains(&None) && !findings.unfollowed.is_empty() {

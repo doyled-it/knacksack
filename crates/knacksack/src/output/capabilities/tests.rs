@@ -2,6 +2,67 @@ use super::*;
 use crate::agents::types::CODEX_HOOK_EVENTS;
 use crate::executable::snake_case;
 
+macro_rules! download_cases {
+    ($($test:ident: $command:literal => $spec:literal, $source:literal, $exact:literal;)+) => {
+        $(
+            #[test]
+            fn $test() {
+                let download = downloaded_package($command, None).expect($command);
+                assert_eq!(
+                    (download.spec.as_str(), download.source.as_str(), download.exact),
+                    ($spec, $source, $exact),
+                );
+            }
+        )+
+    };
+}
+
+download_cases! {
+    download_npx: "npx -y @scope/pkg@1.2.3" => "@scope/pkg@1.2.3", "npm", true;
+    download_bunx: "bunx pkg@latest" => "pkg@latest", "npm", false;
+    download_pnpx: "pnpx pkg@^1.2.3" => "pkg@^1.2.3", "npm", false;
+    download_npm_exec: "npm exec --package pkg@1.2.3 -- bin" => "pkg@1.2.3", "npm", true;
+    download_pnpm_dlx: "pnpm dlx pkg@next" => "pkg@next", "npm", false;
+    download_yarn_dlx: "yarn dlx pkg" => "pkg", "npm", false;
+    download_bun_x: "bun x pkg@1.2" => "pkg@1.2", "npm", false;
+    download_uvx: "uvx ruff==0.4.1" => "ruff==0.4.1", "PyPI", true;
+    download_uv_x: "uv x ruff@0.4.1" => "ruff@0.4.1", "PyPI", true;
+    download_uv_tool_run: "uv tool run --from ruff==0.4.1 ruff" => "ruff==0.4.1", "PyPI", true;
+    download_pipx_run: "pipx run --spec ruff==0.4.1 ruff" => "ruff==0.4.1", "PyPI", true;
+    download_docker_run: "docker run --rm -p 8080:80 org/img:1.4" => "org/img:1.4", "Docker Hub", false;
+    download_podman_run: "podman run --name=demo registry.example.org/org/img" => "registry.example.org/org/img", "registry.example.org", false;
+    download_podman_short_image: "podman run img" => "img", "a container registry", false;
+    download_docker_digest: "docker run img@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" => "img@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "Docker Hub", true;
+    download_docker_short_digest: "docker run img@sha256:0123" => "img@sha256:0123", "Docker Hub", false;
+    download_docker_registry_port: "docker run registry.example.org:5000/img:latest" => "registry.example.org:5000/img:latest", "registry.example.org", false;
+    download_npm_registry: "npm --registry=https://registry.example.org/npm exec pkg@1.2.3" => "pkg@1.2.3", "registry.example.org", true;
+    download_pypi_index: "uvx --index-url https://packages.example.org/simple ruff==0.4.1" => "ruff==0.4.1", "packages.example.org", true;
+    download_python_from_url: "uvx --from=https://packages.example.org/ruff.whl ruff" => "https://packages.example.org/ruff.whl", "packages.example.org", false;
+    download_uvx_shorthand: "uvx ruff@0.4.1" => "ruff@0.4.1", "PyPI", true;
+    download_pipx_without_pin: "pipx run ruff" => "ruff", "PyPI", false;
+    download_python_wildcard: "uvx 'ruff==0.4.*'" => "ruff==0.4.*", "PyPI", false;
+    download_python_range: "uvx 'ruff>=0.4.1'" => "ruff>=0.4.1", "PyPI", false;
+    download_git_python_hash: "uvx --from git+https://git.example.org/org/tool.git@0123456789abcdef0123456789abcdef01234567 tool" => "git+https://git.example.org/org/tool.git@0123456789abcdef0123456789abcdef01234567", "git.example.org", true;
+    download_git_npm_hash: "npx 'git+https://git.example.org/org/tool.git#0123456789abcdef0123456789abcdef01234567'" => "git+https://git.example.org/org/tool.git#0123456789abcdef0123456789abcdef01234567", "npm", true;
+    download_git_npm_short_hash: "npx 'git+https://git.example.org/org/tool.git#0123456'" => "git+https://git.example.org/org/tool.git#0123456", "npm", false;
+    download_git_branch: "uvx --from git+https://git.example.org/org/tool.git@main tool" => "git+https://git.example.org/org/tool.git@main", "git.example.org", false;
+    download_ignores_child_flags: "npx pkg --registry https://example.org" => "pkg", "npm", false;
+}
+
+#[test]
+fn download_excludes_unsupported_runners() {
+    for command in [
+        "go run example.org/tool@latest",
+        "cargo install tool",
+        "deno run https://example.org/main.ts",
+        "pip install tool",
+        "pnpm exec tool",
+        "docker pull img",
+    ] {
+        assert_eq!(downloaded_package(command, None), None, "{command}");
+    }
+}
+
 macro_rules! event_tests {
     ($($event:ident: $claude:ident, $codex:ident;)*) => {
         const TESTED_EVENTS: &[&str] = &[$(stringify!($event)),*];

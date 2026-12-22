@@ -172,27 +172,101 @@ fn a_download_keeps_the_launch_findings_and_replaces_the_gap_counts() {
         },
         ".mcp.json",
     );
-    scan.downloaded_package = Some("pkg@version".into());
+    scan.downloaded_package = Some(Download {
+        spec: "pkg@version".into(),
+        source: "npm".into(),
+        exact: false,
+    });
     assert_eq!(
         render(&[("server", Some(&scan))]),
         concat!(
             "ks cannot verify this code.\n",
             "  contacts: `registry.npmjs.org` .mcp.json:1\n",
             "  starts: `npx` .mcp.json:1\n",
-            "  It runs a downloaded package (`pkg@version`) and ks cannot see its code.\n",
+            "  It downloads `pkg@version` from npm each time it starts, and ks cannot see its code. The publisher\n",
+            "    can change what it runs without a new release.\n",
         )
     );
     let mut other = scan.clone();
-    other.downloaded_package = Some("xyz@version".into());
+    other.downloaded_package = Some(Download {
+        spec: "xyz@1.2.3".into(),
+        source: "npm".into(),
+        exact: true,
+    });
     assert_eq!(
         render(&[("server", Some(&scan)), ("other", Some(&other))]),
         concat!(
             "ks cannot verify this code.\n",
             "  contacts: `registry.npmjs.org` .mcp.json:1\n",
             "  starts: `npx` .mcp.json:1\n",
-            "  It runs a downloaded package (`pkg@version`) and ks cannot see its code.\n",
-            "  It runs a downloaded package (`xyz@version`) and ks cannot see its code.\n",
+            "  It downloads `pkg@version` from npm each time it starts, and ks cannot see its code. The publisher\n",
+            "    can change what it runs without a new release.\n",
+            "  It downloads `xyz@1.2.3` from npm each time it starts, and ks cannot see its code.\n",
         )
+    );
+}
+
+#[test]
+fn direct_runners_are_recognized_from_real_launch_findings() {
+    use knacksack_index::{
+        checksum::{Entry, EntryKind},
+        code::read_part,
+        executable::{EntryFiles, executable_parts},
+    };
+
+    for (command, args, source) in [
+        ("uv", &["x", "ruff"][..], "PyPI"),
+        ("pnpx", &["pkg"][..], "npm"),
+        ("docker", &["run", "--rm", "img"][..], "Docker Hub"),
+        (
+            "podman",
+            &["run", "registry.example.org/img"][..],
+            "registry.example.org",
+        ),
+    ] {
+        let entries = [Entry {
+            path: ".mcp.json".into(),
+            kind: EntryKind::File,
+            bytes: serde_json::to_vec(&serde_json::json!({
+                "server": {"command": command, "args": args}
+            }))
+            .unwrap(),
+        }];
+        let executable = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let [part] = executable.parts.as_slice() else {
+            panic!("expected a single server");
+        };
+        let findings = part_findings(part, read_part(&entries, &executable, part));
+        let prompt = render(&[("server", Some(&findings))]);
+        assert!(
+            prompt.contains(&format!("from {source}")),
+            "{command}: {findings:?}\n{prompt}"
+        );
+    }
+}
+
+#[test]
+fn a_digest_pinned_download_keeps_the_full_spec() {
+    let mut scan = part(
+        CodeFindings {
+            programs: vec![found("docker", ".mcp.json", 1)],
+            ..CodeFindings::default()
+        },
+        ".mcp.json",
+    );
+    scan.downloaded_package = Some(Download {
+        spec: "img@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        source: "Docker Hub".into(),
+        exact: true,
+    });
+    assert_eq!(
+        render(&[("server", Some(&scan))]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  starts: `docker` .mcp.json:1\n",
+            "  It downloads `img@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef` from\n",
+            "    Docker Hub each time it starts, and ks cannot see its code.\n",
+        ),
     );
 }
 
