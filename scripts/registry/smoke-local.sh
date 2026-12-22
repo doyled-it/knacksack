@@ -252,6 +252,8 @@ request POST /v1/operator/unfreeze 200 --header 'Content-Type: application/json'
 request GET '/cdn-cgi/local/scheduled?cron=17%20*%20*%20*%20*' 200
 request GET /v1/meta.json 200
 jq -e '.serial == 1' "$run/body" >/dev/null || fail 'hourly resign did not recover missing metadata'
+request GET /status 200
+grep -q 'Last cron failure</dt><dd>none</dd>' "$run/body" || fail 'hourly resign did not clear the daily resign failure'
 request GET '/cdn-cgi/local/scheduled?cron=0%204%20*%20*%20*' 200
 request GET /v1/meta.json 200
 jq -e '.serial == 2' "$run/body" >/dev/null || fail 'daily resign did not refresh the index'
@@ -260,7 +262,7 @@ grep -q 'on (invalid value)' "$run/body" || fail 'status omitted the kill switch
 grep -q 'invalid-smoke-value' "$run/body" && fail 'status exposed the invalid setting'
 grep -Eq 'Last successful resign</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful resign'
 grep -Eq 'Last successful backup</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful backup'
-grep -q 'Last cron failure</dt><dd>unknown</dd>' "$run/body" || fail 'successful daily run did not clear its earlier failure'
+grep -q 'Last cron failure</dt><dd>none</dd>' "$run/body" || fail 'status reported a failure after the successful daily run'
 grep -Eq 'Last successful hourly run</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful hourly run'
 request GET /v1/health 503
 jq -e '.paused and .reason == "kill switch on (invalid value)" and .last_cron_failure == null

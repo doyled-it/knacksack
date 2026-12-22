@@ -24,7 +24,7 @@ impl CronRuns {
 pub(crate) struct CronGuard<'a>(&'a Cell<bool>);
 
 impl<'a> CronGuard<'a> {
-    fn enter(running: &'a Cell<bool>) -> Option<Self> {
+    pub(crate) fn enter(running: &'a Cell<bool>) -> Option<Self> {
         if running.replace(true) {
             None
         } else {
