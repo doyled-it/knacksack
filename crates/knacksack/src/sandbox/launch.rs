@@ -189,7 +189,12 @@ mod macos {
         let policy = Policy::resolve(table, &program, &context, &resolver, extra_exec)
             .map_err(policy_error)?;
         let mut command = Command::new(SANDBOX_EXEC);
-        command.env_clear().envs(child_env);
+        command.env_clear().envs(child_env).envs(
+            policy
+                .developer_dir
+                .as_ref()
+                .map(|dir| ("DEVELOPER_DIR", dir)),
+        );
         if table.net.is_empty() {
             let error = command
                 .args(sandbox_exec_args(&profile(&policy, None), &argv))
