@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 
+case "$#" in
+    0) ;;
+    2)
+        case "$1:$2" in /*:/*) ;; *) echo 'Use absolute fixture paths.' >&2; exit 2 ;; esac
+        test -x "$1" && test -d "$2" || exit 2
+        ;;
+    *) echo 'Usage: test-registry-deploy.sh [<registry-tools> <private fixture directory outside Git>]' >&2
+       exit 2 ;;
+esac
 
 scripts=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(dirname "$scripts")
@@ -401,3 +410,36 @@ backup_cases() {
 }
 
 backup_cases
+
+if [ "$#" -eq 2 ]; then
+    KS_REGISTRY_TOOLS=$1
+    KS_REGISTRY_KEYS_DIR=$2
+    export KS_REGISTRY_TOOLS KS_REGISTRY_KEYS_DIR
+
+    clear_logs
+    printf 'staging\n' | sh "$scripts/registry/ceremony.sh" init staging > result
+    keys_dir=$KS_REGISTRY_KEYS_DIR/staging
+    root_public=$(cat "$keys_dir/staging-root.pub")
+    KS_REGISTRY_ROOT_KEYS=staging-root:${root_public#ed25519-public:}
+    export KS_REGISTRY_ROOT_KEYS
+
+    printf 'staging\n' | sh "$scripts/registry/publish-keys.sh" staging "$keys_dir/keys.json" --yes > result
+    grep -F 'r2 object put knacksack-registry-staging/v1/keys.json' "$WRANGLER_LOG"
+    clear_logs
+
+    old_start=2025-01-01T00:00:00Z
+    old_end=2025-02-01T00:00:00Z
+    KS_REGISTRY_TOOLS_TEST_CLOCK=1 "$KS_REGISTRY_TOOLS" sign-keys \
+        --root-seed "$keys_dir/staging-root.seed" --root-id staging-root \
+        --initial --serial 1 --expires-at "$old_end" --now "$old_start" \
+        --online "staging-online-1:$keys_dir/staging-online-1.pub:$old_start:$old_end" \
+        --out "$keys_dir/expired.json" > result
+    printf 'staging\n' | reject 'registry keys expired at' \
+        sh "$scripts/registry/publish-keys.sh" staging "$keys_dir/expired.json" --yes
+
+    jq '.serial += 1' "$keys_dir/keys.json" > "$keys_dir/tampered.json"
+    printf 'staging\n' | reject 'invalid registry root signature' \
+        sh "$scripts/registry/publish-keys.sh" staging "$keys_dir/tampered.json" --yes
+    test ! -s "$WRANGLER_LOG"
+    test ! -s "$CURL_LOG"
+fi
