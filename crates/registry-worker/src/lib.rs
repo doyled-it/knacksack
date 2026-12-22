@@ -1,3 +1,4 @@
+pub mod signer;
 pub mod store;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
