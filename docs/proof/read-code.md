@@ -130,6 +130,15 @@ the first found 4 important and 8 minor items in the download wording and groupi
 the important ones were local paths and URL, git, `-i` and `--spec` sources reported as npm or
 PyPI, grouped parts losing items under `-v`, and `ks check` reading parts no targeted agent runs.
 
+Gate S round on `ks check` and the shared grouping: a group lists the locations found in its first
+part's own definition file only, so `sh` appears once instead of once per hook. Items are ordered by
+file and line within a topic. `ks check` prints "ks cannot verify this code." once, puts each
+group's label on its own cause line and indents the group's lines under it. `ks check --json`
+gives the package name as `plugin` for a single-plugin folder. The `Commands:` captures at the end
+were regenerated after this change. The review screens (plain and boxed) between here and
+`Commands: claude-security` were captured before it, so their "starts" lines still show the older
+union of launch locations.
+
 ## claude-security
 
 ### plain, 60 columns
@@ -1018,9 +1027,8 @@ it yet.
 ks cannot verify this code.
 `hooks/hooks.sh`, `skill threat-model`
   contacts: `security.example.org` hooks/hooks.sh:2
-  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3,
-    `sh` hooks/hooks.json:2, `sh` hooks/hooks.json:3, `sh`
-    hooks/hooks.json:5, and 3 more, run again with -v
+  starts: `sh` hooks/hooks.json:2, `curl` hooks/hooks.sh:2,
+    `git` hooks/hooks.sh:3
   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`
     hooks/hooks.sh:4
   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4,
@@ -1040,10 +1048,8 @@ it yet.
 ks cannot verify this code.
 `hooks/hooks.sh`, `skill threat-model`
   contacts: `security.example.org` hooks/hooks.sh:2
-  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3,
-    `sh` hooks/hooks.json:2, `sh` hooks/hooks.json:3, `sh`
-    hooks/hooks.json:5, `sh` hooks/hooks.json:4, `sh`
-    hooks/hooks.json:6, `sh` skills/threat-model/SKILL.md:1
+  starts: `sh` hooks/hooks.json:2, `curl` hooks/hooks.sh:2,
+    `git` hooks/hooks.sh:3
   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`
     hooks/hooks.sh:4
   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4,
@@ -1138,9 +1144,8 @@ claude-security (direct requirement in ks.toml)
     `hook: user_prompt_expansion (hooks/hooks.json)`,
     `hook: pre_tool_use in skill threat-model (skills...`
     contacts: `security.example.org` hooks/hooks.sh:2
-    starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3,
-      `sh` hooks/hooks.json:2, `sh` hooks/hooks.json:3, `sh`
-      hooks/hooks.json:5, and 3 more, run again with -v
+    starts: `sh` hooks/hooks.json:2, `curl`
+      hooks/hooks.sh:2, `git` hooks/hooks.sh:3
     writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`
       hooks/hooks.sh:4
     reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4,
@@ -1192,8 +1197,7 @@ Not declared. The publisher does not say, and nothing limits it yet.
 ks cannot verify this code.
 `hooks/hooks.sh`, `skill threat-model`
   contacts: `security.example.org` hooks/hooks.sh:2
-  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
-    hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3 more, run again with -v
+  starts: `sh` hooks/hooks.json:2, `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3
   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
   ks could not follow 1 place: 1 access computed at run time
@@ -1210,9 +1214,7 @@ Not declared. The publisher does not say, and nothing limits it yet.
 ks cannot verify this code.
 `hooks/hooks.sh`, `skill threat-model`
   contacts: `security.example.org` hooks/hooks.sh:2
-  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
-    hooks/hooks.json:3, `sh` hooks/hooks.json:5, `sh` hooks/hooks.json:4, `sh` hooks/hooks.json:6,
-    `sh` skills/threat-model/SKILL.md:1
+  starts: `sh` hooks/hooks.json:2, `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3
   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
   ks could not follow 1 place: 1 access computed at run time
@@ -1303,8 +1305,7 @@ claude-security (direct requirement in ks.toml)
     `hook: user_prompt_expansion (hooks/hooks.json)`,
     `hook: pre_tool_use in skill threat-model (skills...`
     contacts: `security.example.org` hooks/hooks.sh:2
-    starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
-      hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3 more, run again with -v
+    starts: `sh` hooks/hooks.json:2, `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3
     writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
     reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
     ks could not follow 1 place: 1 access computed at run time
@@ -1843,6 +1844,7 @@ warning: Powers for module `hooks/live/register.js` are undeclared. It is treate
   help: add `[module."hooks/live/register.js"]` in `ks.toml`
         with fs, net, env, and exec permissions
 note: what ks finds in the code of claude-security (9 hooks, 1 module)
+  cause: ks cannot verify this code.
   cause: `hooks/hooks.json:permission_request:0:0`,
          `hooks/hooks.json:post_tool_use:0:0`,
          `hooks/hooks.json:post_tool_use:0:1`,
@@ -1852,22 +1854,20 @@ note: what ks finds in the code of claude-security (9 hooks, 1 module)
          `hooks/hooks.json:user_prompt_expansion:0:0`,
          `hooks/hooks.json:user_prompt_expansion:0:1`,
          `skills/threat-model/SKILL.md:pre_tool_use:0:0`
-  cause: contacts: `security.example.org` hooks/hooks.sh:2
-  cause: starts: `curl` hooks/hooks.sh:2, `git`
-         hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
-         hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3
-         more, run again with -v
-  cause: writes or deletes:
-         `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
-  cause: reads variables: `CLAUDE_PLUGIN_DATA`
-         hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
-         hooks/hooks.sh:4
-  cause: ks could not follow 1 place: 1 access computed at
-         run time
+           contacts: `security.example.org` hooks/hooks.sh:2
+           starts: `sh` hooks/hooks.json:2, `curl`
+             hooks/hooks.sh:2, `git` hooks/hooks.sh:3
+           writes or deletes:
+             `${CLAUDE_PLUGIN_DATA}/review.log`
+             hooks/hooks.sh:4
+           reads variables: `CLAUDE_PLUGIN_DATA`
+             hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
+             hooks/hooks.sh:4
+           ks could not follow 1 place: 1 access computed at
+             run time
   cause: `hooks/live/register.js`
-  cause: ks found none of these in the code it read.
-  help: run `ks check -v` to list every item
-Checked 1 plugin in 20ms
+           ks found none of these in the code it read.
+Checked 1 plugin in 10ms
   10 warnings
 ```
 
@@ -1905,22 +1905,21 @@ warning: Powers for hook `skills/threat-model/SKILL.md:pre_tool_use:0:0` are und
 warning: Powers for module `hooks/live/register.js` are undeclared. It is treated as able to read and write anything.
   help: add `[module."hooks/live/register.js"]` in `ks.toml` with fs, net, env, and exec permissions
 note: what ks finds in the code of claude-security (9 hooks, 1 module)
+  cause: ks cannot verify this code.
   cause: `hooks/hooks.json:permission_request:0:0`, `hooks/hooks.json:post_tool_use:0:0`,
          `hooks/hooks.json:post_tool_use:0:1`, `hooks/hooks.json:post_tool_use:0:2`,
          `hooks/hooks.json:post_tool_use_failure:0:0`, `hooks/hooks.json:pre_tool_use:0:0`,
          `hooks/hooks.json:user_prompt_expansion:0:0`, `hooks/hooks.json:user_prompt_expansion:0:1`,
          `skills/threat-model/SKILL.md:pre_tool_use:0:0`
-  cause: contacts: `security.example.org` hooks/hooks.sh:2
-  cause: starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
-         hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3 more, run again with -v
-  cause: writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
-  cause: reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
-         hooks/hooks.sh:4
-  cause: ks could not follow 1 place: 1 access computed at run time
+           contacts: `security.example.org` hooks/hooks.sh:2
+           starts: `sh` hooks/hooks.json:2, `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3
+           writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
+           reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
+             hooks/hooks.sh:4
+           ks could not follow 1 place: 1 access computed at run time
   cause: `hooks/live/register.js`
-  cause: ks found none of these in the code it read.
-  help: run `ks check -v` to list every item
-Checked 1 plugin in 18ms
+           ks found none of these in the code it read.
+Checked 1 plugin in 8ms
   10 warnings
 ```
 
@@ -1958,23 +1957,22 @@ warning: Powers for hook `skills/threat-model/SKILL.md:pre_tool_use:0:0` are und
 warning: Powers for module `hooks/live/register.js` are undeclared. It is treated as able to read and write anything.
   help: add `[module."hooks/live/register.js"]` in `ks.toml` with fs, net, env, and exec permissions
 note: what ks finds in the code of claude-security (9 hooks, 1 module)
+  cause: ks cannot verify this code.
   cause: `hooks/hooks.json:permission_request:0:0`, `hooks/hooks.json:post_tool_use:0:0`,
          `hooks/hooks.json:post_tool_use:0:1`, `hooks/hooks.json:post_tool_use:0:2`,
          `hooks/hooks.json:post_tool_use_failure:0:0`, `hooks/hooks.json:pre_tool_use:0:0`,
          `hooks/hooks.json:user_prompt_expansion:0:0`, `hooks/hooks.json:user_prompt_expansion:0:1`,
          `skills/threat-model/SKILL.md:pre_tool_use:0:0`
-  cause: contacts: `security.example.org` hooks/hooks.sh:2
-  cause: starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
-         hooks/hooks.json:3, `sh` hooks/hooks.json:5, `sh` hooks/hooks.json:4, `sh`
-         hooks/hooks.json:6, `sh` skills/threat-model/SKILL.md:1
-  cause: writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
-  cause: reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
-         hooks/hooks.sh:4
-  cause: ks could not follow 1 place: 1 access computed at run time
-  cause: access computed at run time hooks/hooks.sh:4
+           contacts: `security.example.org` hooks/hooks.sh:2
+           starts: `sh` hooks/hooks.json:2, `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3
+           writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
+           reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
+             hooks/hooks.sh:4
+           ks could not follow 1 place: 1 access computed at run time
+             access computed at run time hooks/hooks.sh:4
   cause: `hooks/live/register.js`
-  cause: ks found none of these in the code it read.
-Checked 1 plugin in 18ms
+           ks found none of these in the code it read.
+Checked 1 plugin in 15ms
   10 warnings
 ```
 
@@ -1989,7 +1987,7 @@ Checked 1 plugin in 18ms
     "warnings"
   ],
   "code[0]": {
-    "plugin": null,
+    "plugin": "claude-security",
     "kind": "hook",
     "id": "hooks/hooks.json:permission_request:0:0",
     "path": "hooks/hooks.json",

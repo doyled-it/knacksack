@@ -270,7 +270,38 @@ struct Group<'a> {
     parts: Vec<&'a PartFindings>,
 }
 
-impl Group<'_> {
+impl<'a> Group<'a> {
+    /// Items for one topic, ordered by file and line. A part's own definition file says
+    /// where that part is declared, so only the first part of the group contributes items
+    /// found there. Parts in one group print the same text, so the first one stands for all.
+    fn items(&self, pick: impl Fn(&'a CodeFindings) -> &'a [Finding]) -> Vec<&'a Finding> {
+        let mut items = self.located(|part| {
+            pick(&part.findings)
+                .iter()
+                .map(|item| (item, item.file.as_str()))
+                .collect()
+        });
+        items.sort_by(|a, b| (&a.file, a.line, &a.name).cmp(&(&b.file, b.line, &b.name)));
+        items
+    }
+
+    fn located<T: Ord>(
+        &self,
+        pick: impl Fn(&'a PartFindings) -> Vec<(&'a T, &'a str)>,
+    ) -> Vec<&'a T> {
+        let mut seen = BTreeSet::new();
+        let mut items = Vec::new();
+        for (index, part) in self.parts.iter().enumerate() {
+            for (item, file) in pick(part) {
+                let own_definition = part.definition_paths.iter().any(|path| path == file);
+                if (index == 0 || !own_definition) && seen.insert(item) {
+                    items.push(item);
+                }
+            }
+        }
+        items
+    }
+
     fn names_line(&self, theme: &Theme, verbose: bool) -> String {
         self.names
             .iter()
@@ -347,14 +378,30 @@ pub(crate) fn check_note<'a>(
     let mut note = Diagnostic::note(format!("what ks finds in the code of {folder} ({counts})"));
     let mut capped = false;
     let label_groups = groups.len() > 1;
+    let mut sections = Vec::new();
     for group in groups {
-        if label_groups {
-            note.causes.push(group.names_line(theme, verbose));
-        }
+        let label = label_groups.then(|| group.names_line(theme, verbose));
         let text = group_text(theme, group, verbose);
         capped |= text.capped;
-        note.causes.extend(text.topics);
-        note.causes.extend(text.details);
+        let lines = text
+            .topics
+            .into_iter()
+            .map(|line| (0, line))
+            .chain(text.details.into_iter().map(|line| (1, line)))
+            .collect::<Vec<_>>();
+        sections.push((label, lines));
+    }
+    if !sections.is_empty() {
+        // One unverified line leads, as in the review. One group sits under it; several
+        // groups each get a labelled cause with their lines indented beneath.
+        if let [(None, lines)] = sections.as_slice() {
+            note = note.cause_with(UNVERIFIED, lines.clone());
+        } else {
+            note = note.cause(UNVERIFIED);
+            for (label, lines) in sections {
+                note = note.cause_with(label.unwrap_or_default(), lines);
+            }
+        }
     }
     if capped {
         note = note.help("run `ks check -v` to list every item");
@@ -401,13 +448,12 @@ fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
     let Some(part) = group.parts.first() else {
         return text;
     };
-    let findings = || group.parts.iter().map(|part| &part.findings);
     let topics = [
-        (CONTACTS, distinct(findings().flat_map(|item| &item.hosts))),
-        (STARTS, distinct(findings().flat_map(|item| &item.programs))),
-        (WRITES, distinct(findings().flat_map(|item| &item.writes))),
-        (VARIABLES, distinct(findings().flat_map(|item| &item.env))),
-        (SENSITIVE, distinct(findings().flat_map(|item| &item.reads))),
+        (CONTACTS, group.items(|item| &item.hosts)),
+        (STARTS, group.items(|item| &item.programs)),
+        (WRITES, group.items(|item| &item.writes)),
+        (VARIABLES, group.items(|item| &item.env)),
+        (SENSITIVE, group.items(|item| &item.reads)),
     ];
     let no_items = topics.iter().all(|(_, items)| items.is_empty());
     let findings = &part.findings;
@@ -416,11 +462,17 @@ fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
         .iter()
         .filter_map(|part| part.downloaded_package.as_ref())
         .collect();
-    let gaps = distinct(group.parts.iter().flat_map(|part| {
-        part.findings.unfollowed.iter().filter(|gap| {
-            part.downloaded_package.is_none() || gap.reason != Reason::DownloadsAndRuns
-        })
-    }));
+    let mut gaps = group.located(|part| {
+        part.findings
+            .unfollowed
+            .iter()
+            .filter(|gap| {
+                part.downloaded_package.is_none() || gap.reason != Reason::DownloadsAndRuns
+            })
+            .map(|gap| (gap, gap.file.as_str()))
+            .collect()
+    });
+    gaps.sort_by(|a, b| (&a.file, a.line, a.reason).cmp(&(&b.file, b.line, b.reason)));
     let unread = no_items
         && findings.files.read.is_empty()
         && (!findings.files.skipped.is_empty() || findings.files.package_limit_reached)
@@ -505,11 +557,6 @@ fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
         }
     }
     text
-}
-
-fn distinct<'a, T: Ord + 'a>(items: impl Iterator<Item = &'a T>) -> Vec<&'a T> {
-    let mut seen = BTreeSet::new();
-    items.filter(|item| seen.insert(*item)).collect()
 }
 
 fn download_field(raw: &str, verbose: bool) -> (String, bool) {

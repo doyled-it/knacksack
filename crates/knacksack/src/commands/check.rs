@@ -90,7 +90,7 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
                 .flat_map(|package| {
                     package.parts.iter().map(|part| {
                         json!({
-                            "plugin": package.folder, "kind": part.kind.as_str(), "id": part.id,
+                            "plugin": package.folder.as_deref().unwrap_or(&package.name), "kind": part.kind.as_str(), "id": part.id,
                             "path": part.path, "code": CodeView::from(&part.findings),
                         })
                     })

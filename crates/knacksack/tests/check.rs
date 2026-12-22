@@ -1173,9 +1173,11 @@ fn check_reports_code_as_advisory_notes_for_runnable_parts() {
         .stderr(contains(
             "note: what ks finds in the code of sample (1 hook)",
         ))
-        .stderr(contains("cause: contacts: `a.example.org` ready.sh:2"))
+        .stderr(contains("cause: ks cannot verify this code.\n"))
+        .stderr(contains(
+            "\n           contacts: `a.example.org` ready.sh:2",
+        ))
         .stderr(contains("help: run `ks check -v` to list every item"))
-        .stderr(contains("ks cannot verify this code").not())
         .stderr(contains("f.example.org").not())
         .stderr(contains("warning").not());
     ks(&root, &["check", "-v"])
@@ -1194,7 +1196,7 @@ fn check_reports_code_as_advisory_notes_for_runnable_parts() {
     let value = document(&output);
     let reports = value["code"].as_array().unwrap();
     assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].get("plugin"), Some(&Value::Null));
+    assert_eq!(reports[0]["plugin"], "sample");
     assert_eq!(reports[0]["kind"], "hook");
     assert_eq!(reports[0]["id"], "hooks/hooks.json:stop:0:0");
     assert_eq!(reports[0]["path"], "hooks/hooks.json");
@@ -1238,10 +1240,10 @@ fn check_labels_finding_groups_with_their_hook_ids() {
         .assert()
         .success()
         .stderr(contains(
-            "cause: `hooks/hooks.json:stop:0:0`\n  cause: starts: `git`",
+            "cause: `hooks/hooks.json:stop:0:0`\n           starts: `git`",
         ))
         .stderr(contains(
-            "cause: `hooks/hooks.json:stop:0:1`\n  cause: contacts: `example.org`",
+            "cause: `hooks/hooks.json:stop:0:1`\n           contacts: `example.org`",
         ));
 }
 
