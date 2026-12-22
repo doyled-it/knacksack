@@ -145,6 +145,11 @@ fn enforcement_matrix() {
         assert_eq!(result.is_none(), missing.len() == 4);
         assert_eq!(result.udp_open, os == Os::Linux);
         assert_eq!(result.fs_sockets_open, os == Os::Linux);
+        assert_eq!(
+            result.truncate_open,
+            os == Os::Linux && matches!(abi, Some(1 | 2))
+        );
+        assert_eq!(result.exec_by_name_only, os == Os::Linux);
     }
 }
 

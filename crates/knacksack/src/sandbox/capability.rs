@@ -78,6 +78,7 @@ pub enum Mode {
 /// Enforcement available for each kind of declared power.
 /// Landlock matches TCP ports, not hosts, so on Linux declared hosts are not enforced and file
 /// access leaves local unix sockets reachable.
+/// Linux limits which programs start directly. A part that can run code can start other programs.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Enforcement {
@@ -95,6 +96,10 @@ pub struct Enforcement {
     pub udp_open: bool,
     /// Whether filesystem Unix sockets stay open under the platform's sandbox.
     pub fs_sockets_open: bool,
+    /// Whether the Linux filesystem rules leave truncation unrestricted.
+    pub truncate_open: bool,
+    /// Whether execution grants describe which programs can start directly.
+    pub exec_by_name_only: bool,
 }
 
 #[allow(dead_code)]
@@ -120,6 +125,11 @@ impl Enforcement {
             net_when_none,
             udp_open: capability.os == Os::Linux,
             fs_sockets_open: capability.os == Os::Linux,
+            truncate_open: matches!(
+                (capability.os, capability.landlock_abi),
+                (Os::Linux, Some(1 | 2))
+            ),
+            exec_by_name_only: capability.os == Os::Linux,
         }
     }
 
