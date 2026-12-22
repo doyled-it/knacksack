@@ -25,7 +25,7 @@ use crate::{
         state::atomic_write,
     },
     checksum::Checksum,
-    executable::{EntryFiles, ExecPart, PartKind, PartSource, approval_parts, executable_parts},
+    executable::{EntryFiles, ExecPart, PartSource, approval_parts, executable_parts},
     lock::{Approval, ApprovalKind, Lock, LockedPackage},
     manifest::{Manifest, Powers},
     marketplace::folder,
@@ -42,10 +42,7 @@ use crate::{
     source::SourceId,
     store::Store,
 };
-use knacksack_index::{
-    code::{CodeFindings, Reason, read_parts},
-    powers::PowerTable,
-};
+use knacksack_index::{code::read_parts, powers::PowerTable};
 
 use super::{
     desired, diff,
@@ -240,15 +237,7 @@ impl Needed {
         event_scripts: &EventScripts<'_>,
         runnable: Vec<Agent>,
     ) -> Self {
-        let command = match source {
-            Some(source) => match source.handler.as_deref() {
-                Some(handler) if handler != "command" => {
-                    format!("hook type not a command: {handler}")
-                }
-                _ => source.command.clone(),
-            },
-            None => "command or URL not declared".into(),
-        };
+        let command = source.map_or_else(|| "command or URL not declared".into(), review_command);
         Self {
             package: package.name.into(),
             version: package.version.map(str::to_owned),
@@ -434,42 +423,21 @@ impl Needed {
     }
 
     fn container(&self) -> Option<String> {
-        let path = self.id.rsplitn(4, ':').nth(3)?;
-        crate::output::sync::frontmatter_container(self.part_source(), path)
-            .map(|name| review_field(&name))
-            .or_else(|| self.selector.as_deref().and_then(container_name))
+        review_container(self.part_source(), &self.id, self.selector.as_deref())
     }
 
     fn script_key(&self) -> Option<String> {
-        (!matches!(
-            self.hook_launch.first(),
-            Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
-        ) && self.part_source() == PartSource::PluginHook
-            && matches!(script::parse(&self.command), Launch::Script { .. }))
-        .then(|| script::group_key(&self.command))
+        review_script_key(self.part_source(), &self.command, &self.hook_launch)
     }
 
     fn display_name(&self) -> String {
-        if self.part_kind != ApprovalKind::Hook {
-            return review_field(&self.id);
-        }
-        if let Some(name) = self.container() {
-            return name;
-        }
-        if let Some(handler) = self.handler() {
-            return format!("{} hook", review_field(handler));
-        }
-        if self.command.is_empty() {
-            return "command not declared".into();
-        }
-        if matches!(
-            self.hook_launch.first(),
-            Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
-        ) {
-            review_field(&self.command)
-        } else {
-            review_field(&script::group_key(&self.command))
-        }
+        review_part_name(
+            self.part_kind,
+            &self.id,
+            &self.command,
+            &self.hook_launch,
+            || self.container(),
+        )
     }
 
     fn noun(&self) -> &'static str {
@@ -708,12 +676,82 @@ pub(crate) fn review_sections(
     sections
 }
 
+fn review_command(source: &ExecutableCommand) -> String {
+    match source.handler.as_deref() {
+        Some(handler) if handler != "command" => format!("hook type not a command: {handler}"),
+        _ => source.command.clone(),
+    }
+}
+
+fn review_container(source: PartSource, id: &str, selector: Option<&str>) -> Option<String> {
+    let path = id.rsplitn(4, ':').nth(3)?;
+    crate::output::sync::frontmatter_container(source, path)
+        .map(|name| review_field(&name))
+        .or_else(|| selector.and_then(container_name))
+}
+
+fn review_script_key(source: PartSource, command: &str, launch: &[HookLaunch]) -> Option<String> {
+    (!matches!(
+        launch.first(),
+        Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
+    ) && source == PartSource::PluginHook
+        && matches!(script::parse(command), Launch::Script { .. }))
+    .then(|| script::group_key(command))
+}
+
+fn review_part_name(
+    kind: ApprovalKind,
+    id: &str,
+    command: &str,
+    launch: &[HookLaunch],
+    container: impl FnOnce() -> Option<String>,
+) -> String {
+    if kind != ApprovalKind::Hook {
+        return review_field(id);
+    }
+    if let Some(name) = container() {
+        return name;
+    }
+    if let Some(handler) = command.strip_prefix("hook type not a command: ") {
+        return format!("{} hook", review_field(handler));
+    }
+    if command.is_empty() {
+        return "command not declared".into();
+    }
+    if matches!(
+        launch.first(),
+        Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
+    ) {
+        review_field(command)
+    } else {
+        review_field(&script::group_key(command))
+    }
+}
+
+pub(crate) fn findings_part_name(part: &ExecPart) -> String {
+    let source = ExecutableCommand::from(part);
+    let id = &source.part;
+    let command = review_command(&source);
+    review_script_key(id.source, &command, &source.hook_launch).unwrap_or_else(|| {
+        review_part_name(id.kind, &id.id, &command, &source.hook_launch, || {
+            review_container(id.source, &id.id, id.selector().as_deref())
+        })
+    })
+}
+
+/// Whether an agent loads this part, including support for its hook event.
+pub(crate) fn locked_part_runs_on(part: &ExecPart, agent: Agent) -> bool {
+    crate::executable::runs(agent, part.source) == crate::executable::Runs::Yes
+        && (agent != Agent::Codex || unsupported_codex_hook_event(part).is_none())
+}
+
 /// Describe a verified tree using the locked targets, independently of local installs.
 pub(crate) fn locked_review_sections(
     theme: &Theme,
     package: &LockedPackage,
     (lock, manifest_dir): (&Lock, &Path),
     (parts, manifest): (&[ExecPart], &Manifest),
+    findings: &BTreeMap<(ApprovalKind, &str), PartFindings>,
     verbose: bool,
 ) -> Vec<ReviewSection> {
     let version = package.version.as_ref().map(ToString::to_string);
@@ -733,13 +771,10 @@ pub(crate) fn locked_review_sections(
         .iter()
         .zip(&commands)
         .filter_map(|(part, command)| {
-            let codex_ignores_event = unsupported_codex_hook_event(part).is_some();
             let runnable: Vec<_> = targets
                 .iter()
                 .copied()
-                .filter(|&agent| {
-                    command.part.runs_on(agent) && !(agent == Agent::Codex && codex_ignores_event)
-                })
+                .filter(|&agent| locked_part_runs_on(part, agent))
                 .collect();
             if runnable.is_empty() {
                 return None;
@@ -754,6 +789,7 @@ pub(crate) fn locked_review_sections(
                 &event_scripts,
                 runnable,
             );
+            entry.findings = findings.get(&(approval.kind, part.id.as_str())).cloned();
             entry.agents = entry.runnable.iter().map(|agent| agent.as_str()).collect();
             if package.approvals.contains(&approval) {
                 entry.case = Case::Local;
@@ -980,7 +1016,7 @@ fn write_code_body(
         .iter()
         .zip(parts)
         .map(|(name, part)| (name.as_str(), part.findings.as_ref()));
-    write_findings_slot(out, theme, findings)
+    write_findings_slot(out, theme, findings, verbose)
 }
 
 fn write_mixed_declarations(
@@ -1820,8 +1856,9 @@ fn write_findings_slot<'a>(
     out: &mut impl Write,
     theme: &Theme,
     findings: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
+    verbose: bool,
 ) -> io::Result<()> {
-    code::write_prompt(out, theme, findings)
+    code::write_prompt(out, theme, findings, verbose, "").map(|_| ())
 }
 
 fn agent_label(name: &str) -> &str {
@@ -2448,59 +2485,9 @@ pub(super) fn describe_code_findings(needed: &mut [Needed], packages: &[DesiredP
                 .zip(indexes)
                 .zip(read_parts(&entries, &executable, &parts))
         {
-            let downloaded_package = downloaded_package(part, &findings);
-            needed[index].findings = Some(PartFindings {
-                findings,
-                definition_paths: part.definition_paths.clone(),
-                downloaded_package,
-            });
+            needed[index].findings = Some(code::part_findings(part, findings));
         }
     }
-}
-
-fn downloaded_package(part: &ExecPart, findings: &CodeFindings) -> Option<String> {
-    if !findings.files.read.is_empty()
-        || !findings.files.skipped.is_empty()
-        || !findings.files.remote.is_empty()
-        || !findings.writes.is_empty()
-        || !findings.env.is_empty()
-        || !findings.reads.is_empty()
-        || findings.programs.len() != 1
-        || findings.unfollowed.is_empty()
-        || findings
-            .unfollowed
-            .iter()
-            .any(|gap| gap.reason != Reason::DownloadsAndRuns)
-    {
-        return None;
-    }
-    let mut packages = part.definitions.iter().map(|(_, definition)| {
-        let definition = if part.kind == PartKind::Hook {
-            definition.get("hook")?
-        } else {
-            definition
-        };
-        let command = definition.get("command")?.as_str()?;
-        let args = match definition.get("args") {
-            Some(args) => Some(
-                args.as_array()?
-                    .iter()
-                    .map(serde_json::Value::as_str)
-                    .collect::<Option<Vec<_>>>()?,
-            ),
-            None => None,
-        };
-        let args = match part.kind {
-            PartKind::Hook => args.as_deref(),
-            PartKind::Monitor | PartKind::Setting => None,
-            _ => Some(args.as_deref().unwrap_or_default()),
-        };
-        capabilities::downloaded_package(command, args)
-    });
-    let package = packages.next()??;
-    packages
-        .all(|other| other.as_deref() == Some(&package))
-        .then_some(package)
 }
 
 /// Describe the full set of hooks a selector would exclude across agents.
@@ -3220,9 +3207,14 @@ mod tests {
         let review = review_lines(&parts, false).join("\n");
         assert!(
             review.contains(
-                "It runs a downloaded package (`pkg@latest`) and ks cannot see its code."
+                "It downloads `pkg@latest` from npm each time it starts, and ks cannot see its"
             ),
             "{review}"
+        );
+        let verbose_review = review_lines(&parts, true).join("\n");
+        assert!(
+            !verbose_review.contains("download and run hooks/hooks.json:"),
+            "{verbose_review}"
         );
         let json = serde_json::to_value(&parts).unwrap();
         assert_eq!(

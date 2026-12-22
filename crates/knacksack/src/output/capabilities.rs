@@ -1738,29 +1738,49 @@ fn install_spec_risk(spec: &str, python: bool) -> Option<Risk> {
     }
 }
 
-fn docker_run_risk(args: &[&str]) -> Option<Risk> {
+fn container_run<'a>(mut args: &[&'a str]) -> Option<(&'a str, Option<&'a str>)> {
     let options = Options {
         switches: "--rm --init -d --detach -i -t -it -ti --interactive --tty",
         values: "--name --platform --pull --env -e --publish -p --volume -v --mount --workdir -w --entrypoint --network -u --user",
         attached: "epvwu",
     };
-    let Some(image) = skip_options(args, options, false)
-        .ok()
-        .and_then(|args| args.first())
-    else {
+    let mut pull = None;
+    while let Some((&arg, rest)) = args.split_first() {
+        if arg == "--" {
+            return Some((*rest.first()?, pull));
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return Some((arg, pull));
+        }
+        let (flag, inline) = split_option(arg);
+        if flag == "--pull" {
+            pull = inline.or_else(|| rest.first().copied());
+        }
+        args = option_tail(arg, rest, options).ok()?;
+    }
+    None
+}
+
+fn docker_run_risk(args: &[&str]) -> Option<Risk> {
+    let Some((image, _)) = container_run(args) else {
         return Some(Risk::Unknown);
     };
-    let digest = image.rsplit_once("@sha256:").is_some_and(|(name, digest)| {
-        !name.is_empty()
-            && digest.len() == 64
-            && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-    });
     let tag = !image.contains('@')
         && image.rsplit('/').next().is_some_and(|name| {
             name.rsplit_once(':')
                 .is_some_and(|(repo, tag)| !repo.is_empty() && !tag.is_empty() && tag != "latest")
         });
-    (!(digest || tag)).then_some(Risk::Unpinned)
+    (!(exact_image_digest(image) || tag)).then_some(Risk::Unpinned)
+}
+
+fn exact_image_digest(image: &str) -> bool {
+    image.rsplit_once("@sha256:").is_some_and(|(name, digest)| {
+        !name.is_empty()
+            && digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 fn cargo_registry_run(mut args: &[&str]) -> bool {
@@ -1800,7 +1820,7 @@ fn package_option_value<'a>(
 }
 
 /// Identify the package of a direct runner invocation for the code review.
-pub(crate) fn downloaded_package(command: &str, args: Option<&[&str]>) -> Option<String> {
+pub(crate) fn downloaded_package(command: &str, args: Option<&[&str]>) -> Option<Download> {
     let shell;
     let words;
     let (program, args) = if let Some(args) = args {
@@ -1815,6 +1835,24 @@ pub(crate) fn downloaded_package(command: &str, args: Option<&[&str]>) -> Option
         (program.as_str(), words.as_slice())
     };
     let program = program_name(program);
+    if let ("docker" | "podman", ["run", args @ ..]) = (program.as_str(), args) {
+        let (image, pull) = container_run(args)?;
+        if image.is_empty() || image.contains('$') || pull == Some("never") {
+            return None;
+        }
+        return Some(Download {
+            spec: image.into(),
+            source: image_registry(image).unwrap_or_else(|| {
+                if program == "docker" {
+                    "Docker Hub".into()
+                } else {
+                    "a container registry".into()
+                }
+            }),
+            exact: exact_image_digest(image),
+            every_start: pull == Some("always"),
+        });
+    }
     let invocation = if matches!(
         program.as_str(),
         "pnpm" | "npm" | "yarn" | "bun" | "uv" | "pipx"
@@ -1823,39 +1861,170 @@ pub(crate) fn downloaded_package(command: &str, args: Option<&[&str]>) -> Option
     } else {
         args
     };
-    let runner = runner_options(&program, invocation).ok()??;
-    let mut prefix = args[..args.len() - runner.args.len()].iter().copied();
-    let mut explicit = None;
-    while let Some(arg) = prefix.next() {
-        if let Some(spec) = package_option_value(arg, &mut prefix, &program, runner.package_option)
-            && explicit.replace(spec).is_some()
-        {
-            return None;
-        }
+    if program == "pnpm" && invocation.first() == Some(&"exec") {
+        return None;
     }
-    let mut args = runner.args.iter().copied();
+    let runner = runner_options(&program, invocation).ok()??;
+    let mut explicit = None;
     let mut positional = None;
-    while let Some(arg) = args.next() {
-        if let Some(spec) = package_option_value(arg, &mut args, &program, runner.package_option) {
-            if explicit.replace(spec).is_some() {
+    let mut registry = None;
+    let mut extra_indexes = Vec::new();
+    let prefix = &args[..args.len() - runner.args.len()];
+    for (prefix, args) in [(true, prefix), (false, runner.args)] {
+        let mut args = args.iter().copied();
+        while let Some(arg) = args.next() {
+            let (flag, inline) = split_option(arg);
+            if let Some(spec) =
+                package_option_value(arg, &mut args, &program, runner.package_option)
+            {
+                if explicit.replace(spec).is_some() {
+                    return None;
+                }
+            } else if is_package_source_flag(flag) {
+                let value = inline.or_else(|| args.next())?;
+                match flag {
+                    "--registry" | "--index-url" | "-i" => registry = registry_host(value),
+                    "--extra-index-url" if runner.python => {
+                        if let Some(host) = registry_host(value) {
+                            extra_indexes.push(host);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if prefix {
+                if inline.is_none()
+                    && runner_cli_options(&program)
+                        .values
+                        .split_whitespace()
+                        .any(|value| value == flag)
+                {
+                    args.next()?;
+                }
+            } else if arg == "--" {
+                positional = args.next();
+                break;
+            } else if !arg.starts_with('-') {
+                positional = Some(arg);
+                break;
+            } else if !matches!(arg, "-y" | "--yes" | "-q" | "--quiet" | "--silent") {
                 return None;
             }
-        } else if arg == "--" {
-            positional = args.next();
-            break;
-        } else if !arg.starts_with('-') {
-            positional = Some(arg);
-            break;
-        } else if is_package_source_flag(arg.split_once('=').map_or(arg, |(flag, _)| flag)) {
-            if !arg.contains('=') {
-                args.next()?;
-            }
-        } else if !matches!(arg, "-y" | "--yes" | "-q" | "--quiet" | "--silent") {
-            return None;
         }
     }
-    let package = explicit.or(positional)?;
-    (!package.is_empty() && !package.contains('$')).then(|| package.to_owned())
+    let spec = explicit.or(positional)?;
+    if spec.is_empty()
+        || spec.contains('$')
+        || spec.starts_with(['.', '/', '~'])
+        || spec.starts_with("file:")
+    {
+        return None;
+    }
+    let source = spec_host(spec, runner.python).unwrap_or_else(|| {
+        let mut hosts =
+            vec![registry.unwrap_or_else(|| if runner.python { "PyPI" } else { "npm" }.into())];
+        for host in extra_indexes {
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        hosts.join(" and ")
+    });
+    Some(Download {
+        spec: spec.into(),
+        source,
+        exact: exact_package_version(spec, runner.python)
+            || (explicit.is_none()
+                && matches!(program.as_str(), "uvx" | "uv")
+                && exact_uv_version(spec))
+            || exact_git_ref(spec, runner.python),
+        every_start: true,
+    })
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
+pub(crate) struct Download {
+    pub spec: String,
+    pub source: String,
+    pub exact: bool,
+    pub every_start: bool,
+}
+
+fn image_registry(image: &str) -> Option<String> {
+    let (registry, _) = image.split_once('/')?;
+    if !registry.contains(['.', ':']) && registry != "localhost" {
+        return None;
+    }
+    let authority = registry.parse::<ureq::http::uri::Authority>().ok()?;
+    Some(authority.host().into())
+}
+
+fn split_option(arg: &str) -> (&str, Option<&str>) {
+    arg.split_once('=')
+        .map_or((arg, None), |(flag, value)| (flag, Some(value)))
+}
+
+fn registry_host(url: &str) -> Option<String> {
+    let location = url.split_once("://").map_or_else(
+        || url.strip_prefix("//").unwrap_or(url),
+        |(_, location)| location,
+    );
+    let authority = location.split(['/', '?', '#']).next()?;
+    let authority = authority.parse::<ureq::http::uri::Authority>().ok()?;
+    Some(authority.host().into())
+}
+
+fn hosted_git_source(spec: &str) -> Option<&'static str> {
+    match spec.split_once(':')?.0 {
+        "github" => Some("github.com"),
+        "gitlab" => Some("gitlab.com"),
+        "bitbucket" => Some("bitbucket.org"),
+        _ => None,
+    }
+}
+
+fn npm_git_shorthand(repo: &str) -> bool {
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| package_name_segment(owner) && package_name_segment(name))
+}
+
+fn spec_host(spec: &str, python: bool) -> Option<String> {
+    if let Some(host) = hosted_git_source(spec) {
+        Some(host.into())
+    } else if spec.contains("://") {
+        registry_host(spec)
+    } else if !python && npm_git_shorthand(spec.split('#').next()?) {
+        Some("github.com".into())
+    } else {
+        None
+    }
+}
+
+fn hex_digest(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn exact_uv_version(spec: &str) -> bool {
+    spec.split_once('@').is_some_and(|(name, version)| {
+        package_name_segment(name)
+            && semver::Version::parse(version)
+                .is_ok_and(|version| version.pre.is_empty() && version.build.is_empty())
+    })
+}
+
+fn exact_git_ref(spec: &str, python: bool) -> bool {
+    if let Some((repo, revision)) = spec.rsplit_once('#') {
+        let git_repo = repo.starts_with("git+")
+            || repo.starts_with("git://")
+            || hosted_git_source(repo).is_some()
+            || repo.ends_with(".git")
+            || (!python && npm_git_shorthand(repo));
+        git_repo && hex_digest(revision, 40)
+    } else {
+        spec.starts_with("git+")
+            && spec
+                .rsplit_once('@')
+                .is_some_and(|(_, revision)| hex_digest(revision, 40))
+    }
 }
 
 fn package_runner_risk(
@@ -1917,17 +2086,18 @@ fn package_spec_risk(spec: &str, python: bool) -> Option<Risk> {
     }
 }
 
+fn package_name_segment(name: &str) -> bool {
+    name.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        && !package_archive_name(name)
+}
+
 fn exact_package_version(spec: &str, python: bool) -> bool {
-    let name_segment = |name: &str| {
-        name.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-            && !package_archive_name(name)
-    };
     if python {
         spec.split_once("==").is_some_and(|(name, version)| {
-            name_segment(name)
+            python_package_name(name)
                 && version.starts_with(|ch: char| ch.is_ascii_digit())
                 && version
                     .bytes()
@@ -1936,15 +2106,27 @@ fn exact_package_version(spec: &str, python: bool) -> bool {
     } else {
         spec.rsplit_once('@').is_some_and(|(name, version)| {
             let valid_name = if let Some(scoped) = name.strip_prefix('@') {
-                scoped
-                    .split_once('/')
-                    .is_some_and(|(scope, package)| name_segment(scope) && name_segment(package))
+                scoped.split_once('/').is_some_and(|(scope, package)| {
+                    package_name_segment(scope) && package_name_segment(package)
+                })
             } else {
-                name_segment(name)
+                package_name_segment(name)
             };
             valid_name && semver::Version::parse(version).is_ok()
         })
     }
+}
+
+fn python_package_name(name: &str) -> bool {
+    let Some((package, extras)) = name.split_once('[') else {
+        return package_name_segment(name);
+    };
+    package_name_segment(package)
+        && extras.strip_suffix(']').is_some_and(|extras| {
+            extras
+                .split(',')
+                .all(|extra| package_name_segment(extra.trim()))
+        })
 }
 
 fn package_archive_name(name: &str) -> bool {
