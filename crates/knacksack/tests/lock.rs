@@ -507,8 +507,10 @@ fn explicit_registry_dependency_reports_how_to_configure_the_registry() {
         .assert()
         .code(1)
         .stdout(contains("\"headline\":\"no registry is configured\""))
-        .stderr(contains("registry.toml"))
-        .stderr(contains("root_keys"));
+        .stdout(contains(
+            "\"help\":[\"`unset KNACKSACK_REGISTRY_ROOT_KEYS`\"",
+        ))
+        .stderr(contains("help: `unset KNACKSACK_REGISTRY_ROOT_KEYS`"));
     assert!(!project.root.join("ks.lock").exists());
 }
 
