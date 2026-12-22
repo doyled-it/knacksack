@@ -33,53 +33,56 @@ Each Worker has its own `WRITER` namespace, GitHub OAuth app and client ID, GitH
 | Tool override | `KS_CURL` |
 | Tool override | `KS_REGISTRY_TOOLS` |
 | Tool override | `KS_JQ` |
+| Tool override | `KS_GIT` |
 
 ## First deployment
 
-Complete staging first, then repeat for production. Run the scripts from the repository root. Set `env` to the environment name and `KS_REGISTRY_HOST` to its hostname above, without `https://`, a port, or a path. Use Wrangler, Git, curl, jq, shasum, `worker-build`, and the locked Rust toolchain on the deployment workstation.
+Complete staging first, then repeat for production. Run the scripts from the repository root. Set `env` to the environment name. The scripts select the public host from `scripts/registry/environments.env`. If you export `KS_REGISTRY_HOST` for the examples below, use the exact hostname for the selected environment. Use Wrangler, Git, curl, jq, shasum, `worker-build`, and the locked Rust toolchain on the deployment workstation.
 
-1. Create or select the Cloudflare account, enable multifactor authentication, and subscribe to Workers Paid.
-2. Set a billing notification at USD 10.
-3. Set a second billing notification at USD 25.
-4. Enable R2 for the account.
-5. Confirm the selected registry hostname is in a zone managed by that account.
-6. Set up Cloudflare Email Routing for `abuse@` and `security@` at the configured contact domain. Verify forwarding for both addresses.
-7. Create a GitHub OAuth app for this environment, with device flow enabled. Record its client ID and generate its secret.
-8. Create this environment's GitHub API token with read access to public GitHub repository data.
-9. Build the operator tools with `cargo build -p registry-tools --locked`. Put the resulting binary on PATH or set `KS_REGISTRY_TOOLS` to its path.
-10. Run `wrangler login` on the deployment workstation.
-11. Run `scripts/registry/bootstrap.sh "$env" --yes` in a terminal. Type the environment name, then enter each secret at its own Wrangler prompt. If Wrangler offers to create the initial Worker, verify the account and name before accepting.
-12. Run `scripts/registry/ceremony.sh init "$env"` with `KS_REGISTRY_KEYS_DIR` pointing at offline signing media. Follow the [key ceremony](registry-keys.md#initialize-an-environment) to back up the root and distribute the operator keys.
-13. Run the `wrangler secret put ONLINE_KEY_SEED` command printed by the ceremony in the registry Worker configuration directory, using the seed on stdin. Transfer only the online seed to the deployment workstation.
-14. In `crates/registry-worker/wrangler.jsonc`, set `CONTACT_DOMAIN`, `ONLINE_KEY_ID` and `OAUTH_CLIENT_ID`, and add the ceremony's public root and operator settings to `SERVICE_CONFIG_OVERLAY`. Commit and push the configuration before deployment.
-15. Run `scripts/registry/publish-keys.sh "$env" "$KS_REGISTRY_KEYS_DIR/$env/keys.json" --yes`. Set `KS_REGISTRY_ROOT_KEYS` to the trusted public roots first, as whitespace-separated `id:base64` values with the `ed25519-public:` file marker removed. Keep the public list and all seed files in their designated locations when transferring to the deployment workstation.
-16. Run `scripts/registry/deploy.sh "$env"` to review the bundle and preflight output.
-17. Run `scripts/registry/deploy.sh "$env" --yes --first` before the domain is attached. Type the environment name. For production, use a clean, pushed `main` checkout and set `KS_STAGING_PROVEN` to the full commit SHA you exercised on staging.
-18. In Workers & Pages, add the custom domain to the deployed Worker under **Settings > Domains & Routes**. Leave the preview and `workers.dev` URLs disabled.
-19. Check `curl -fsS "https://$KS_REGISTRY_HOST/v1/health"` for `"frozen":false` and `"paused":false`.
-20. Check `curl -fsS "https://$KS_REGISTRY_HOST/.well-known/security.txt"` for the monitored contacts.
-21. Check `curl -fsS "https://$KS_REGISTRY_HOST/status"` for maintenance and index status. On a new empty store, wait for the first hourly maintenance run to create signed metadata.
-22. From a client configured with this environment's trusted roots, run `ks search example` and confirm the signed index loads. Record the staging commit only after the staging smoke checks pass.
+1. Create or select the Cloudflare account, enable multifactor authentication, and subscribe to Workers Paid. Record the account ID from Workers & Pages. Set `CLOUDFLARE_ACCOUNT_ID` on the deployment workstation if Wrangler has access to several accounts.
+2. Set billing notifications at USD 10 and USD 25. Enable R2 for the account.
+3. Confirm the registry hostname is in a zone managed by that account. Choose the real contact domain for `CONTACT_DOMAIN`. Set up Email Routing and verify forwarding for `abuse@` and `security@` at that domain.
+4. Create a GitHub OAuth app for this environment with device flow enabled. Record its client ID and generate its secret. Create its GitHub API token with read access to public GitHub repository data.
+5. Create the mirror repository outside the Cloudflare account and enable its scheduled verification and alerts before launch. Create the public staging sample repository for publish and read checks.
+6. Record the abuse and security response targets, the key-list lifetime, the hold period, the minimum account age, and the daily limits. Name the second backup holder and confirm separate offline custody.
+7. Build the operator tools with `cargo build -p registry-tools --locked`. Put the binary on PATH or set `KS_REGISTRY_TOOLS`. Run `wrangler login` on the deployment workstation.
+8. Run `scripts/registry/bootstrap.sh "$env" --yes` from a terminal. Type the environment name, then enter each secret at its own Wrangler prompt. If Wrangler offers to create the initial Worker, verify the account and name before accepting.
+9. Run `scripts/registry/ceremony.sh init "$env"` with `KS_REGISTRY_KEYS_DIR` pointing at offline signing media. Follow the [key ceremony](registry-keys.md#initialize-an-environment) to back up the root and distribute the operator keys.
+10. Run the `wrangler secret put ONLINE_KEY_SEED` command printed by the ceremony in the Worker configuration directory with the seed on stdin. Keep the root and operator seeds in offline custody.
+11. In `crates/registry-worker/wrangler.jsonc`, set `CONTACT_DOMAIN`, `ONLINE_KEY_ID`, and `OAUTH_CLIENT_ID`. From the `ServiceConfig` section of `registry-tools config-fragment` output, copy `transfer_threshold` into the top of `SERVICE_CONFIG_OVERLAY` before any table, then copy the complete `[root_keys]` and `[operator_keys]` tables. Keep the existing `deployment_id` and OIDC audience lines. Commit and push the configuration before deployment.
+12. Set `KS_REGISTRY_ROOT_KEYS` to the configured roots as whitespace-separated `id:base64` values, removing the `ed25519-public:` file marker. Run `scripts/registry/publish-keys.sh "$env" "$KS_REGISTRY_KEYS_DIR/$env/keys.json" --yes`. For the first list, add `--live-list-unreachable` if the public host has no reachable endpoint yet. Confirm the serial against the deployment records before accepting the warning.
+13. Run `scripts/registry/deploy.sh "$env"` to review the bundle and preflight output.
+14. Run `scripts/registry/deploy.sh "$env" --yes --first` before the domain is attached. Type the environment name after reviewing the checks. For production, use a clean `main` checkout at the current remote `main` tip and set `KS_STAGING_PROVEN` to the full commit SHA you exercised on staging.
+15. In Workers & Pages, add the custom domain under **Settings > Domains & Routes**. Leave the preview and `workers.dev` URLs disabled.
+16. Add the rate-limiting rule described below and test it against staging before applying it to production.
+17. Run `curl -sS -w '\nHTTP %{http_code}\n' "https://$KS_REGISTRY_HOST/v1/health"` and check the deployment ID, `"frozen":false`, and `"paused":false`. An HTTP 503 can report `daily job has not run` from two hours after the first signed metadata until the daily run at 04:00 UTC. Read the JSON reason before deciding whether it needs intervention.
+18. Check the monitored contacts at `/.well-known/security.txt` and the maintenance and index state at `/status`. On a new empty store, the first hourly maintenance run can create signed metadata.
+19. Drill the kill switch on staging. Turn it on, wait up to 30 seconds for cached health, confirm the pause and the sample repository's blocked publish, then turn it off and verify publishing resumes.
+20. From a client configured with this environment's trusted roots, run `ks search example` and confirm the signed index loads. Record the staging commit only after the staging smoke checks pass. Confirm that the mirror can read the index and sends alerts.
 
-If production configuration changes the commit after the staging checks, deploy and smoke-test that commit on staging before proving it for production. For an update, omit `--first`. `--skip-staging-gate` is an explicit production override recorded in the script output. Reserve it for an operator decision.
+If production configuration changes the commit after the staging checks, deploy and smoke-test that commit on staging before proving it for production. For an update, omit `--first`. Reserve `--skip-staging-gate` for an explicit production decision.
+
+Use `deploy.sh "$env" --yes --recover` to ship a fix when health is unavailable or would block the deployment. Keep the checkout and staging proof ready, review the recovery warning, then type `recover staging` or `recover production`. Recovery skips the health gate only. Frozen storage still needs the recovery steps below.
 
 ## Cost controls and publishing pause
 
 Cloudflare has no hard spend cap. Route both alerts to an attended address. Review request, CPU, Durable Object, and R2 usage when either alert fires.
 
-In the zone dashboard, add a **Security > WAF > Rate limiting rules** rule for the registry hostnames. Match method `POST` and paths `/v1/publish`, `/v1/yank`, `/v1/unyank`, and paths starting with `/v1/operator/`. Count by client IP. Set a blocking response after a burst limit the plan supports, and test it on staging before applying it to production. Keep signed operator requests subject to the rule. The Worker uses service-level daily quotas as a second limit.
+In the zone dashboard, add a **Security > WAF > Rate limiting rules** rule for the registry hostnames. Match method `POST` and paths `/v1/publish`, `/v1/yank`, `/v1/unyank`, and paths starting with `/v1/operator/`. Also rate limit `GET /v1/health`. Count by client IP. Set a blocking response after a burst limit the plan supports, and test it on staging before applying it to production. Keep signed operator requests subject to the rule. The Worker uses service-level daily quotas as a second limit.
 
-Run `scripts/registry/kill-switch.sh on "$env"` to pause publishes, hold release, and owner yank and unyank. The switch writes a Workers secret and applies without a code deploy. Operator takedowns and scheduled re-signing continue. Run `scripts/registry/kill-switch.sh off "$env"` to delete the secret, then use `scripts/registry/kill-switch.sh status "$env"` to check the effective state. Confirm Wrangler's delete prompt if it appears. For a hard stop, disable the custom domain or route in the dashboard. That also cuts off public reads and operator requests.
+Run `scripts/registry/kill-switch.sh on "$env"` to pause publishes, hold release, and owner yank and unyank. The switch writes a Workers secret and applies without a code deploy. Operator takedowns and scheduled re-signing continue. Run `scripts/registry/kill-switch.sh off "$env"` to delete the secret, then use `scripts/registry/kill-switch.sh status "$env"` to check the effective state. Health can lag by up to 30 seconds because it is cached at the edge. The deploy and status scripts print the `Age` header in seconds when present. Confirm Wrangler's delete prompt if it appears. For a hard stop, disable the custom domain or route in the dashboard. That also cuts off public reads and operator requests.
 
 ## Backup and rollback
 
-Run `scripts/registry/backup.sh "$env" "$backup_dir"` with a private destination outside Git. The script compares the snapshot with `meta.json`, downloads every indexed file over HTTPS, and checks each SHA-256 and length. It tries the UTC date today and then yesterday for the private state export. Use `--date YYYY-MM-DD` to select an older export still retained in R2. Verify the backed-up signed index against the trusted roots before using it for recovery. Store the export under restricted access because it contains holds and workflow pins.
+Run `scripts/registry/backup.sh "$env" "$backup_dir"` with a private destination outside Git. The script compares the snapshot with `meta.json`, downloads every indexed file over HTTPS, and checks each SHA-256 and length. It tries the UTC date today and then yesterday for the private state export. Use `--date YYYY-MM-DD` to select an older export still retained in R2. The public backup checks the snapshot digest and file contents, with a limit of 10,000 listed files, 16 MiB per public file and 512 MiB across the listed files. It uses a `.partial` directory until all checks complete. Store the export under restricted access because it contains holds and workflow pins.
 
-From the registry Worker configuration directory, run `wrangler rollback --env "$env"` to roll back the Worker deployment. This does not roll back R2 data or Durable Object storage. Check the effective kill switch, verify signed metadata and compare the served serial with the external mirror after rollback.
+From the Worker configuration directory, run `wrangler rollback --env "$env"` to roll back the Worker deployment. R2 data and Durable Object storage stay in place. Whether Cloudflare restores earlier secret values is unverified. After any rollback, repeat the ceremony's `ONLINE_KEY_SEED` secret step with a valid, non-revoked seed that matches the selected version’s key ID. Check `kill-switch.sh status "$env"`, reapply the intended switch setting, and review the GitHub secrets. Use a pinned client and the external mirror to check the served serial and index.
 
 ## Frozen writer
 
-Pause publishing. Compare the last known good signed metadata and snapshot in the external mirror with the current R2 objects. Use a verified backup to repair missing or partially written package files, hints, snapshot and metadata. Keep the objects consistent and preserve the index serial floor clients have seen. If private state also needs recovery, use the Durable Object recovery controls and the dated export to reconcile workflow pins and holds before resuming publishes.
+Pause publishing. Compare the last known good signed metadata and snapshot in the external mirror with the current R2 objects. Use the backups for manual reconstruction of the R2 objects in the Cloudflare dashboard. Keep package files, hints, snapshot, and metadata consistent and preserve the index serial floor clients have seen.
+
+There is no Durable Object import or restore command. Use the dated export to identify previous pins and holds. Operators can send `reject-hold` to discard an existing hold, `clear-pin` to remove an existing workflow pin, and `unfreeze` to ask the writer to recheck the repaired index.
 
 Send the `unfreeze` action with body `{}` and one operator signature using the commands below. The action rechecks consistency and leaves the writer frozen if the store still disagrees with the index. Confirm that `/v1/health` reports `"frozen":false`, that a pinned client can read the index, and that scheduled maintenance succeeds before turning the kill switch off.
 
@@ -89,7 +92,7 @@ Run the mirror outside the Cloudflare account. Every 30 minutes it should fetch 
 
 ## Operator requests and takedowns
 
-Use fresh UTC timestamps and nonces for each request. Set `action` to the action name, and save its exact JSON body as `body.json` in a private directory. Set `operator_a` and `operator_b` to the configured key IDs. Each custodian signs the same deployment ID, body, timestamp, and nonce on their own machine. Bring back the signature files and use them before the ten-minute window closes.
+Use fresh UTC timestamps and nonces for each request. Set `action` to the action name, and save its exact JSON body as `body.json` in a private directory. Set `operator_a` and `operator_b` to the configured key IDs. Set `seed_a` to the primary custodian’s private seed file on their signing machine and `pub_a` and `pub_b` to the corresponding tagged public-key files on the assembly machine. The second custodian uses their own private seed. Each `--out` path must be new. Each custodian signs the same deployment ID, body, timestamp, and nonce on their own machine. Bring back the signature files and use them before the ten-minute window closes.
 
 ```sh
 issued=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -99,7 +102,7 @@ registry-tools operator-sign --deployment-id "$env" --key-id "$operator_a" \
   --issued-at "$issued" --nonce "$nonce" --out sig-a.json
 ```
 
-For `transfer` and `redact`, get a second signature from the independent custodian using the same command with their key ID and seed and `--out sig-b.json`. Assemble and send the one-signature request as follows. For two signatures, add `--sig sig-b.json --operator-key "$operator_b:$pub_b"` to assembly.
+For `transfer` and `redact`, get a second signature from the independent custodian using the same signing command with their key ID and seed and `--out sig-b.json`. Share the original `issued`, `nonce`, and exact body with that custodian. Reuse those values for signing and assembly. Assemble and send the one-signature request as follows. For two signatures, add `--sig sig-b.json --operator-key "$operator_b:$pub_b"` to assembly.
 
 ```sh
 registry-tools operator-assemble --deployment-id "$env" --operator-key "$operator_a:$pub_a" \
@@ -117,13 +120,14 @@ curl -fsS -H 'Content-Type: application/json' --data-binary @request.json \
 
 ## Leaked credentials
 
-- **Online signing key.** Pause publishing or disable the route if the compromised signer is still serving traffic. Compare the last verified serial and index with the mirror. Use the [online key revocation ceremony](registry-keys.md#revoke-an-online-key) to publish a higher-serial list without the exposed key. Replace `ONLINE_KEY_SEED` and deploy the matching `ONLINE_KEY_ID`. Check metadata after scheduled re-signing and verify the fresh signature against the pinned roots before resuming service. Coordinate the switch so clients spend as little time as possible with metadata signed by the revoked key. Record the affected window and notify clients.
+- **Online signing key.** Pause publishing or disable the route if the compromised signer is still serving traffic. Compare the last verified serial with the mirror. Use the [revocation ceremony](registry-keys.md#revoke-an-online-key) to publish a higher-serial list without the exposed key. Set the new `ONLINE_KEY_SEED` and deploy the matching `ONLINE_KEY_ID`. The secret takes effect before the ID update, and signing fails until they match. The ID change needs a commit. Production also needs a matching `KS_STAGING_PROVEN` or an explicit `--skip-staging-gate`. A daily failure during the mismatch blocks regular deployment for two hours. Use `--recover` and its recovery phrase if that failure would block the fix. There is no manual re-sign action. For existing metadata the hourly job re-signs only after 24 hours of age, so clients may reject the old signature until the 04:00 UTC daily run. Check the new signature using a pinned client before resuming service, record the affected window, and notify clients.
 - **GitHub API token or OAuth app secret.** Pause publishing and revoke the exposed value at GitHub. Generate a replacement for the affected environment and enter it at `wrangler secret put GITHUB_API_TOKEN --env "$env"` or `wrangler secret put OAUTH_CLIENT_SECRET --env "$env"`, from the registry Worker configuration directory. Redeploy the verified configuration, test the affected GitHub flow, and resume publishing after reviewing the publish and hold records.
 
 ## Script refusal conditions
 
-- `deploy.sh` rejects a dirty tree, production off `main`, or a HEAD absent from remote-tracking branches. It performs a dry run before it asks for confirmation. Actual deployment requires `--yes` and an exact typed environment name. Production also needs a matching staging proof or the explicit override. A frozen writer, an unresolved cron failure less than two hours old, or invalid health data blocks deployment. The script prints the first attention reason from the status page. `--first` permits unavailable health only before the first deployment and is refused when an HTTP endpoint responds.
-- `bootstrap.sh` prints the plan without `--yes`. It refuses a mismatched confirmation and stops if bucket creation fails for any reason other than an existing bucket. Enter the credentials at Wrangler's prompts.
-- `publish-keys.sh` checks the candidate with `registry-tools verify-keys` before any upload. Missing pins, expired or invalid keys, and a serial at or below the served list block the write. A valid candidate with less than 21 days left still verifies, with a warning. Without a reachable live list, compare the candidate serial with your deployment records. Serialize key uploads for each environment. The upload requires `--yes` and the typed environment.
-- `kill-switch.sh` requires the typed environment for `on` and `off`. The `status` command requires a health response carrying a boolean switch state.
-- `backup.sh` refuses a destination inside Git, an existing timestamped folder, an invalid snapshot, mismatched bytes, or an unavailable state export. It removes partial backups on failure.
+- `deploy.sh` rejects a dirty tree. Production requires a local `main` checkout whose HEAD equals the current `origin` main tip, plus staging proof or its explicit override. Staging requires HEAD on a remote-tracking branch. Deployment requires `--yes` and the exact typed phrase after the checks. Piped input can supply that phrase. A frozen writer, a recent unresolved cron failure, or invalid health blocks normal deployment. `--first` allows an unreachable host for the first deployment and is refused when a host responds. `--recover` skips only health and uses a recovery phrase.
+- `bootstrap.sh` prints its plan without `--yes`. Actual bootstrap requires a terminal, the typed environment, and successful Wrangler prompts for the secrets.
+- `publish-keys.sh` verifies the candidate against the selected Worker overlay. Missing or mismatched root pins, expired or invalid keys, and a serial at or below the live list block the upload. A valid candidate with less than 21 days left produces a warning. If the live list is unreachable, compare serials with deployment records and supply `--live-list-unreachable`. Review all checks before typing the environment. Serialize key uploads for each environment.
+- `kill-switch.sh` requires the typed environment for `on` and `off`. These actions use the typed name without a `--yes` flag or health preflight so the switch remains usable in emergencies. The `status` command checks the deployment ID and pause state from health.
+- `backup.sh` rejects a destination inside Git, an existing backup folder, an invalid or oversized snapshot, mismatched bytes, or an unavailable state export. On an interrupted run, remove an abandoned `.partial` directory only after confirming no backup is still using it.
+- The scripts reject `KS_REGISTRY_HOST` when it differs from the selected environment’s tracked public host.
