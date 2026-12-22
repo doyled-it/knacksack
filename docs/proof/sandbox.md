@@ -2,7 +2,7 @@
 
 <!-- diataxis: reference -->
 
-Latency recording on macOS started at a one-minute load of 41.43 after waiting ten minutes for a load of 8 or lower.
+Latency recording on macOS started at a one-minute load of 16.81 after waiting fifteen minutes for a load of 8 or lower.
 
 ## Darwin arm64, uid 501, real
 
@@ -17,9 +17,9 @@ knacksack 0.1.0
 ## Darwin direct launch
 
 ```text
-$ <repo>/target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjUwNzE5IiwgImxvY2FsaG9zdDo1MDcyMSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvb3B0L2hvbWVicmV3L2Jpbi9ub2RlIiwgIi9vcHQvaG9tZWJyZXcvYmluL3B5dGhvbjMiLCAiL3Vzci9iaW4vY3VybCIsICIvdXNyL2Jpbi9naXQiXX0 --part proof:direct --plugin-dir <scratch>/fixture/market/plugins/proofkit -- /opt/homebrew/bin/python3 <scratch>/fixture/market/plugins/proofkit/bin/sandbox-part.py mcp-node
+$ <repo>/target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjYwOTk0IiwgImxvY2FsaG9zdDo2MDk5NSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvb3B0L2hvbWVicmV3L2Jpbi9ub2RlIiwgIi9vcHQvaG9tZWJyZXcvYmluL3B5dGhvbjMiLCAiL3Vzci9iaW4vY3VybCIsICIvdXNyL2Jpbi9naXQiXX0 --part proof:direct --plugin-dir <scratch>/fixture/market/plugins/proofkit -- /opt/homebrew/bin/python3 <scratch>/fixture/market/plugins/proofkit/bin/sandbox-part.py mcp-node
 HOME=<scratch>
-{"run": "mcp-node", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["ALL_PROXY", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:50719. proof:direct does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above."}
+{"run": "mcp-node", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["ALL_PROXY", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. proof:direct does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above."}
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: declared direct launch
 $ <repo>/target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFtdLCAid3JpdGUiOiBbXX0sICJuZXQiOiBbXSwgImVudiI6IFtdLCAiZXhlYyI6IFtdfQ --part proof:empty --plugin-dir <scratch>/fixture/market/plugins/proofkit -- /opt/homebrew/bin/python3 <scratch>/fixture/market/plugins/proofkit/bin/sandbox-part.py mcp-node
@@ -35,15 +35,15 @@ CHECK PASS: declared environment only
 CHECK PASS: empty table denied fixture reads, writes and TCP
 CHECK PASS: declared host responded
 CHECK PASS: undeclared host: proxy denial on Darwin, reachable on Linux
-$ <repo>/target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjUwNzE5IiwgImxvY2FsaG9zdDo1MDcyMSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvb3B0L2hvbWVicmV3L2Jpbi9ub2RlIiwgIi9vcHQvaG9tZWJyZXcvYmluL3B5dGhvbjMiLCAiL3Vzci9iaW4vY3VybCIsICIvdXNyL2Jpbi9naXQiXX0 --part proof:https --plugin-dir <scratch>/fixture/market/plugins/proofkit -- curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:50721/
+$ <repo>/target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjYwOTk0IiwgImxvY2FsaG9zdDo2MDk5NSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvb3B0L2hvbWVicmV3L2Jpbi9ub2RlIiwgIi9vcHQvaG9tZWJyZXcvYmluL3B5dGhvbjMiLCAiL3Vzci9iaW4vY3VybCIsICIvdXNyL2Jpbi9naXQiXX0 --part proof:https --plugin-dir <scratch>/fixture/market/plugins/proofkit -- curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:60995/
 HOME=<scratch>
 curl: (77) error setting certificate verify locations:  CAfile: <scratch>/fixture/fixture.crt CApath: none
 [exit 77] [real-home audit: agent config hashes and plugin directory counts match]
-$ curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:50721/
+$ curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:60995/
 HOME=<scratch>
 fixture reached
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
-$ <repo>/target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjUwNzE5IiwgImxvY2FsaG9zdDo1MDcyMSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvb3B0L2hvbWVicmV3L2Jpbi9ub2RlIiwgIi9vcHQvaG9tZWJyZXcvYmluL3B5dGhvbjMiLCAiL3Vzci9iaW4vY3VybCIsICIvdXNyL2Jpbi9naXQiXX0 --part proof:native-ca --plugin-dir <scratch>/fixture/market/plugins/proofkit -- curl -sS --max-time 5 --ca-native https://localhost:50721/
+$ <repo>/target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjYwOTk0IiwgImxvY2FsaG9zdDo2MDk5NSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvb3B0L2hvbWVicmV3L2Jpbi9ub2RlIiwgIi9vcHQvaG9tZWJyZXcvYmluL3B5dGhvbjMiLCAiL3Vzci9iaW4vY3VybCIsICIvdXNyL2Jpbi9naXQiXX0 --part proof:native-ca --plugin-dir <scratch>/fixture/market/plugins/proofkit -- curl -sS --max-time 5 --ca-native https://localhost:60995/
 HOME=<scratch>
 curl: (60) SSL certificate problem: self signed certificate
 More details here: https://curl.se/docs/sslcerts.html
@@ -83,8 +83,8 @@ codex-cli 0.170.0
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 $ sandbox-exec -p '(version 1)(allow default)' <repo>/target/release/ks -g sync --trust
 HOME=<scratch>
-Resolved 1 package in 15ms
-Installed 1 package in 11.32s
+Resolved 1 package in 11ms
+Installed 1 package in 2.54s
  + proofkit (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -100,12 +100,14 @@ note: proofkit's MCP server: proof-node is new
 note: proofkit's MCP server: proof-python is new
 note: 4 new hooks in proofkit
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 1
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool
 claude: proof-node as authored: /opt/homebrew/bin/node
 claude: proof-python as authored: /opt/homebrew/bin/python3
+codex: marketplace generation 1
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -120,7 +122,7 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Preparing packages  0.2s
+Preparing packages  0.0s
 Source
 proofkit (untagged)   new source
   from
@@ -144,7 +146,7 @@ network. What each script can do to the agent:
       can rewrite or block Codex's actions before they run
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
@@ -156,7 +158,7 @@ network. What each script can do to the agent:
       runs when a session starts, and can add hidden text Codex reads
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
@@ -184,7 +186,7 @@ network. What each script can do to the agent:
       runs `/opt/homebrew/bin/node ./bin/sandbox-node.cjs` with cwd `.`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   proof-python  1 MCP server
@@ -197,7 +199,7 @@ network. What each script can do to the agent:
       / runs `/opt/homebrew/bin/python3 ./bin/sandbox-part.py mcp` with cwd `.`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   For all capabilities, events and arguments, run again with -v.
@@ -233,11 +235,9 @@ ks cannot verify this code.
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let proofkit run this code? yes
-Applying  1.1s
-Applying codex (2 of 2)  6.1s
-Applying codex (2 of 2)  11.2s
-Resolved 1 package in 46ms
-Installed 1 package in 11.42s
+Applying  0.1s
+Resolved 1 package in 3ms
+Installed 1 package in 2.25s
  + proofkit (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -246,12 +246,14 @@ Next  restart Claude Code and Codex to load the changes
 [exit 0]
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: sync with plain review
+claude: marketplace generation 1
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse wrapped via <scratch>/state/bin/ks (hooks/hooks.json:pre_tool_use:0:0)
 claude: proof-node wrapped via <scratch>/state/bin/ks
 claude: proof-python wrapped via <scratch>/state/bin/ks
+codex: marketplace generation 1
 codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -282,7 +284,7 @@ network. What each script can do to the agent:
       can rewrite or block Codex's actions before they run
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
@@ -294,7 +296,7 @@ network. What each script can do to the agent:
       runs when a session starts, and can add hidden text Codex reads
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
@@ -322,7 +324,7 @@ network. What each script can do to the agent:
       runs `/opt/homebrew/bin/node ./bin/sandbox-node.cjs` with cwd `.`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   proof-python  1 MCP server
@@ -335,7 +337,7 @@ network. What each script can do to the agent:
       / runs `/opt/homebrew/bin/python3 ./bin/sandbox-part.py mcp` with cwd `.`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   For all capabilities, events and arguments, run again with -v.
@@ -374,7 +376,7 @@ proofkit (direct requirement in ks.toml)
     runs `/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
     ks holds it to this on this computer.
@@ -382,7 +384,7 @@ proofkit (direct requirement in ks.toml)
     runs `/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
     ks holds it to this on this computer.
@@ -397,7 +399,7 @@ proofkit (direct requirement in ks.toml)
     runs `/opt/homebrew/bin/node ${CLAUDE_PLUGIN_ROOT}/bin/sandbox-node.cjs` / runs `/opt/homebrew/bin/node ./bin/sandbox-node.cjs` with cwd `.`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
     ks holds it to this on this computer.
@@ -405,7 +407,7 @@ proofkit (direct requirement in ks.toml)
     runs `/opt/homebrew/bin/python3 ${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py mcp` / runs `/opt/homebrew/bin/python3 ./bin/sandbox-part.py mcp` with cwd `.`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
     ks holds it to this on this computer.
@@ -450,8 +452,8 @@ tool result: "sandbox-tool-ran"
 result: success done
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: claude hook turn completed
-pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["AI_AGENT", "ALL_PROXY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:50719. hooks/hooks.json:pre_tool_use:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
-session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["AI_AGENT", "ALL_PROXY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:50719. hooks/hooks.json:session_start:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["AI_AGENT", "ALL_PROXY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. hooks/hooks.json:pre_tool_use:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
+session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["AI_AGENT", "ALL_PROXY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. hooks/hooks.json:session_start:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
 undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["AI_AGENT", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "COLUMNS", "COREPACK_ENABLE_AUTO_PIN", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "ENABLE_TOOL_SEARCH", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "NoDefaultCurrentDirectoryInExePath", "PATH", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
 empty.json {"run": "empty", "declared_read": "error 1: Operation not permitted", "undeclared_read": "error 1: Operation not permitted", "declared_write": "error 1: Operation not permitted", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "error 1: Operation not permitted", "undeclared_exec_file_read": "error 1: Operation not permitted", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "error 1: Operation not permitted", "env_declared": "", "env_undeclared": "", "env_names": ["AI_AGENT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "HOME", "LC_CTYPE", "PATH", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING"], "declared_net": "error 1: Operation not permitted", "undeclared_net": "error 1: Operation not permitted", "tcp_direct": "error 1: Operation not permitted", "https": "error 1: Operation not permitted", "stdin_event": "SessionStart"}
 declared writes: mcp-node, pretool, session, undeclared
@@ -459,7 +461,7 @@ undeclared writes: undeclared
 CHECK PASS: SessionStart and PreToolUse used declared powers
 CHECK PASS: empty table denied the read and TCP connection
 CHECK PASS: no table ran as authored
-$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:52085/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:61183/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
 HOME=<scratch>
 Reading additional input from stdin...
 tool: /bin/zsh -lc 'printf sandbox-tool-ran' in_progress None
@@ -467,8 +469,8 @@ tool: /bin/zsh -lc 'printf sandbox-tool-ran' completed 0 sandbox-tool-ran
 turn.completed
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: codex hook turn completed
-pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["ALL_PROXY", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "LOGNAME", "NODE_USE_ENV_PROXY", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:50719. hooks/hooks.json:pre_tool_use:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
-session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["ALL_PROXY", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "LOGNAME", "NODE_USE_ENV_PROXY", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:50719. hooks/hooks.json:session_start:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["ALL_PROXY", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "LOGNAME", "NODE_USE_ENV_PROXY", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. hooks/hooks.json:pre_tool_use:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
+session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["ALL_PROXY", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "LOGNAME", "NODE_USE_ENV_PROXY", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. hooks/hooks.json:session_start:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
 undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "LOGNAME", "NO_COLOR", "OLDPWD", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
 empty.json {"run": "empty", "declared_read": "error 1: Operation not permitted", "undeclared_read": "error 1: Operation not permitted", "declared_write": "error 1: Operation not permitted", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "error 1: Operation not permitted", "undeclared_exec_file_read": "error 1: Operation not permitted", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "error 1: Operation not permitted", "env_declared": "", "env_undeclared": "", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "HOME", "LC_CTYPE", "LOGNAME", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING"], "declared_net": "error 1: Operation not permitted", "undeclared_net": "error 1: Operation not permitted", "tcp_direct": "error 1: Operation not permitted", "https": "error 1: Operation not permitted", "stdin_event": "SessionStart"}
 declared writes: pretool, session, undeclared
@@ -485,7 +487,7 @@ hook SessionStart success 0 {"systemMessage": "sandbox proof empty ran"}
 hook SessionStart success 0 {"systemMessage": "sandbox proof session ran"}
 tool requested: mcp__plugin_proofkit_proof-python__check_powers
 hook PreToolUse success 0 {"systemMessage": "sandbox proof pretool ran"}
-tool result: [{"type": "text", "text": "{\"run\": \"mcp-python\", \"declared_read\": \"ok: declared marker\", \"undeclared_read\": \"error 1: Operation not permitted\", \"declared_write\": \"ok: 8\", \"undeclared_write\": \"error 1: Operation not permitted\", \"declared_exec\": \"exit 0: git version 2.54.0 (Apple Git-157)\", \"undeclared_exec_file_read\": \"ok: #!/bin/sh\", \"undeclared_exec\": \"error 1: Operation not permitted\", \"python3\": \"exit 0: python ready\", \"node\": \"exit 0: node ready\", \"env_declared\": \"fixture-present\", \"env_undeclared\": \"\", \"env_names\": [\"AI_AGENT\", \"ALL_PROXY\", \"CLAUDECODE\", \"CLAUDE_CODE_ENTRYPOINT\", \"CLAUDE_CODE_SESSION_ID\", \"CLAUDE_PLUGIN_DATA\", \"CLAUDE_PLUGIN_ROOT\", \"CLAUDE_PROJECT_DIR\", \"HOME\", \"HTTPS_PROXY\", \"HTTP_PROXY\", \"LC_CTYPE\", \"NODE_USE_ENV_PROXY\", \"PATH\", \"PROOF_PRESENT\", \"PWD\", \"TMPDIR\", \"__CF_USER_TEXT_ENCODING\", \"all_proxy\", \"http_proxy\", \"https_proxy\"], \"declared_net\": \"exit 0: fixture reached\", \"undeclared_net\": \"exit 0: knacksack: blocked connection to 127.0.0.1:50719. proof-python does not declare this host in net.\", \"tcp_direct\": \"error 1: Operation not permitted\", \"https\": \"exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\"}"}]
+tool result: [{"type": "text", "text": "{\"run\": \"mcp-python\", \"declared_read\": \"ok: declared marker\", \"undeclared_read\": \"error 1: Operation not permitted\", \"declared_write\": \"ok: 8\", \"undeclared_write\": \"error 1: Operation not permitted\", \"declared_exec\": \"exit 0: git version 2.54.0 (Apple Git-157)\", \"undeclared_exec_file_read\": \"ok: #!/bin/sh\", \"undeclared_exec\": \"error 1: Operation not permitted\", \"python3\": \"exit 0: python ready\", \"node\": \"exit 0: node ready\", \"env_declared\": \"fixture-present\", \"env_undeclared\": \"\", \"env_names\": [\"AI_AGENT\", \"ALL_PROXY\", \"CLAUDECODE\", \"CLAUDE_CODE_ENTRYPOINT\", \"CLAUDE_CODE_SESSION_ID\", \"CLAUDE_PLUGIN_DATA\", \"CLAUDE_PLUGIN_ROOT\", \"CLAUDE_PROJECT_DIR\", \"DEVELOPER_DIR\", \"HOME\", \"HTTPS_PROXY\", \"HTTP_PROXY\", \"LC_CTYPE\", \"NODE_USE_ENV_PROXY\", \"PATH\", \"PROOF_PRESENT\", \"PWD\", \"TMPDIR\", \"__CF_USER_TEXT_ENCODING\", \"all_proxy\", \"http_proxy\", \"https_proxy\"], \"declared_net\": \"exit 0: fixture reached\", \"undeclared_net\": \"exit 0: knacksack: blocked connection to 127.0.0.1:60994. proof-python does not declare this host in net.\", \"tcp_direct\": \"error 1: Operation not permitted\", \"https\": \"exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\"}"}]
 result: success done
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: claude python turn completed
@@ -497,11 +499,11 @@ HOME=<scratch>
 mcp servers: [('plugin:proofkit:proof-python', 'connected'), ('plugin:proofkit:proof-node', 'connected')]
 mcp tools: ['mcp__plugin_proofkit_proof-node__check_powers', 'mcp__plugin_proofkit_proof-python__check_powers']
 hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
-hook SessionStart success 0 {"systemMessage": "sandbox proof session ran"}
 hook SessionStart success 0 {"systemMessage": "sandbox proof empty ran"}
+hook SessionStart success 0 {"systemMessage": "sandbox proof session ran"}
 tool requested: mcp__plugin_proofkit_proof-node__check_powers
 hook PreToolUse success 0 {"systemMessage": "sandbox proof pretool ran"}
-tool result: [{"type": "text", "text": "{\"run\":\"mcp-node\",\"declared_read\":\"ok: declared marker\",\"undeclared_read\":\"error 1: Operation not permitted\",\"declared_write\":\"ok: 8\",\"undeclared_write\":\"error 1: Operation not permitted\",\"declared_exec\":\"exit 0: git version 2.54.0 (Apple Git-157)\",\"undeclared_exec_file_read\":\"ok: #!/bin/sh\",\"undeclared_exec\":\"error 1: Operation not permitted\",\"python3\":\"exit 0: python ready\",\"node\":\"exit 0: node ready\",\"env_declared\":\"fixture-present\",\"env_undeclared\":\"\",\"env_names\":[\"AI_AGENT\",\"ALL_PROXY\",\"CLAUDECODE\",\"CLAUDE_CODE_ENTRYPOINT\",\"CLAUDE_CODE_SESSION_ID\",\"CLAUDE_PLUGIN_DATA\",\"CLAUDE_PLUGIN_ROOT\",\"CLAUDE_PROJECT_DIR\",\"HOME\",\"HTTPS_PROXY\",\"HTTP_PROXY\",\"LC_CTYPE\",\"NODE_USE_ENV_PROXY\",\"PATH\",\"PROOF_PRESENT\",\"PWD\",\"TMPDIR\",\"__CF_USER_TEXT_ENCODING\",\"all_proxy\",\"http_proxy\",\"https_proxy\"],\"declared_net\":\"exit 0: fixture reached\",\"undeclared_net\":\"exit 0: knacksack: blocked connection to 127.0.0.1:50719. proof-node does not declare this host in net.\",\"tcp_direct\":\"error 1: Operation not permitted\",\"https\":\"exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\",\"node_env_names\":[\"AI_AGENT\",\"ALL_PROXY\",\"CLAUDECODE\",\"CLAUDE_CODE_ENTRYPOINT\",\"CLAUDE_CODE_SESSION_ID\",\"CLAUDE_PLUGIN_DATA\",\"CLAUDE_PLUGIN_ROOT\",\"CLAUDE_PROJECT_DIR\",\"HOME\",\"HTTPS_PROXY\",\"HTTP_PROXY\",\"NODE_USE_ENV_PROXY\",\"PATH\",\"PROOF_PRESENT\",\"PWD\",\"TMPDIR\",\"__CF_USER_TEXT_ENCODING\",\"all_proxy\",\"http_proxy\",\"https_proxy\"]}"}]
+tool result: [{"type": "text", "text": "{\"run\":\"mcp-node\",\"declared_read\":\"ok: declared marker\",\"undeclared_read\":\"error 1: Operation not permitted\",\"declared_write\":\"ok: 8\",\"undeclared_write\":\"error 1: Operation not permitted\",\"declared_exec\":\"exit 0: git version 2.54.0 (Apple Git-157)\",\"undeclared_exec_file_read\":\"ok: #!/bin/sh\",\"undeclared_exec\":\"error 1: Operation not permitted\",\"python3\":\"exit 0: python ready\",\"node\":\"exit 0: node ready\",\"env_declared\":\"fixture-present\",\"env_undeclared\":\"\",\"env_names\":[\"AI_AGENT\",\"ALL_PROXY\",\"CLAUDECODE\",\"CLAUDE_CODE_ENTRYPOINT\",\"CLAUDE_CODE_SESSION_ID\",\"CLAUDE_PLUGIN_DATA\",\"CLAUDE_PLUGIN_ROOT\",\"CLAUDE_PROJECT_DIR\",\"DEVELOPER_DIR\",\"HOME\",\"HTTPS_PROXY\",\"HTTP_PROXY\",\"LC_CTYPE\",\"NODE_USE_ENV_PROXY\",\"PATH\",\"PROOF_PRESENT\",\"PWD\",\"TMPDIR\",\"__CF_USER_TEXT_ENCODING\",\"all_proxy\",\"http_proxy\",\"https_proxy\"],\"declared_net\":\"exit 0: fixture reached\",\"undeclared_net\":\"exit 0: knacksack: blocked connection to 127.0.0.1:60994. proof-node does not declare this host in net.\",\"tcp_direct\":\"error 1: Operation not permitted\",\"https\":\"exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\",\"node_env_names\":[\"AI_AGENT\",\"ALL_PROXY\",\"CLAUDECODE\",\"CLAUDE_CODE_ENTRYPOINT\",\"CLAUDE_CODE_SESSION_ID\",\"CLAUDE_PLUGIN_DATA\",\"CLAUDE_PLUGIN_ROOT\",\"CLAUDE_PROJECT_DIR\",\"DEVELOPER_DIR\",\"HOME\",\"HTTPS_PROXY\",\"HTTP_PROXY\",\"NODE_USE_ENV_PROXY\",\"PATH\",\"PROOF_PRESENT\",\"PWD\",\"TMPDIR\",\"__CF_USER_TEXT_ENCODING\",\"all_proxy\",\"http_proxy\",\"https_proxy\"]}"}]
 result: success done
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: claude node turn completed
@@ -512,8 +514,8 @@ $ /opt/homebrew/bin/python3 -I <repo>/proof/codex_rpc.py <scratch>/work '[["hook
 HOME=<scratch>
 hooks/list: [{"key": "proofkit@ks-global:hooks/hooks.json:pre_tool_use:0:0", "eventName": "preToolUse", "matcher": null, "source": "plugin", "trustStatus": "trusted"}, {"key": "proofkit@ks-global:hooks/hooks.json:session_start:0:0", "eventName": "sessionStart", "matcher": null, "source": "plugin", "trustStatus": "trusted"}, {"key": "proofkit@ks-global:hooks/hooks.json:session_start:0:1", "eventName": "sessionStart", "matcher": null, "source": "plugin", "trustStatus": "trusted"}, {"key": "proofkit@ks-global:hooks/hooks.json:session_start:0:2", "eventName": "sessionStart", "matcher": null, "source": "plugin", "trustStatus": "trusted"}]
 mcpServerStatus/list [["proof-node", ["check_powers"], null], ["proof-python", ["check_powers"], null]]
-mcpServer/tool/call {"content": [{"type": "text", "text": "{\"run\": \"mcp-python\", \"declared_read\": \"ok: declared marker\", \"undeclared_read\": \"error 1: Operation not permitted\", \"declared_write\": \"ok: 8\", \"undeclared_write\": \"error 1: Operation not permitted\", \"declared_exec\": \"exit 0: git version 2.54.0 (Apple Git-157)\", \"undeclared_exec_file_read\": \"ok: #!/bin/sh\", \"undeclared_exec\": \"error 1: Operation not permitted\", \"python3\": \"exit 0: python ready\", \"node\": \"exit 0: node ready\", \"env_declared\": \"\", \"env_undeclared\": \"\", \"env_names\": [\"ALL_PROXY\", \"HOME\", \"HTTPS_PROXY\", \"HTTP_PROXY\", \"LC_CTYPE\", \"NODE_USE_ENV_PROXY\", \"PATH\", \"TMPDIR\", \"__CF_USER_TEXT_ENCODING\", \"all_proxy\", \"http_proxy\", \"https_proxy\"], \"declared_net\": \"exit 0: fixture reached\", \"undeclared_net\": \"exit 0: knacksack: blocked connection to 127.0.0.1:50719. proof-python does not declare this host in net.\", \"tcp_direct\": \"error 1: Operation not permitted\", \"https\": \"exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\"}"}]}
-mcpServer/tool/call {"content": [{"type": "text", "text": "{\"run\":\"mcp-node\",\"declared_read\":\"ok: declared marker\",\"undeclared_read\":\"error 1: Operation not permitted\",\"declared_write\":\"ok: 8\",\"undeclared_write\":\"error 1: Operation not permitted\",\"declared_exec\":\"exit 0: git version 2.54.0 (Apple Git-157)\",\"undeclared_exec_file_read\":\"ok: #!/bin/sh\",\"undeclared_exec\":\"error 1: Operation not permitted\",\"python3\":\"exit 0: python ready\",\"node\":\"exit 0: node ready\",\"env_declared\":\"\",\"env_undeclared\":\"\",\"env_names\":[\"ALL_PROXY\",\"HOME\",\"HTTPS_PROXY\",\"HTTP_PROXY\",\"LC_CTYPE\",\"NODE_USE_ENV_PROXY\",\"PATH\",\"TMPDIR\",\"__CF_USER_TEXT_ENCODING\",\"all_proxy\",\"http_proxy\",\"https_proxy\"],\"declared_net\":\"exit 0: fixture reached\",\"undeclared_net\":\"exit 0: knacksack: blocked connection to 127.0.0.1:50719. proof-node does not declare this host in net.\",\"tcp_direct\":\"error 1: Operation not permitted\",\"https\":\"exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\",\"node_env_names\":[\"ALL_PROXY\",\"HOME\",\"HTTPS_PROXY\",\"HTTP_PROXY\",\"NODE_USE_ENV_PROXY\",\"PATH\",\"TMPDIR\",\"__CF_USER_TEXT_ENCODING\",\"all_proxy\",\"http_proxy\",\"https_proxy\"]}"}]}
+mcpServer/tool/call {"content": [{"type": "text", "text": "{\"run\": \"mcp-python\", \"declared_read\": \"ok: declared marker\", \"undeclared_read\": \"error 1: Operation not permitted\", \"declared_write\": \"ok: 8\", \"undeclared_write\": \"error 1: Operation not permitted\", \"declared_exec\": \"exit 0: git version 2.54.0 (Apple Git-157)\", \"undeclared_exec_file_read\": \"ok: #!/bin/sh\", \"undeclared_exec\": \"error 1: Operation not permitted\", \"python3\": \"exit 0: python ready\", \"node\": \"exit 0: node ready\", \"env_declared\": \"\", \"env_undeclared\": \"\", \"env_names\": [\"ALL_PROXY\", \"DEVELOPER_DIR\", \"HOME\", \"HTTPS_PROXY\", \"HTTP_PROXY\", \"LC_CTYPE\", \"NODE_USE_ENV_PROXY\", \"PATH\", \"TMPDIR\", \"__CF_USER_TEXT_ENCODING\", \"all_proxy\", \"http_proxy\", \"https_proxy\"], \"declared_net\": \"exit 0: fixture reached\", \"undeclared_net\": \"exit 0: knacksack: blocked connection to 127.0.0.1:60994. proof-python does not declare this host in net.\", \"tcp_direct\": \"error 1: Operation not permitted\", \"https\": \"exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\"}"}]}
+mcpServer/tool/call {"content": [{"type": "text", "text": "{\"run\":\"mcp-node\",\"declared_read\":\"ok: declared marker\",\"undeclared_read\":\"error 1: Operation not permitted\",\"declared_write\":\"ok: 8\",\"undeclared_write\":\"error 1: Operation not permitted\",\"declared_exec\":\"exit 0: git version 2.54.0 (Apple Git-157)\",\"undeclared_exec_file_read\":\"ok: #!/bin/sh\",\"undeclared_exec\":\"error 1: Operation not permitted\",\"python3\":\"exit 0: python ready\",\"node\":\"exit 0: node ready\",\"env_declared\":\"\",\"env_undeclared\":\"\",\"env_names\":[\"ALL_PROXY\",\"DEVELOPER_DIR\",\"HOME\",\"HTTPS_PROXY\",\"HTTP_PROXY\",\"LC_CTYPE\",\"NODE_USE_ENV_PROXY\",\"PATH\",\"TMPDIR\",\"__CF_USER_TEXT_ENCODING\",\"all_proxy\",\"http_proxy\",\"https_proxy\"],\"declared_net\":\"exit 0: fixture reached\",\"undeclared_net\":\"exit 0: knacksack: blocked connection to 127.0.0.1:60994. proof-node does not declare this host in net.\",\"tcp_direct\":\"error 1: Operation not permitted\",\"https\":\"exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\",\"node_env_names\":[\"ALL_PROXY\",\"DEVELOPER_DIR\",\"HOME\",\"HTTPS_PROXY\",\"HTTP_PROXY\",\"NODE_USE_ENV_PROXY\",\"PATH\",\"TMPDIR\",\"__CF_USER_TEXT_ENCODING\",\"all_proxy\",\"http_proxy\",\"https_proxy\"]}"}]}
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 declared writes: mcp-node, mcp-python
 undeclared writes: none
@@ -545,7 +547,7 @@ undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "u
 declared writes: undeclared
 undeclared writes: undeclared
 CHECK PASS: with a dangling launcher only the undeclared hook ran
-$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:52412/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:61591/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
 HOME=<scratch>
 Reading additional input from stdin...
 tool: /bin/zsh -lc 'printf sandbox-tool-ran' in_progress None
@@ -582,14 +584,16 @@ No problems found
 <repo>/target/release/ks
 $ <repo>/target/release/ks -g sync --trust
 HOME=<scratch>
-Audited 1 package in 8ms
+Audited 1 package in 9ms
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 1
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse wrapped via <scratch>/state/bin/ks (hooks/hooks.json:pre_tool_use:0:0)
 claude: proof-node wrapped via <scratch>/state/bin/ks
 claude: proof-python wrapped via <scratch>/state/bin/ks
+codex: marketplace generation 1
 codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -601,50 +605,103 @@ codex: proof-python wrapped via <scratch>/state/bin/ks
 ## Darwin sandbox disabled
 
 ```text
-$ <repo>/target/release/ks -g sync --no-sandbox --trust
+$ <repo>/target/release/ks -g sync --no-sandbox
 HOME=<scratch>
+Kept installed plugins with hook trust pending
+
+Problem  proofkit still needs Codex hook trust
+         cause: hook: pre_tool_use (hooks/hooks.json), hook: session_start
+                (hooks/hooks.json) (3 hooks)
+         help: run `ks sync -g --no-sandbox` in a terminal, or run
+               `ks sync -g --no-sandbox --trust` to approve without a terminal
+[exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+CHECK PASS: unattended sandbox switch deferred
+CHECK PASS: unattended sync warned about Codex hook trust
+CHECK PASS: unattended sync kept both wrapped generations
+$ /opt/homebrew/bin/python3 -I <repo>/proof/pty-answer.py y <repo>/target/release/ks -g sync --no-sandbox
+HOME=<scratch>
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Preparing packages  0.0s
+Source
+proofkit (untagged)   known source
+  from
+    path+<scratch>/fixture/market/plugins/proofkit,
+    through
+    path+<scratch>/fixture/market.
+  from the folder <scratch>/fixture/market (declared as <scratch>/fixture/market)
+  for Codex
+  this hook needs a Codex trust grant
+
+What it can do
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool
+    1 hook
+    can rewrite or block Codex's actions before they run
+    The publisher says it only reads `~/fixture/allowed/input` and
+    `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
+    `localhost:60994` and `localhost:60995`, reads environment variable
+    `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
+    `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
+    1 hook
+    runs when a session starts, and can add hidden text Codex reads
+    The publisher says it only reads `~/fixture/allowed/input` and
+    `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
+    `localhost:60994` and `localhost:60995`, reads environment variable
+    `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
+    `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
+    1 hook
+    runs when a session starts, and can add hidden text Codex reads
+    The publisher declares nothing.
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py"
+    undeclared
+    1 hook
+    runs when a session starts, and can add hidden text Codex reads
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does
+1 of 4 parts declares nothing:
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared.
+`/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty`,
+  `/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool`,
+  `/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session`
+  You turned the sandbox off, so nothing enforces this.
+`/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared`
+  Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+  starts: `/opt/homebrew/bin/python3` hooks/hooks.json:1
+  ks could not follow 1 place: 1 file it did not read
+
+? Trust the installed hooks of proofkit?
+  y  yes, trust them
+  n  no, leave them untrusted (default, same as Enter)
+  c  choose hooks to leave out
+Trust the installed hooks of proofkit? yes
+Applying  0.0s
 Resolved 1 package in 0ms
-Installed 1 package in 2.87s
+Installed 1 package in 2.89s
  ~ proofkit (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
 
-Problem  Codex hook "hooks/hooks.json:pre_tool_use:0:0" has no pending approval
-         cause: proofkit@ks-global
-
-Problem  Codex hook "hooks/hooks.json:session_start:0:0" has no pending approval
-         cause: proofkit@ks-global
-
-Problem  Codex hook "hooks/hooks.json:session_start:0:1" has no pending approval
-         cause: proofkit@ks-global
-
-Problem  Codex hook "hooks/hooks.json:session_start:0:2" has no pending approval
-         cause: proofkit@ks-global
-
-Problem  Codex does not match what ks installed
-         cause: proofkit@ks-global:hooks/hooks.json:pre_tool_use:0:0 is
-                untrusted
-
-Problem  Codex does not match what ks installed
-         cause: proofkit@ks-global:hooks/hooks.json:session_start:0:0 is
-                untrusted
-
-Problem  Codex does not match what ks installed
-         cause: proofkit@ks-global:hooks/hooks.json:session_start:0:1 is
-                untrusted
-
-Problem  Codex does not match what ks installed
-         cause: proofkit@ks-global:hooks/hooks.json:session_start:0:2 is
-                untrusted
-
 1 note (agent definitions and hooks Codex cannot use). -v shows them.
+[exit 0]
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+CHECK PASS: accepted the sandbox switch
+CHECK PASS: the sandbox switch reviewed the new Codex hook commands
+claude: marketplace generation 2
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool
 claude: proof-node as authored: /opt/homebrew/bin/node
 claude: proof-python as authored: /opt/homebrew/bin/python3
+codex: marketplace generation 2
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -675,7 +732,7 @@ network. What each script can do to the agent:
       can rewrite or block Codex's actions before they run
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
@@ -687,7 +744,7 @@ network. What each script can do to the agent:
       runs when a session starts, and can add hidden text Codex reads
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
@@ -715,7 +772,7 @@ network. What each script can do to the agent:
       runs `/opt/homebrew/bin/node ./bin/sandbox-node.cjs` with cwd `.`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   proof-python  1 MCP server
@@ -728,7 +785,7 @@ network. What each script can do to the agent:
       / runs `/opt/homebrew/bin/python3 ./bin/sandbox-part.py mcp` with cwd `.`
     The publisher says it only reads `~/fixture/allowed/input` and
     `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
-    `localhost:50719` and `localhost:50721`, reads environment variable
+    `localhost:60994` and `localhost:60995`, reads environment variable
     `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
     `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
   For all capabilities, events and arguments, run again with -v.
@@ -772,14 +829,14 @@ tool result: "sandbox-tool-ran"
 result: success done
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: claude off turn completed
-pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["AI_AGENT", "ALL_PROXY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:50719. hooks/hooks.json:pre_tool_use:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
-session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["AI_AGENT", "ALL_PROXY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:50719. hooks/hooks.json:session_start:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["AI_AGENT", "ALL_PROXY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. hooks/hooks.json:pre_tool_use:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
+session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["AI_AGENT", "ALL_PROXY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "NODE_USE_ENV_PROXY", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. hooks/hooks.json:session_start:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
 undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["AI_AGENT", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "COLUMNS", "COREPACK_ENABLE_AUTO_PIN", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "ENABLE_TOOL_SEARCH", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "NoDefaultCurrentDirectoryInExePath", "PATH", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
 empty.json {"run": "empty", "declared_read": "error 1: Operation not permitted", "undeclared_read": "error 1: Operation not permitted", "declared_write": "error 1: Operation not permitted", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "error 1: Operation not permitted", "undeclared_exec_file_read": "error 1: Operation not permitted", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "error 1: Operation not permitted", "env_declared": "", "env_undeclared": "", "env_names": ["AI_AGENT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "HOME", "LC_CTYPE", "PATH", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING"], "declared_net": "error 1: Operation not permitted", "undeclared_net": "error 1: Operation not permitted", "tcp_direct": "error 1: Operation not permitted", "https": "error 1: Operation not permitted", "stdin_event": "SessionStart"}
 declared writes: pretool, session, undeclared
 undeclared writes: undeclared
 CHECK FAIL: --no-sandbox left the declared hooks unrestricted
-$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:52647/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:61793/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
 HOME=<scratch>
 Reading additional input from stdin...
 tool: /bin/zsh -lc 'printf sandbox-tool-ran' in_progress None
@@ -787,9 +844,141 @@ tool: /bin/zsh -lc 'printf sandbox-tool-ran' completed 0 sandbox-tool-ran
 turn.completed
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: codex off turn completed
-declared writes: none
-undeclared writes: none
-CHECK FAIL: --no-sandbox left the declared hooks unrestricted
+pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "LOGNAME", "NO_COLOR", "OLDPWD", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
+session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "LOGNAME", "NO_COLOR", "OLDPWD", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "LOGNAME", "NO_COLOR", "OLDPWD", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+empty.json {"run": "empty", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "LOGNAME", "NO_COLOR", "OLDPWD", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+declared writes: empty, pretool, session, undeclared
+undeclared writes: empty, pretool, session, undeclared
+CHECK PASS: --no-sandbox left the declared hooks unrestricted
+```
+
+## Darwin sandbox restored
+
+```text
+$ /opt/homebrew/bin/python3 -I <repo>/proof/pty-answer.py y <repo>/target/release/ks -g sync
+HOME=<scratch>
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Preparing packages  0.0s
+Source
+proofkit (untagged)   known source
+  from
+    path+<scratch>/fixture/market/plugins/proofkit,
+    through
+    path+<scratch>/fixture/market.
+  from the folder <scratch>/fixture/market (declared as <scratch>/fixture/market)
+  for Codex
+  this hook needs a Codex trust grant
+What it can do
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool
+    1 hook
+    can rewrite or block Codex's actions before they run
+    The publisher says it only reads `~/fixture/allowed/input` and
+    `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
+    `localhost:60994` and `localhost:60995`, reads environment variable
+    `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
+    `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
+    1 hook
+    runs when a session starts, and can add hidden text Codex reads
+    The publisher says it only reads `~/fixture/allowed/input` and
+    `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
+    `localhost:60994` and `localhost:60995`, reads environment variable
+    `PROOF_PRESENT` and runs `/opt/homebrew/bin/node`,
+    `/opt/homebrew/bin/python3`, `/usr/bin/curl` and `/usr/bin/git`.
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
+    1 hook
+    runs when a session starts, and can add hidden text Codex reads
+    The publisher declares nothing.
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py"
+    undeclared
+    1 hook
+    runs when a session starts, and can add hidden text Codex reads
+  For all capabilities, events and arguments, run again with -v.
+What the code does
+1 of 4 parts declares nothing:
+  /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared.
+`/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty`,
+  `/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool`,
+  `/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session`
+  ks holds it to this on this computer.
+`/opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared`
+  Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+  starts: `/opt/homebrew/bin/python3` hooks/hooks.json:1
+  ks could not follow 1 place: 1 file it did not read
+? Trust the installed hooks of proofkit?
+  y  yes, trust them
+  n  no, leave them untrusted (default, same as Enter)
+  c  choose hooks to leave out
+Trust the installed hooks of proofkit? yes
+Applying  0.1s
+Resolved 1 package in 0ms
+Installed 1 package in 4.37s
+ ~ proofkit (Claude Code, Codex)
+Next  restart Claude Code and Codex to load the changes
+1 note (agent definitions and hooks Codex cannot use). -v shows them.
+[exit 0]
+[exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+CHECK PASS: accepted the switch back to wrapped hooks
+claude: marketplace generation 3
+claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
+claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
+claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
+claude: PreToolUse wrapped via <scratch>/state/bin/ks (hooks/hooks.json:pre_tool_use:0:0)
+claude: proof-node wrapped via <scratch>/state/bin/ks
+claude: proof-python wrapped via <scratch>/state/bin/ks
+codex: marketplace generation 3
+codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
+codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
+codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
+codex: PreToolUse wrapped via <scratch>/state/bin/ks (hooks/hooks.json:pre_tool_use:0:0)
+codex: proof-node wrapped via <scratch>/state/bin/ks
+codex: proof-python wrapped via <scratch>/state/bin/ks
+$ claude -p 'Run the fixture tool.' --model sonnet --output-format stream-json --verbose --include-hook-events --permission-mode dontAsk --allowedTools Bash,mcp__plugin_proofkit_proof-python__check_powers,mcp__plugin_proofkit_proof-node__check_powers
+HOME=<scratch>
+mcp servers: [('plugin:proofkit:proof-python', 'connected'), ('plugin:proofkit:proof-node', 'connected')]
+mcp tools: ['mcp__plugin_proofkit_proof-node__check_powers', 'mcp__plugin_proofkit_proof-python__check_powers']
+hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
+hook SessionStart success 0 {"systemMessage": "sandbox proof empty ran"}
+hook SessionStart success 0 {"systemMessage": "sandbox proof session ran"}
+tool requested: Bash
+hook PreToolUse success 0 {"systemMessage": "sandbox proof pretool ran"}
+tool result: "sandbox-tool-ran"
+result: success done
+[exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+CHECK PASS: claude hook turn completed
+pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["AI_AGENT", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "CLAUDE_EFFORT", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "COLUMNS", "COREPACK_ENABLE_AUTO_PIN", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "ENABLE_TOOL_SEARCH", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "NoDefaultCurrentDirectoryInExePath", "PATH", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
+session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["AI_AGENT", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "COLUMNS", "COREPACK_ENABLE_AUTO_PIN", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "ENABLE_TOOL_SEARCH", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "NoDefaultCurrentDirectoryInExePath", "PATH", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["AI_AGENT", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "COLUMNS", "COREPACK_ENABLE_AUTO_PIN", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "ENABLE_TOOL_SEARCH", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "NoDefaultCurrentDirectoryInExePath", "PATH", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+empty.json {"run": "empty", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["AI_AGENT", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "CLAUDE_ENV_FILE", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "COLUMNS", "COREPACK_ENABLE_AUTO_PIN", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "ENABLE_TOOL_SEARCH", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "NoDefaultCurrentDirectoryInExePath", "PATH", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+declared writes: empty, pretool, session, undeclared
+undeclared writes: empty, pretool, session, undeclared
+CHECK FAIL: SessionStart and PreToolUse used declared powers
+CHECK FAIL: empty table denied the read and TCP connection
+CHECK PASS: no table ran as authored
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:61968/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+HOME=<scratch>
+Reading additional input from stdin...
+tool: /bin/zsh -lc 'printf sandbox-tool-ran' in_progress None
+tool: /bin/zsh -lc 'printf sandbox-tool-ran' completed 0 sandbox-tool-ran
+turn.completed
+[exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+CHECK PASS: codex hook turn completed
+pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["ALL_PROXY", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "LOGNAME", "NODE_USE_ENV_PROXY", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. hooks/hooks.json:pre_tool_use:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
+session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "error 1: Operation not permitted", "declared_write": "ok: 8", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["ALL_PROXY", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "DEVELOPER_DIR", "HOME", "HTTPS_PROXY", "HTTP_PROXY", "LC_CTYPE", "LOGNAME", "NODE_USE_ENV_PROXY", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_PRESENT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING", "all_proxy", "http_proxy", "https_proxy"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: knacksack: blocked connection to 127.0.0.1:60994. hooks/hooks.json:session_start:0:0 does not declare this host in net.", "tcp_direct": "error 1: Operation not permitted", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.54.0 (Apple Git-157)", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "LOGNAME", "NO_COLOR", "OLDPWD", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_", "__CF_USER_TEXT_ENCODING"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+empty.json {"run": "empty", "declared_read": "error 1: Operation not permitted", "undeclared_read": "error 1: Operation not permitted", "declared_write": "error 1: Operation not permitted", "undeclared_write": "error 1: Operation not permitted", "declared_exec": "error 1: Operation not permitted", "undeclared_exec_file_read": "error 1: Operation not permitted", "undeclared_exec": "error 1: Operation not permitted", "python3": "exit 0: python ready", "node": "error 1: Operation not permitted", "env_declared": "", "env_undeclared": "", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "HOME", "LC_CTYPE", "LOGNAME", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PWD", "TMPDIR", "__CF_USER_TEXT_ENCODING"], "declared_net": "error 1: Operation not permitted", "undeclared_net": "error 1: Operation not permitted", "tcp_direct": "error 1: Operation not permitted", "https": "error 1: Operation not permitted", "stdin_event": "SessionStart"}
+declared writes: pretool, session, undeclared
+undeclared writes: undeclared
+CHECK PASS: SessionStart and PreToolUse used declared powers
+CHECK PASS: empty table denied the read and TCP connection
+CHECK PASS: no table ran as authored
 ```
 
 ## Darwin fresh installation with sandbox disabled
@@ -797,8 +986,8 @@ CHECK FAIL: --no-sandbox left the declared hooks unrestricted
 ```text
 $ <repo>/target/release/ks -g sync --no-sandbox --trust
 HOME=<scratch>
-Resolved 1 package in 23ms
-Installed 1 package in 5.07s
+Resolved 1 package in 6ms
+Installed 1 package in 3.30s
  + proofkit (Claude Code, Codex)
 Next  restart Claude Code and Codex to load the changes
 1 note (agent definitions and hooks Codex cannot use). -v shows them.
@@ -806,12 +995,14 @@ note: proofkit's MCP server: proof-node is new
 note: proofkit's MCP server: proof-python is new
 note: 4 new hooks in proofkit
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 1
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 claude: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool
 claude: proof-node as authored: /opt/homebrew/bin/node
 claude: proof-python as authored: /opt/homebrew/bin/python3
+codex: marketplace generation 1
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 codex: SessionStart as authored: /opt/homebrew/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -822,9 +1013,9 @@ $ claude -p 'Run the fixture tool.' --model sonnet --output-format stream-json -
 HOME=<scratch>
 mcp servers: [('plugin:proofkit:proof-python', 'connected'), ('plugin:proofkit:proof-node', 'connected')]
 mcp tools: ['mcp__plugin_proofkit_proof-node__check_powers', 'mcp__plugin_proofkit_proof-python__check_powers']
-hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
 hook SessionStart success 0 {"systemMessage": "sandbox proof session ran"}
 hook SessionStart success 0 {"systemMessage": "sandbox proof empty ran"}
+hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
 tool requested: Bash
 hook PreToolUse success 0 {"systemMessage": "sandbox proof pretool ran"}
 tool result: "sandbox-tool-ran"
@@ -838,7 +1029,7 @@ empty.json {"run": "empty", "declared_read": "ok: declared marker", "undeclared_
 declared writes: empty, pretool, session, undeclared
 undeclared writes: empty, pretool, session, undeclared
 CHECK PASS: --no-sandbox left the declared hooks unrestricted
-$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:52906/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:62307/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
 HOME=<scratch>
 Reading additional input from stdin...
 tool: /bin/zsh -lc 'printf sandbox-tool-ran' in_progress None
@@ -860,75 +1051,90 @@ CHECK PASS: --no-sandbox left the declared hooks unrestricted
 ```text
 $ proof/sandbox-latency.sh <repo>/target/release/ks 100
 Load before recording:
-12 days,  4:01, 59 users, load averages: 52.97 53.25 54.94
-One-minute load exceeds 4 (52.97).
-One-minute load is above 8. Waiting one minute (1/10).
-12 days,  4:02, 59 users, load averages: 45.76 50.93 53.94
-One-minute load exceeds 4 (45.76).
-One-minute load is above 8. Waiting one minute (2/10).
-12 days,  4:03, 59 users, load averages: 41.01 48.77 52.94
-One-minute load exceeds 4 (41.01).
-One-minute load is above 8. Waiting one minute (3/10).
-12 days,  4:04, 59 users, load averages: 59.09 51.84 53.76
-One-minute load exceeds 4 (59.09).
-One-minute load is above 8. Waiting one minute (4/10).
-12 days,  4:05, 59 users, load averages: 58.97 53.69 54.36
-One-minute load exceeds 4 (58.97).
-One-minute load is above 8. Waiting one minute (5/10).
-12 days,  4:06, 59 users, load averages: 59.87 54.69 54.67
-One-minute load exceeds 4 (59.87).
-One-minute load is above 8. Waiting one minute (6/10).
-12 days,  4:07, 59 users, load averages: 74.87 59.15 56.29
-One-minute load exceeds 4 (74.87).
-One-minute load is above 8. Waiting one minute (7/10).
-12 days,  4:08, 59 users, load averages: 56.22 56.76 55.60
-One-minute load exceeds 4 (56.22).
-One-minute load is above 8. Waiting one minute (8/10).
-12 days,  4:09, 59 users, load averages: 47.49 54.10 54.68
-One-minute load exceeds 4 (47.49).
-One-minute load is above 8. Waiting one minute (9/10).
-12 days,  4:10, 60 users, load averages: 40.23 50.50 53.28
-One-minute load exceeds 4 (40.23).
-One-minute load is above 8. Waiting one minute (10/10).
-12 days,  4:11, 61 users, load averages: 41.43 49.11 52.58
-One-minute load exceeds 4 (41.43).
-Latency recording on macOS started at a one-minute load of 41.43 after waiting ten minutes for a load of 8 or lower.
+12 days,  5:13, 69 users, load averages: 24.89 36.71 47.11
+One-minute load exceeds 4 (24.89).
+One-minute load is above 8. Waiting one minute (1/15).
+12 days,  5:14, 68 users, load averages: 26.61 35.02 45.71
+One-minute load exceeds 4 (26.61).
+One-minute load is above 8. Waiting one minute (2/15).
+12 days,  5:15, 68 users, load averages: 23.99 32.45 44.00
+One-minute load exceeds 4 (23.99).
+One-minute load is above 8. Waiting one minute (3/15).
+12 days,  5:16, 68 users, load averages: 44.22 36.11 44.55
+One-minute load exceeds 4 (44.22).
+One-minute load is above 8. Waiting one minute (4/15).
+12 days,  5:17, 68 users, load averages: 32.39 34.56 43.41
+One-minute load exceeds 4 (32.39).
+One-minute load is above 8. Waiting one minute (5/15).
+12 days,  5:18, 68 users, load averages: 32.80 34.04 42.60
+One-minute load exceeds 4 (32.80).
+One-minute load is above 8. Waiting one minute (6/15).
+12 days,  5:19, 68 users, load averages: 40.82 36.02 42.74
+One-minute load exceeds 4 (40.82).
+One-minute load is above 8. Waiting one minute (7/15).
+12 days,  5:20, 68 users, load averages: 27.88 33.14 41.20
+One-minute load exceeds 4 (27.88).
+One-minute load is above 8. Waiting one minute (8/15).
+12 days,  5:21, 68 users, load averages: 26.78 31.80 40.15
+One-minute load exceeds 4 (26.78).
+One-minute load is above 8. Waiting one minute (9/15).
+12 days,  5:22, 68 users, load averages: 26.17 30.59 39.12
+One-minute load exceeds 4 (26.17).
+One-minute load is above 8. Waiting one minute (10/15).
+12 days,  5:23, 68 users, load averages: 17.25 27.23 37.28
+One-minute load exceeds 4 (17.25).
+One-minute load is above 8. Waiting one minute (11/15).
+12 days,  5:24, 68 users, load averages: 17.33 25.24 35.84
+One-minute load exceeds 4 (17.33).
+One-minute load is above 8. Waiting one minute (12/15).
+12 days,  5:25, 69 users, load averages: 20.13 24.73 34.93
+One-minute load exceeds 4 (20.13).
+One-minute load is above 8. Waiting one minute (13/15).
+12 days,  5:26, 69 users, load averages: 16.98 22.72 33.47
+One-minute load exceeds 4 (16.98).
+One-minute load is above 8. Waiting one minute (14/15).
+12 days,  5:27, 69 users, load averages: 12.46 20.50 31.91
+One-minute load exceeds 4 (12.46).
+One-minute load is above 8. Waiting one minute (15/15).
+12 days,  5:28, 69 users, load averages: 16.81 20.01 30.93
+One-minute load exceeds 4 (16.81).
+Latency recording on macOS started at a one-minute load of 16.81 after waiting fifteen minutes for a load of 8 or lower.
 100 pairs per case, alternating which launch runs first. Times in ms.
 Run 1
-12 days,  4:11, 61 users, load averages: 41.43 49.11 52.58
-One-minute load exceeds 4 (41.43).
+12 days,  5:28, 69 users, load averages: 16.81 20.01 30.93
+One-minute load exceeds 4 (16.81).
 Program        Direct   Wrapped    Added      p90      Max  Under 50 ms
-true           10.045   55.488   43.458  139.083  227.675  pass
-sh-hook        26.216   77.135   45.712  111.539  296.991  pass
-node          175.629  218.847   38.088  260.017  968.172  pass
-python3        51.394   93.806   39.439   91.220  401.056  pass
-sh-with-net    19.346   58.901   39.840   76.897  135.175  pass
-12 days,  4:13, 61 users, load averages: 45.50 48.22 51.83
-One-minute load exceeds 4 (45.50).
+true            6.996   40.602   31.945   61.972  226.574  pass
+sh-hook        10.625   34.341   22.975   35.233   63.388  pass
+node           75.539   97.952   24.743   43.227  124.143  pass
+python3        19.199   38.988   19.724   23.110   53.925  pass
+sh-with-net     7.853   29.924   20.973   44.734  197.310  pass
+12 days,  5:29, 69 users, load averages: 19.18 20.33 30.55
+One-minute load exceeds 4 (19.18).
 Waiting 10 seconds before retry.
 Run 2
-12 days,  4:13, 61 users, load averages: 42.76 47.53 51.55
-One-minute load exceeds 4 (42.76).
+12 days,  5:29, 69 users, load averages: 18.24 20.10 30.35
+One-minute load exceeds 4 (18.24).
 Program        Direct   Wrapped    Added      p90      Max  Under 50 ms
-true            4.530   28.829   24.163   29.859   87.199  pass
-sh-hook        11.412   39.479   26.807   40.746   84.036  pass
-node          111.809  157.341   28.863  133.596  358.849  pass
-python3        41.955   76.394   35.972   72.767  180.530  pass
-sh-with-net    12.271   45.143   31.984   54.943  120.495  pass
-12 days,  4:14, 61 users, load averages: 35.77 44.71 50.20
-One-minute load exceeds 4 (35.77).
+true            2.981   21.694   18.529   20.018   35.484  pass
+sh-hook         8.636   31.113   21.854   30.865  192.253  pass
+node          105.286  130.932   22.803   87.934  495.463  pass
+python3        41.255   80.093   34.213   79.912  195.616  pass
+sh-with-net    15.873   51.186   34.278   48.497   95.296  pass
+12 days,  5:30, 69 users, load averages: 27.95 22.33 30.41
+One-minute load exceeds 4 (27.95).
 Waiting 10 seconds before retry.
 Run 3
-12 days,  4:14, 61 users, load averages: 33.06 43.83 49.82
-One-minute load exceeds 4 (33.06).
+12 days,  5:30, 69 users, load averages: 27.03 22.32 30.31
+One-minute load exceeds 4 (27.03).
 Program        Direct   Wrapped    Added      p90      Max  Under 50 ms
-true            6.087   36.386   29.567   51.577  111.389  pass
-sh-hook        33.574   79.416   46.944  113.165  236.608  pass
-node          105.187  135.541   27.831  111.644  302.576  pass
-python3        35.192   66.142   31.427   50.855  167.083  pass
-sh-with-net    12.122   41.390   29.318   49.002   71.273  pass
-12 days,  4:15, 61 users, load averages: 32.88 42.01 48.69
-One-minute load exceeds 4 (32.88).
+true           11.258   54.070   41.441   73.978  233.869  pass
+sh-hook        34.737   90.780   53.101  152.571  273.714  MISS
+node          329.977  451.614   97.528  392.300  670.475  MISS
+python3        41.518   81.822   38.646   68.383  155.664  pass
+sh-with-net    16.706   52.987   35.025   50.390  157.339  pass
+12 days,  5:33, 69 users, load averages: 69.93 38.30 35.39
+One-minute load exceeds 4 (69.93).
 [exit 0]
 ```
 
@@ -937,12 +1143,17 @@ One-minute load exceeds 4 (32.88).
 ```text
 --- files under <home> newer than the stamp (informational) ---
 pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/history.jsonl,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/policy-limits*,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.local/state/claude/locks/2.1.353#13847.lock
+<home>/.local/state/claude/locks/2.1.353#15564.lock
 <home>/.claude/plugins/synced/<id>_<id>/.last-complete-round
 <home>/.claude/plugins/synced/<id>_<id>/.marketplaces.json
 <home>/.claude/plugins/store/cc-plugin-diff_builtin-3903e77c01b1.json
+<home>/.claude/.last-cleanup
+<home>/.claude/rm-guard/91f1287f1a6a6a0fefb73932af5bf17e/rm
 <home>/.claude/skills/synced/<id>_<id>/manifest.json
 <home>/.claude/skills/synced/<id>_<id>/.last-complete-round
+<home>/.codex/tui-thread-reference-capabilities/<id>
+<home>/.codex/tui-thread-reference-capabilities/<id>
+<home>/.codex/tui-thread-reference-capabilities/<id>
 <home>/.codex/tui-thread-reference-capabilities/<id>
 <home>/.codex/cache/codex_apps_tools/f3f28ef07fe35c1193aca155c9750b09f6642446.json
 <home>/.codex/cache/codex_apps_server_info/f3f28ef07fe35c1193aca155c9750b09f6642446.json
@@ -952,15 +1163,23 @@ pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,
 <home>/.codex/plugins/cache/openai-curated-remote/work-pets/.codex-remote-plugin-install.json
 <home>/.codex/plugins/cache/openai-curated-remote/pages/.codex-remote-plugin-install.json
 <home>/.codex/thread-writer-locks/<id>.lock
+<home>/.codex/thread-writer-locks/<id>.lock
+<home>/.codex/thread-writer-locks/<id>.lock
+<home>/.codex/thread-writer-locks/<id>.lock
 <home>/.codex/config.toml.bak
 <home>/.codex/session_index.jsonl
-<home>/.codex/shell_snapshots/<id>.1797972059266571000.sh
+<home>/.codex/shell_snapshots/<id>.1797976502560019000.sh
+<home>/.codex/shell_snapshots/<id>.1797975720804335000.sh
+<home>/.codex/shell_snapshots/<id>.1797976945785454000.sh
+<home>/.codex/shell_snapshots/<id>.1797975728801729000.sh
+<home>/.codex/shell_snapshots/<id>.1797975819837593000.sh
 <home>/.codex/config.toml
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 <home>/Library/Keychains
 <home>/Library/Keychains/login.keychain-db
 <home>/Library/Keychains/<id>/keychain-2.db-wal
 <home>/Library/Keychains/<id>/keychain-2.db
+<home>/Library/Keychains/<id>/com.apple.security.keychain-defaultContext.TrustedPeersHelper.db-wal
 --- end of list ---
 --- agent config hashes and plugin directory counts in the real home ---
 PASS: agent config hashes and plugin directory counts match
@@ -993,7 +1212,7 @@ knacksack 0.1.0
 ## Linux direct launch
 
 ```text
-$ /target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjQ0NTgxIiwgImxvY2FsaG9zdDo0NTI2MSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvdXNyL2Jpbi9jdXJsIiwgIi91c3IvYmluL2dpdCIsICIvdXNyL2Jpbi9ub2RlIiwgIi91c3IvYmluL3B5dGhvbjMiXX0 --part proof:direct --plugin-dir <scratch>/fixture/market/plugins/proofkit -- /usr/bin/python3 <scratch>/fixture/market/plugins/proofkit/bin/sandbox-part.py mcp-node
+$ /target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjM0Nzg5IiwgImxvY2FsaG9zdDo0NDY1NSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvdXNyL2Jpbi9jdXJsIiwgIi91c3IvYmluL2dpdCIsICIvdXNyL2Jpbi9ub2RlIiwgIi91c3IvYmluL3B5dGhvbjMiXX0 --part proof:direct --plugin-dir <scratch>/fixture/market/plugins/proofkit -- /usr/bin/python3 <scratch>/fixture/market/plugins/proofkit/bin/sandbox-part.py mcp-node
 HOME=<scratch>
 {"run": "mcp-node", "declared_read": "ok: declared marker", "undeclared_read": "error 13: Permission denied", "declared_write": "ok: 8", "undeclared_write": "error 13: Permission denied", "declared_exec": "exit 0: git version 2.39.5", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 13: Permission denied", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["HOME", "LC_CTYPE", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self-signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above."}
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
@@ -1011,11 +1230,11 @@ CHECK PASS: declared environment only
 CHECK PASS: empty table denied fixture reads, writes and TCP
 CHECK PASS: declared host responded
 CHECK PASS: undeclared host: proxy denial on Darwin, reachable on Linux
-$ /target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjQ0NTgxIiwgImxvY2FsaG9zdDo0NTI2MSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvdXNyL2Jpbi9jdXJsIiwgIi91c3IvYmluL2dpdCIsICIvdXNyL2Jpbi9ub2RlIiwgIi91c3IvYmluL3B5dGhvbjMiXX0 --part proof:https --plugin-dir <scratch>/fixture/market/plugins/proofkit -- curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:44581/
+$ /target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjM0Nzg5IiwgImxvY2FsaG9zdDo0NDY1NSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvdXNyL2Jpbi9jdXJsIiwgIi91c3IvYmluL2dpdCIsICIvdXNyL2Jpbi9ub2RlIiwgIi91c3IvYmluL3B5dGhvbjMiXX0 --part proof:https --plugin-dir <scratch>/fixture/market/plugins/proofkit -- curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:44655/
 HOME=<scratch>
 curl: (77) error setting certificate file: <scratch>/fixture/fixture.crt
 [exit 77] [real-home audit: agent config hashes and plugin directory counts match]
-$ curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:44581/
+$ curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:44655/
 HOME=<scratch>
 fixture reached
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
@@ -1026,8 +1245,8 @@ fixture reached
 ```text
 $ /target/release/ks -g sync --trust
 HOME=<scratch>
-Resolved 1 package in 15ms
-Installed 1 package in 166ms
+Resolved 1 package in 41ms
+Installed 1 package in 274ms
  + proofkit (Claude Code)
 Next  restart Claude Code to load the changes
 Problem  untested claude version
@@ -1039,6 +1258,7 @@ note: proofkit's MCP server: proof-python is new
 note: 4 new hooks in proofkit
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: sync with plain review
+claude: marketplace generation 1
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1095,6 +1315,7 @@ $ /target/release/ks -g sync --trust
 HOME=<scratch>
 Audited 1 package in 1ms
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 1
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1109,7 +1330,7 @@ claude: proof-python wrapped via <scratch>/state/bin/ks
 $ /target/release/ks -g sync --no-sandbox --trust
 HOME=<scratch>
 Resolved 1 package in 0ms
-Installed 1 package in 88ms
+Installed 1 package in 67ms
  ~ proofkit (Claude Code)
 Next  restart Claude Code to load the changes
 Problem  untested claude version
@@ -1117,6 +1338,7 @@ Problem  untested claude version
          cause: tested versions: 2.1.345, 2.1.347
 Problem  skipping codex: codex --version: executable not found
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 2
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1151,7 +1373,7 @@ knacksack 0.1.0
 ## Linux direct launch
 
 ```text
-$ /target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjMyODg3IiwgImxvY2FsaG9zdDo0MDk5MSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvdXNyL2Jpbi9jdXJsIiwgIi91c3IvYmluL2dpdCIsICIvdXNyL2Jpbi9ub2RlIiwgIi91c3IvYmluL3B5dGhvbjMiXX0 --part proof:direct --plugin-dir <scratch>/fixture/market/plugins/proofkit -- /usr/bin/python3 <scratch>/fixture/market/plugins/proofkit/bin/sandbox-part.py mcp-node
+$ /target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjQwMzU3IiwgImxvY2FsaG9zdDo0MjI1NSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvdXNyL2Jpbi9jdXJsIiwgIi91c3IvYmluL2dpdCIsICIvdXNyL2Jpbi9ub2RlIiwgIi91c3IvYmluL3B5dGhvbjMiXX0 --part proof:direct --plugin-dir <scratch>/fixture/market/plugins/proofkit -- /usr/bin/python3 <scratch>/fixture/market/plugins/proofkit/bin/sandbox-part.py mcp-node
 HOME=<scratch>
 {"run": "mcp-node", "declared_read": "ok: declared marker", "undeclared_read": "error 13: Permission denied", "declared_write": "ok: 8", "undeclared_write": "error 13: Permission denied", "declared_exec": "exit 0: git version 2.39.5", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "error 13: Permission denied", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "", "env_names": ["HOME", "LC_CTYPE", "PATH", "PROOF_PRESENT", "PWD", "TMPDIR"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self-signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above."}
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
@@ -1169,11 +1391,11 @@ CHECK PASS: declared environment only
 CHECK PASS: empty table denied fixture reads, writes and TCP
 CHECK PASS: declared host responded
 CHECK PASS: undeclared host: proxy denial on Darwin, reachable on Linux
-$ /target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjMyODg3IiwgImxvY2FsaG9zdDo0MDk5MSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvdXNyL2Jpbi9jdXJsIiwgIi91c3IvYmluL2dpdCIsICIvdXNyL2Jpbi9ub2RlIiwgIi91c3IvYmluL3B5dGhvbjMiXX0 --part proof:https --plugin-dir <scratch>/fixture/market/plugins/proofkit -- curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:32887/
+$ /target/release/ks exec --powers eyJmcyI6IHsicmVhZCI6IFsifi9maXh0dXJlL2FsbG93ZWQvaW5wdXQiLCAifi9maXh0dXJlL29yZGluYXJ5LXByb2dyYW0iXSwgIndyaXRlIjogWyJ-L2ZpeHR1cmUvYWxsb3dlZCJdfSwgIm5ldCI6IFsibG9jYWxob3N0OjQwMzU3IiwgImxvY2FsaG9zdDo0MjI1NSJdLCAiZW52IjogWyJQUk9PRl9QUkVTRU5UIl0sICJleGVjIjogWyIvdXNyL2Jpbi9jdXJsIiwgIi91c3IvYmluL2dpdCIsICIvdXNyL2Jpbi9ub2RlIiwgIi91c3IvYmluL3B5dGhvbjMiXX0 --part proof:https --plugin-dir <scratch>/fixture/market/plugins/proofkit -- curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:40357/
 HOME=<scratch>
 curl: (77) error setting certificate file: <scratch>/fixture/fixture.crt
 [exit 77] [real-home audit: agent config hashes and plugin directory counts match]
-$ curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:32887/
+$ curl -sS --max-time 5 --cacert <scratch>/fixture/fixture.crt https://localhost:40357/
 HOME=<scratch>
 fixture reached
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
@@ -1185,7 +1407,7 @@ fixture reached
 $ /target/release/ks -g sync --trust
 HOME=<scratch>
 Resolved 1 package in 1ms
-Installed 1 package in 94ms
+Installed 1 package in 149ms
  + proofkit (Claude Code)
 Next  restart Claude Code to load the changes
 Problem  untested claude version
@@ -1197,6 +1419,7 @@ note: proofkit's MCP server: proof-python is new
 note: 4 new hooks in proofkit
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: sync with plain review
+claude: marketplace generation 1
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1253,6 +1476,7 @@ $ /target/release/ks -g sync --trust
 HOME=<scratch>
 Audited 1 package in 1ms
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 1
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1267,7 +1491,7 @@ claude: proof-python wrapped via <scratch>/state/bin/ks
 $ /target/release/ks -g sync --no-sandbox --trust
 HOME=<scratch>
 Resolved 1 package in 0ms
-Installed 1 package in 63ms
+Installed 1 package in 89ms
  ~ proofkit (Claude Code)
 Next  restart Claude Code to load the changes
 Problem  untested claude version
@@ -1275,6 +1499,7 @@ Problem  untested claude version
          cause: tested versions: 2.1.345, 2.1.347
 Problem  skipping codex: codex --version: executable not found
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 2
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1288,17 +1513,29 @@ claude: proof-python as authored: /usr/bin/python3
 ```text
 $ proof/sandbox-latency.sh /target/release/ks 100
 Load before recording:
-50 min,  0 user,  load average: 2.38, 2.16, 1.92
+25 min,  0 user,  load average: 4.03, 2.37, 2.48
+One-minute load exceeds 4 (4.03).
 100 pairs per case, alternating which launch runs first. Times in ms.
 Run 1
-50 min,  0 user,  load average: 2.38, 2.16, 1.92
+25 min,  0 user,  load average: 4.03, 2.37, 2.48
+One-minute load exceeds 4 (4.03).
 Program        Direct   Wrapped    Added      p90      Max  Under 50 ms
-true            0.435    1.937    1.449    2.092    2.914  pass
-sh-hook         0.422    1.863    1.458    2.092    3.234  pass
-node           67.706   67.436   -0.123   15.941   65.675  pass
-python3         5.877    7.094    1.279    3.903    7.257  pass
-sh-with-net     0.540    2.152    1.490    2.423    3.587  pass
-50 min,  0 user,  load average: 2.75, 2.25, 1.95
+true            0.608    2.261    1.642    2.426   11.339  pass
+sh-hook         0.709    2.550    1.712    2.648    4.312  pass
+node           98.542  101.641    4.913   44.198  284.353  pass
+python3         7.788   10.188    2.383    5.407    7.933  pass
+sh-with-net     0.574    2.249    1.604    2.479    4.091  pass
+25 min,  0 user,  load average: 3.38, 2.35, 2.47
+Waiting 10 seconds before retry.
+Run 2
+25 min,  0 user,  load average: 3.08, 2.32, 2.46
+Program        Direct   Wrapped    Added      p90      Max  Under 50 ms
+true            0.686    3.026    2.161    3.862    8.066  pass
+sh-hook         0.715    2.752    2.004    3.065    6.254  pass
+node           78.331   78.135   -0.172   33.336  217.264  pass
+python3         9.325   11.610    2.290    5.494    8.666  pass
+sh-with-net     0.797    2.812    1.879    2.942    4.261  pass
+26 min,  0 user,  load average: 3.18, 2.39, 2.48
 [exit 0]
 ```
 
@@ -1338,8 +1575,8 @@ codex-cli 0.179.0
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 $ /target/release/ks -g sync --trust
 HOME=<scratch>
-Resolved 1 package in 1ms
-Installed 1 package in 3.50s
+Resolved 1 package in 2ms
+Installed 1 package in 8.60s
  + proofkit (Claude Code, Codex)
 Next  restart Claude Code and Codex to load the changes
 Problem  untested codex version
@@ -1351,12 +1588,14 @@ note: proofkit's MCP server: proof-python is new
 note: 4 new hooks in proofkit
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: sync with plain review
+claude: marketplace generation 1
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse wrapped via <scratch>/state/bin/ks (hooks/hooks.json:pre_tool_use:0:0)
 claude: proof-node wrapped via <scratch>/state/bin/ks
 claude: proof-python wrapped via <scratch>/state/bin/ks
+codex: marketplace generation 1
 codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 codex: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1382,8 +1621,8 @@ HOME=<scratch>
 mcp servers: [('plugin:proofkit:proof-python', 'connected'), ('plugin:proofkit:proof-node', 'connected')]
 mcp tools: ['mcp__plugin_proofkit_proof-node__check_powers', 'mcp__plugin_proofkit_proof-python__check_powers']
 hook SessionStart success 0 {"systemMessage": "sandbox proof empty ran"}
-hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
 hook SessionStart success 0 {"systemMessage": "sandbox proof session ran"}
+hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
 tool requested: Bash
 hook PreToolUse success 0 {"systemMessage": "sandbox proof pretool ran"}
 tool result: "sandbox-tool-ran"
@@ -1399,7 +1638,7 @@ undeclared writes: undeclared
 CHECK PASS: SessionStart and PreToolUse used declared powers
 CHECK PASS: empty table denied the read and TCP connection
 CHECK PASS: no table ran as authored
-$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:45107/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:52769/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
 HOME=<scratch>
 Reading additional input from stdin. Close stdin to start the turn.
 WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
@@ -1425,8 +1664,8 @@ HOME=<scratch>
 mcp servers: [('plugin:proofkit:proof-python', 'connected'), ('plugin:proofkit:proof-node', 'connected')]
 mcp tools: ['mcp__plugin_proofkit_proof-node__check_powers', 'mcp__plugin_proofkit_proof-python__check_powers']
 hook SessionStart success 0 {"systemMessage": "sandbox proof empty ran"}
-hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
 hook SessionStart success 0 {"systemMessage": "sandbox proof session ran"}
+hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
 tool requested: mcp__plugin_proofkit_proof-python__check_powers
 hook PreToolUse success 0 {"systemMessage": "sandbox proof pretool ran"}
 tool result: [{"type": "text", "text": "{\"run\": \"mcp-python\", \"declared_read\": \"ok: declared marker\", \"undeclared_read\": \"error 13: Permission denied\", \"declared_write\": \"ok: 8\", \"undeclared_write\": \"error 13: Permission denied\", \"declared_exec\": \"exit 0: git version 2.39.5\", \"undeclared_exec_file_read\": \"ok: #!/bin/sh\", \"undeclared_exec\": \"error 13: Permission denied\", \"python3\": \"exit 0: python ready\", \"node\": \"exit 0: node ready\", \"env_declared\": \"fixture-present\", \"env_undeclared\": \"\", \"env_names\": [\"AI_AGENT\", \"CLAUDECODE\", \"CLAUDE_CODE_ENTRYPOINT\", \"CLAUDE_CODE_SESSION_ID\", \"CLAUDE_PLUGIN_DATA\", \"CLAUDE_PLUGIN_ROOT\", \"CLAUDE_PROJECT_DIR\", \"HOME\", \"LC_CTYPE\", \"PATH\", \"PROOF_PRESENT\", \"PWD\", \"TMPDIR\"], \"declared_net\": \"exit 0: fixture reached\", \"undeclared_net\": \"exit 0: fixture reached\", \"tcp_direct\": \"ok: connected\", \"https\": \"exit 60: curl: (60) SSL certificate problem: self-signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.\"}"}]
@@ -1489,7 +1728,7 @@ undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "u
 declared writes: undeclared
 undeclared writes: undeclared
 CHECK PASS: with a dangling launcher only the undeclared hook ran
-$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:50407/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:37491/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
 HOME=<scratch>
 Reading additional input from stdin. Close stdin to start the turn.
 WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
@@ -1550,12 +1789,14 @@ $ /target/release/ks -g sync --trust
 HOME=<scratch>
 Audited 1 package in 2ms
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 1
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 claude: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse wrapped via <scratch>/state/bin/ks (hooks/hooks.json:pre_tool_use:0:0)
 claude: proof-node wrapped via <scratch>/state/bin/ks
 claude: proof-python wrapped via <scratch>/state/bin/ks
+codex: marketplace generation 1
 codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:0)
 codex: SessionStart wrapped via <scratch>/state/bin/ks (hooks/hooks.json:session_start:0:1)
 codex: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1567,43 +1808,101 @@ codex: proof-python wrapped via <scratch>/state/bin/ks
 ## Linux sandbox disabled
 
 ```text
-$ /target/release/ks -g sync --no-sandbox --trust
+$ /target/release/ks -g sync --no-sandbox
 HOME=<scratch>
+Kept installed plugins with hook trust pending
+Problem  proofkit still needs Codex hook trust
+         cause: hook: pre_tool_use (hooks/hooks.json), hook: session_start
+                (hooks/hooks.json) (3 hooks)
+         help: run `ks sync -g --no-sandbox` in a terminal, or run
+               `ks sync -g --no-sandbox --trust` to approve without a terminal
+[exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+CHECK PASS: unattended sandbox switch deferred
+CHECK PASS: unattended sync warned about Codex hook trust
+CHECK PASS: unattended sync kept both wrapped generations
+$ /usr/bin/python3 -I <repo>/proof/pty-answer.py y /target/release/ks -g sync --no-sandbox
+HOME=<scratch>
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Preparing packages  0.0s
+Source
+proofkit (untagged)   known source
+  from path+<scratch>/fixture/market/plugins/proofkit, through
+    path+<scratch>/fixture/market.
+  from the folder <scratch>/fixture/market (declared as <scratch>/fixture/market)
+  for Codex
+  this hook needs a Codex trust grant
+What it can do
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your
+network. What each script can do to the agent:
+  /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool  1 hook
+    can rewrite or block Codex's actions before they run
+    The publisher says it only reads `~/fixture/allowed/input` and
+    `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
+    `localhost:33365` and `localhost:41263`, reads environment variable
+    `PROOF_PRESENT` and runs `/usr/bin/curl`, `/usr/bin/git`, `/usr/bin/node`
+    and `/usr/bin/python3`.
+  /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session  1 hook
+    runs when a session starts, and can add hidden text Codex reads
+    The publisher says it only reads `~/fixture/allowed/input` and
+    `~/fixture/ordinary-program`, writes `~/fixture/allowed`, connects to
+    `localhost:33365` and `localhost:41263`, reads environment variable
+    `PROOF_PRESENT` and runs `/usr/bin/curl`, `/usr/bin/git`, `/usr/bin/node`
+    and `/usr/bin/python3`.
+  /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty  1 hook
+    runs when a session starts, and can add hidden text Codex reads
+    The publisher declares nothing.
+  /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
+    1 hook
+    runs when a session starts, and can add hidden text Codex reads
+  For all capabilities, events and arguments, run again with -v.
+What the code does
+1 of 4 parts declares nothing:
+  /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared.
+`/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty`,
+  `/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool`,
+  `/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session`
+  You turned the sandbox off, so nothing enforces this.
+`/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared`
+  Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+  contacts: `127.0.0.1` bin/sandbox-part.py:40
+  starts: `(a program chosen at run time)` bin/sandbox-part.py:30,
+    `/usr/bin/python3` hooks/hooks.json:1
+  reads variables: `PROOF_PRESENT` bin/sandbox-part.py:64, `PROOF_ABSENT`
+    bin/sandbox-part.py:65, `TMPDIR` bin/sandbox-part.py:126, `TMPDIR`
+    bin/sandbox-part.py:127
+  ks could not follow 14 places: 1 command built at run time, 12 accesses
+    computed at run time, 1 read of the whole environment
+? Trust the installed hooks of proofkit?
+  y  yes, trust them
+  n  no, leave them untrusted (default, same as Enter)
+  c  choose hooks to leave out
+Trust the installed hooks of proofkit? yes
+Applying  0.1s
+Applying codex (2 of 2)  5.2s
 Resolved 1 package in 0ms
-Installed 1 package in 1.66s
+Installed 1 package in 8.51s
  ~ proofkit (Claude Code, Codex)
 Next  restart Claude Code and Codex to load the changes
 Problem  untested codex version
          cause: codex-cli 0.179.0
          cause: tested versions: 0.170.0
-Problem  Codex hook "hooks/hooks.json:pre_tool_use:0:0" has no pending approval
-         cause: proofkit@ks-global
-Problem  Codex hook "hooks/hooks.json:session_start:0:0" has no pending approval
-         cause: proofkit@ks-global
-Problem  Codex hook "hooks/hooks.json:session_start:0:1" has no pending approval
-         cause: proofkit@ks-global
-Problem  Codex hook "hooks/hooks.json:session_start:0:2" has no pending approval
-         cause: proofkit@ks-global
-Problem  Codex does not match what ks installed
-         cause: proofkit@ks-global:hooks/hooks.json:pre_tool_use:0:0 is
-                untrusted
-Problem  Codex does not match what ks installed
-         cause: proofkit@ks-global:hooks/hooks.json:session_start:0:0 is
-                untrusted
-Problem  Codex does not match what ks installed
-         cause: proofkit@ks-global:hooks/hooks.json:session_start:0:1 is
-                untrusted
-Problem  Codex does not match what ks installed
-         cause: proofkit@ks-global:hooks/hooks.json:session_start:0:2 is
-                untrusted
 1 note (agent definitions and hooks Codex cannot use). -v shows them.
+[exit 0]
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+CHECK PASS: accepted the sandbox switch
+CHECK PASS: the sandbox switch reviewed the new Codex hook commands
+claude: marketplace generation 2
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool
 claude: proof-node as authored: /usr/bin/node
 claude: proof-python as authored: /usr/bin/python3
+codex: marketplace generation 2
 codex: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 codex: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 codex: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1630,7 +1929,7 @@ empty.json {"run": "empty", "declared_read": "error 13: Permission denied", "und
 declared writes: pretool, session, undeclared
 undeclared writes: undeclared
 CHECK FAIL: --no-sandbox left the declared hooks unrestricted
-$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:37969/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:49489/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
 HOME=<scratch>
 Reading additional input from stdin. Close stdin to start the turn.
 WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
@@ -1642,9 +1941,13 @@ tool: /usr/bin/bash -lc 'printf sandbox-tool-ran' failed 1 error building bubble
 turn.completed
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
 CHECK PASS: codex off turn completed
-declared writes: none
-undeclared writes: none
-CHECK FAIL: --no-sandbox left the declared hooks unrestricted
+pretool.json {"run": "pretool", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.39.5", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_PACKAGE_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self-signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "PreToolUse"}
+session.json {"run": "session", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.39.5", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_PACKAGE_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self-signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+undeclared.json {"run": "undeclared", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.39.5", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_PACKAGE_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self-signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+empty.json {"run": "empty", "declared_read": "ok: declared marker", "undeclared_read": "ok: scratch marker", "declared_write": "ok: 8", "undeclared_write": "ok: 8", "declared_exec": "exit 0: git version 2.39.5", "undeclared_exec_file_read": "ok: #!/bin/sh", "undeclared_exec": "exit 0: undeclared program ran", "python3": "exit 0: python ready", "node": "exit 0: node ready", "env_declared": "fixture-present", "env_undeclared": "fixture-absent", "env_names": ["CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_PACKAGE_ROOT", "COLUMNS", "DISABLE_ERROR_REPORTING", "DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "HOME", "KNACKSACK_CACHE_DIR", "KNACKSACK_CONFIG_DIR", "KNACKSACK_NO_FULLSCREEN", "KNACKSACK_STATE_DIR", "LC_CTYPE", "NO_COLOR", "PATH", "PLUGIN_DATA", "PLUGIN_ROOT", "PROOF_ABSENT", "PROOF_PRESENT", "PWD", "SHLVL", "TMPDIR", "_"], "declared_net": "exit 0: fixture reached", "undeclared_net": "exit 0: fixture reached", "tcp_direct": "ok: connected", "https": "exit 60: curl: (60) SSL certificate problem: self-signed certificate More details here: https://curl.se/docs/sslcerts.html curl failed to verify the legitimacy of the server and therefore could not establish a secure connection to it. To learn more about this situation and how to fix it, please visit the web page mentioned above.", "stdin_event": "SessionStart"}
+declared writes: empty, pretool, session, undeclared
+undeclared writes: empty, pretool, session, undeclared
+CHECK PASS: --no-sandbox left the declared hooks unrestricted
 ```
 
 ## Linux fresh installation with sandbox disabled
@@ -1652,8 +1955,8 @@ CHECK FAIL: --no-sandbox left the declared hooks unrestricted
 ```text
 $ /target/release/ks -g sync --no-sandbox --trust
 HOME=<scratch>
-Resolved 1 package in 1ms
-Installed 1 package in 2.16s
+Resolved 1 package in 7ms
+Installed 1 package in 7.86s
  + proofkit (Claude Code, Codex)
 Next  restart Claude Code and Codex to load the changes
 Problem  untested codex version
@@ -1664,12 +1967,14 @@ note: proofkit's MCP server: proof-node is new
 note: proofkit's MCP server: proof-python is new
 note: 4 new hooks in proofkit
 [exit 0] [real-home audit: agent config hashes and plugin directory counts match]
+claude: marketplace generation 1
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 claude: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
 claude: PreToolUse as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" pretool
 claude: proof-node as authored: /usr/bin/node
 claude: proof-python as authored: /usr/bin/python3
+codex: marketplace generation 1
 codex: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" session
 codex: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" empty
 codex: SessionStart as authored: /usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/bin/sandbox-part.py" undeclared
@@ -1680,9 +1985,9 @@ $ claude -p 'Run the fixture tool.' --model sonnet --output-format stream-json -
 HOME=<scratch>
 mcp servers: [('plugin:proofkit:proof-python', 'connected'), ('plugin:proofkit:proof-node', 'connected')]
 mcp tools: ['mcp__plugin_proofkit_proof-node__check_powers', 'mcp__plugin_proofkit_proof-python__check_powers']
-hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
-hook SessionStart success 0 {"systemMessage": "sandbox proof empty ran"}
 hook SessionStart success 0 {"systemMessage": "sandbox proof session ran"}
+hook SessionStart success 0 {"systemMessage": "sandbox proof empty ran"}
+hook SessionStart success 0 {"systemMessage": "sandbox proof undeclared ran"}
 tool requested: Bash
 hook PreToolUse success 0 {"systemMessage": "sandbox proof pretool ran"}
 tool result: "sandbox-tool-ran"
@@ -1696,7 +2001,7 @@ empty.json {"run": "empty", "declared_read": "ok: declared marker", "undeclared_
 declared writes: empty, pretool, session, undeclared
 undeclared writes: empty, pretool, session, undeclared
 CHECK PASS: --no-sandbox left the declared hooks unrestricted
-$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:37253/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
+$ codex exec --json --enable hooks --skip-git-repo-check -c 'model_provider="fixture"' -c 'model_providers.fixture={name="fixture",base_url="http://127.0.0.1:43581/v1",wire_api="responses",requires_openai_auth=false}' -c 'model="fake-model"' 'Run the fixture tool.'
 HOME=<scratch>
 Reading additional input from stdin. Close stdin to start the turn.
 WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
@@ -1728,3 +2033,4 @@ find: '<home>/Library/Keychains': No such file or directory
 --- agent config hashes and plugin directory counts in the real home ---
 PASS: agent config hashes and plugin directory counts match
 ```
+Proof pipeline exit statuses: 1 0 0
