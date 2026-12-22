@@ -1,6 +1,6 @@
 {
   "title": "knacksack v1",
-  "version": "Version 9",
+  "version": "Version 11",
   "date": "2026-12-21",
   "agreed": true,
   "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
@@ -647,7 +647,7 @@
     {
       "id": "read-code",
       "title": "Read the code and say what it does",
-      "detail": "ks reads the code behind every part that runs on its own, declared or not, and says in plain words what it found (hosts, files, variables, programs) and what it could not follow, in the trust prompt, ks info and ks why; flags code that does more than it declares; never claims code is safe. ks info shows the same for scripts in skills. ks check suggests a powers table to authors. One reader shared by the client and the registry service",
+      "detail": "ks reads the code behind every part that runs on its own, declared or not, and lists what it found (hosts, programs, writes, variables, sensitive places) with file and line, and how many places it could not follow. It never says a part does not do something. The reader and the trust review merged in PR 128; before 0.1.0 the findings also go into ks info (full list with -v), ks why, --json and ks check, and downloaded packages name their source and say when the version is not pinned.",
       "epic": "trust",
       "status": "in_progress",
       "depends_on": [
@@ -663,11 +663,15 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/128"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/blob/main/docs/proof/read-code.md",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-21"
         },
         {
           "gate": "M",
@@ -682,19 +686,21 @@
     {
       "id": "sandbox-exec",
       "title": "Enforce powers with knacksack exec",
-      "detail": "Seatbelt on macOS, bubblewrap or Landlock on Linux, host-allowlist proxy, hook and MCP command rewriting, under 50 ms per launch; Windows labelled not enforced",
+      "detail": "Seatbelt on macOS, bubblewrap or Landlock on Linux, host-allowlist proxy, hook and MCP command rewriting, under 50 ms per launch; Windows labelled not enforced. Runs alongside read-code; the reader findings are wired in once read-code merges.",
       "epic": "trust",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "agent-proof",
         "powers",
-        "ask-code-parts",
-        "read-code"
+        "ask-code-parts"
       ],
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/18",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-21"
         },
         {
           "gate": "R",
@@ -1264,7 +1270,7 @@
     {
       "id": "v1-release",
       "title": "Release knacksack 0.1.0",
-      "detail": "crates.io, binaries, announcement; registry included unless it would delay this, then v1.1",
+      "detail": "crates.io, GitHub Release binaries, Homebrew tap, docs site live, registry live; announcement",
       "epic": "release",
       "status": "to_do",
       "depends_on": [
@@ -1276,7 +1282,8 @@
         "read-code",
         "small-commands",
         "rehearsal-fixes",
-        "prompt-redesign"
+        "prompt-redesign",
+        "registry-live"
       ],
       "gates": [
         {
@@ -1339,6 +1346,46 @@
       "estimate_days": 6,
       "ref": "doyled-it/knacksack#116",
       "url": "https://github.com/doyled-it/knacksack/issues/116"
+    },
+    {
+      "id": "registry-live",
+      "title": "Deploy the registry",
+      "detail": "Cloudflare Workers adapter for the publish service (R2 for the static index, one Durable Object for writes), deploy configuration, key ceremony and rotation scripts, a staging deploy, then production with the real root keys pinned in the client. Michael does the account, root key custody and domain steps.",
+      "epic": "registry",
+      "status": "in_progress",
+      "depends_on": [
+        "registry-service",
+        "registry-client"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/123",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-21"
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "S",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        },
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 8,
+      "ref": "doyled-it/knacksack#123",
+      "url": "https://github.com/doyled-it/knacksack/issues/123"
     }
   ],
   "timeline": [
@@ -1667,6 +1714,32 @@
           "author": "root",
           "title": "Full-screen boxed review merged",
           "text": "PR 120: boxes on the alternate screen with the Decision box pinned, redraw on resize, plain layout under 50 columns, 10 rows, pipes, CI or KNACKSACK_NO_FULLSCREEN=1. ks info --local prints the same review."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-21",
+      "author": "root",
+      "title": "0.1.0 includes the sandbox and a live registry",
+      "text": "Michael decided 0.1.0 waits for both read-code and sandbox-exec, ships the registry live, and publishes to GitHub Releases, crates.io, the Homebrew tap and the docs site. To save about two weeks, sandbox-exec now runs alongside read-code, and a new issue deploys the registry on Cloudflare Workers. Read-code's lead lost its scratch measurement files to temp cleanup and is rebuilding them; its first PR is about four to five working days out."
+    },
+    {
+      "date": "2026-12-21",
+      "author": "root",
+      "title": "Reviews list what the code does",
+      "text": "The code reader and its trust review output merged (PR 128). The review lists what ks found in each part's code with file and line, and never says a part does not do something. On a fresh sample of 30 plugins no part printed \"found none\" while the hand labels said it did something, and it listed 49 of 70 hand-labelled items. Read-code stays in progress for two follow-ups before 0.1.0: findings in ks info, ks why, --json and ks check, and clearer wording for downloaded packages. Sandbox-exec and registry-live passed gate D and are being built.",
+      "children": [
+        {
+          "date": "2026-12-21",
+          "author": "root",
+          "title": "Gate G passed on the bar Michael set",
+          "text": "Never silent: 0 of 53 parts. Recall 49 of 70 on parts that run local code. Every listed item was correct at its line in an independent read of 1,058 items. Michael added a sensitive-places pass and the launcher rule."
+        },
+        {
+          "date": "2026-12-21",
+          "author": "root",
+          "title": "Registry code moved into the index crate",
+          "text": "PR 125 moved the manifest types into knacksack-index so the registry Worker builds for WebAssembly. PR 98 refuses a symlinked root SKILL.md the same way in lock, check and sync."
         }
       ]
     }

@@ -25,12 +25,13 @@ use crate::{
         state::atomic_write,
     },
     checksum::Checksum,
-    executable::{ExecPart, PartSource},
+    executable::{EntryFiles, ExecPart, PartKind, PartSource, approval_parts, executable_parts},
     lock::{Approval, ApprovalKind, Lock, LockedPackage},
     manifest::{Manifest, Powers},
     marketplace::folder,
     output::{
         capabilities::{self, Capability, Tier},
+        code::{self, PartFindings},
         diagnostic::Diagnostic,
         powers::{POWERS_CHANGED, write_prompt_declaration},
         script::{self, Launch},
@@ -41,7 +42,10 @@ use crate::{
     source::SourceId,
     store::Store,
 };
-use knacksack_index::powers::PowerTable;
+use knacksack_index::{
+    code::{CodeFindings, Reason, read_parts},
+    powers::PowerTable,
+};
 
 use super::{
     desired, diff,
@@ -185,6 +189,8 @@ pub struct Needed {
     #[serde(skip)]
     definition: Option<(PartSource, String)>,
     #[serde(skip)]
+    findings: Option<PartFindings>,
+    #[serde(skip)]
     selector: Option<String>,
     #[serde(skip)]
     powers: PowerTable,
@@ -272,6 +278,7 @@ impl Needed {
             history: History::New,
             part_kind: approval.kind,
             definition: source.map(|command| (part.source, command.path.clone())),
+            findings: None,
             selector: part.selector(),
             powers: declaration.map_or_else(PowerTable::default, Powers::table),
             approval: approval.clone(),
@@ -363,6 +370,7 @@ impl Needed {
             history: History::New,
             part_kind: kind,
             definition: None,
+            findings: None,
             selector: if kind == ApprovalKind::Hook {
                 crate::lock::hook_event(id).map(|event| format!("hook:{event}"))
             } else {
@@ -964,7 +972,15 @@ fn write_code_body(
             "",
         )?;
     }
-    write_findings_slot(out, theme, &FindingsSlot)
+    let names: Vec<_> = parts
+        .iter()
+        .map(|part| part.script_key().unwrap_or_else(|| part.display_name()))
+        .collect();
+    let findings = names
+        .iter()
+        .zip(parts)
+        .map(|(name, part)| (name.as_str(), part.findings.as_ref()));
+    write_findings_slot(out, theme, findings)
 }
 
 fn write_mixed_declarations(
@@ -1800,21 +1816,12 @@ fn write_declarations(
     Ok(())
 }
 
-struct FindingsSlot;
-
-fn write_findings_slot(
+fn write_findings_slot<'a>(
     out: &mut impl Write,
     theme: &Theme,
-    FindingsSlot: &FindingsSlot,
+    findings: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
 ) -> io::Result<()> {
-    write_wrapped(
-        out,
-        theme,
-        Style::new(),
-        "ks cannot verify this code.",
-        "",
-        "",
-    )
+    code::write_prompt(out, theme, findings)
 }
 
 fn agent_label(name: &str) -> &str {
@@ -2017,6 +2024,11 @@ pub struct PartKey {
 
 /// A terminal or test implementation of the single confirmation.
 pub trait Prompter {
+    /// Whether a person will see the review.
+    fn shows_review(&self) -> bool {
+        true
+    }
+
     /// Ask once for the given executable parts.
     fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer;
 }
@@ -2402,6 +2414,93 @@ pub(super) fn describe_folders(
         }
     }
     Ok(())
+}
+
+/// Read only the reviewed parts, in one batch per verified preview tree.
+pub(super) fn describe_code_findings(needed: &mut [Needed], packages: &[DesiredPackage]) {
+    for package in packages {
+        let requested: BTreeMap<_, _> = needed
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| part.package == package.name)
+            .map(|(index, part)| ((part.part_kind, part.id.as_str()), index))
+            .collect();
+        if requested.is_empty() {
+            continue;
+        }
+        let Ok(entries) =
+            desired::verified_entries(&package.name, &package.checksum, &package.tree)
+        else {
+            continue;
+        };
+        let Ok(executable) = executable_parts(&entries, &EntryFiles::new(&entries)) else {
+            continue;
+        };
+        let (parts, indexes): (Vec<_>, Vec<_>) = approval_parts(&executable)
+            .filter_map(|part| {
+                let index = requested.get(&(part.kind.into(), part.id.as_str()))?;
+                Some((part, *index))
+            })
+            .unzip();
+        for ((part, index), findings) in
+            parts
+                .iter()
+                .zip(indexes)
+                .zip(read_parts(&entries, &executable, &parts))
+        {
+            let downloaded_package = downloaded_package(part, &findings);
+            needed[index].findings = Some(PartFindings {
+                findings,
+                definition_paths: part.definition_paths.clone(),
+                downloaded_package,
+            });
+        }
+    }
+}
+
+fn downloaded_package(part: &ExecPart, findings: &CodeFindings) -> Option<String> {
+    if !findings.files.read.is_empty()
+        || !findings.files.skipped.is_empty()
+        || !findings.files.remote.is_empty()
+        || !findings.writes.is_empty()
+        || !findings.env.is_empty()
+        || !findings.reads.is_empty()
+        || findings.programs.len() != 1
+        || findings.unfollowed.is_empty()
+        || findings
+            .unfollowed
+            .iter()
+            .any(|gap| gap.reason != Reason::DownloadsAndRuns)
+    {
+        return None;
+    }
+    let mut packages = part.definitions.iter().map(|(_, definition)| {
+        let definition = if part.kind == PartKind::Hook {
+            definition.get("hook")?
+        } else {
+            definition
+        };
+        let command = definition.get("command")?.as_str()?;
+        let args = match definition.get("args") {
+            Some(args) => Some(
+                args.as_array()?
+                    .iter()
+                    .map(serde_json::Value::as_str)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            None => None,
+        };
+        let args = match part.kind {
+            PartKind::Hook => args.as_deref(),
+            PartKind::Monitor | PartKind::Setting => None,
+            _ => Some(args.as_deref().unwrap_or_default()),
+        };
+        capabilities::downloaded_package(command, args)
+    });
+    let package = packages.next()??;
+    packages
+        .all(|other| other.as_deref() == Some(&package))
+        .then_some(package)
 }
 
 /// Describe the full set of hooks a selector would exclude across agents.
@@ -3104,7 +3203,7 @@ mod tests {
         let mut parts = Vec::new();
         prepare(
             &scope,
-            &mut Desired::new(vec![package]).unwrap(),
+            &mut Desired::new(vec![package.clone()]).unwrap(),
             Agent::Claude,
             ReviewState {
                 lock: &Lock::new(vec![]),
@@ -3117,6 +3216,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parts.len(), 4);
+        describe_code_findings(&mut parts, &[package]);
+        let review = review_lines(&parts, false).join("\n");
+        assert!(
+            review.contains(
+                "It runs a downloaded package (`pkg@latest`) and ks cannot see its code."
+            ),
+            "{review}"
+        );
         let json = serde_json::to_value(&parts).unwrap();
         assert_eq!(
             json[0]["review_detail"],

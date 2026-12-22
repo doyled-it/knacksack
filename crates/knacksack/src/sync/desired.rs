@@ -7,7 +7,7 @@ use crate::{
         AdapterError, Agent, Desired, DesiredPackage, PartId, build,
         codex::has_multiple_hook_files, support::loadable,
     },
-    checksum::{Domain, checksum, entries_from_dir},
+    checksum::{Domain, Entry, checksum, entries_from_dir},
     executable::{EntryFiles, ExecutableParts, applicability::approval_parts, executable_parts},
     lock::{Approval, Lock, LockedPackage, approval_manifest},
     manifest,
@@ -256,6 +256,19 @@ fn verified_executables(
     expected: &crate::checksum::Checksum,
     tree: &Path,
 ) -> Result<(ExecutableParts, manifest::Manifest), AdapterError> {
+    let entries = verified_entries(name, expected, tree)?;
+    let executable = executable_parts(&entries, &EntryFiles::new(&entries))
+        .map_err(|error| AdapterError::invalid_package(name, error))?;
+    let manifest =
+        approval_manifest(&entries).map_err(|error| AdapterError::invalid_package(name, error))?;
+    Ok((executable, manifest))
+}
+
+pub(super) fn verified_entries(
+    name: &str,
+    expected: &crate::checksum::Checksum,
+    tree: &Path,
+) -> Result<Vec<Entry>, AdapterError> {
     let entries = entries_from_dir(tree).map_err(|error| AdapterError::io(tree, error))?;
     let unapproved = || AdapterError::Unapproved {
         package: name.to_owned(),
@@ -263,9 +276,5 @@ fn verified_executables(
     if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != *expected {
         return Err(unapproved());
     }
-    let executable = executable_parts(&entries, &EntryFiles::new(&entries))
-        .map_err(|error| AdapterError::invalid_package(name, error))?;
-    let manifest =
-        approval_manifest(&entries).map_err(|error| AdapterError::invalid_package(name, error))?;
-    Ok((executable, manifest))
+    Ok(entries)
 }

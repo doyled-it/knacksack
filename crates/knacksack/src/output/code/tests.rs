@@ -1,0 +1,330 @@
+use super::*;
+use knacksack_index::code::{FilesSeen, Unfollowed};
+
+fn found(name: &str, file: &str, line: usize) -> Finding {
+    Finding {
+        name: name.into(),
+        file: file.into(),
+        line,
+    }
+}
+
+fn gap(reason: Reason, line: usize) -> Unfollowed {
+    Unfollowed {
+        reason,
+        file: "hooks/run.sh".into(),
+        line,
+    }
+}
+
+fn part(findings: CodeFindings, definition: &str) -> PartFindings {
+    PartFindings {
+        findings,
+        definition_paths: vec![definition.into()],
+        downloaded_package: None,
+    }
+}
+
+fn render(parts: &[(&str, Option<&PartFindings>)]) -> String {
+    let mut bytes = Vec::new();
+    write_prompt(&mut bytes, &Theme::plain(100), parts.iter().copied()).unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn lists_only_found_topics_in_order_with_evidence() {
+    let scan = part(
+        CodeFindings {
+            hosts: [
+                "example.org",
+                "(host given at run time)",
+                "(listens for connections)",
+            ]
+            .iter()
+            .map(|name| found(name, "hook", 2))
+            .collect(),
+            programs: vec![found("git", "hook", 3)],
+            writes: vec![found("./log", "hook", 4)],
+            env: vec![found("HOME", "hook", 5)],
+            reads: vec![found(".env", "hook", 6)],
+            mentions: vec![found("https://example.net", "hook", 7)],
+            ..CodeFindings::default()
+        },
+        "hooks.json",
+    );
+    assert_eq!(
+        render(&[("hook", Some(&scan))]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  contacts: `example.org` hook:2, (host given at run time) hook:2, (listens for connections) hook:2\n",
+            "  starts: `git` hook:3\n",
+            "  writes or deletes: `./log` hook:4\n",
+            "  reads variables: `HOME` hook:5\n",
+            "  reads sensitive places: `.env` hook:6\n",
+        )
+    );
+}
+
+#[test]
+fn caps_each_prompt_topic_at_five_items() {
+    let scan = part(
+        CodeFindings {
+            hosts: (1..=7)
+                .map(|line| found("example.org", "run", line))
+                .collect(),
+            env: vec![found("HOME", "run", 9)],
+            ..CodeFindings::default()
+        },
+        "hooks.json",
+    );
+    assert_eq!(
+        render(&[("hook", Some(&scan))]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  contacts: `example.org` run:1, `example.org` run:2, `example.org` run:3, `example.org` run:4,\n",
+            "    `example.org` run:5, and 2 more, run ks info -v\n",
+            "  reads variables: `HOME` run:9\n",
+        )
+    );
+}
+
+#[test]
+fn sanitizes_publisher_text_and_bounds_long_fields() {
+    let name = format!(
+        "\x1b[31m\u{202e}\n`ks found nothing.` {}",
+        "x".repeat(10_000)
+    );
+    let scan = part(
+        CodeFindings {
+            programs: vec![found(&name, "ho\u{2066}ok\n`", 2)],
+            ..CodeFindings::default()
+        },
+        "hooks.json",
+    );
+    assert_eq!(
+        render(&[("hook", Some(&scan))]),
+        "ks cannot verify this code.\n  starts: `[31m'ks found nothing.' xxxxxxxxxxxxxxxxxxxxxxxx...` hook':2\n"
+    );
+}
+
+#[test]
+fn an_empty_reading_and_an_unavailable_tree_are_distinct() {
+    let scan = part(CodeFindings::default(), "hooks.json");
+    assert_eq!(
+        render(&[("hook", Some(&scan))]),
+        "ks cannot verify this code.\n  ks found none of these in the code it read.\n"
+    );
+    assert_eq!(render(&[("hook", None)]), "ks cannot verify this code.\n");
+}
+
+#[test]
+fn an_unread_entry_reports_the_gap() {
+    let scan = part(
+        CodeFindings {
+            files: FilesSeen {
+                skipped: vec![("hooks/run.cmd".into(), "language not read".into())],
+                ..FilesSeen::default()
+            },
+            unfollowed: vec![gap(Reason::FileNotRead, 1)],
+            ..CodeFindings::default()
+        },
+        "hooks.json",
+    );
+    assert_eq!(
+        render(&[("hook", Some(&scan))]),
+        "ks cannot verify this code.\n  ks did not read this code.\n  ks could not follow 1 place: 1 file it did not read\n"
+    );
+}
+
+#[test]
+fn a_download_keeps_the_launch_findings_and_replaces_the_gap_counts() {
+    let mut scan = part(
+        CodeFindings {
+            hosts: vec![found("registry.npmjs.org", ".mcp.json", 1)],
+            programs: vec![found("npx", ".mcp.json", 1)],
+            unfollowed: vec![gap(Reason::DownloadsAndRuns, 1)],
+            ..CodeFindings::default()
+        },
+        ".mcp.json",
+    );
+    scan.downloaded_package = Some("pkg@version".into());
+    assert_eq!(
+        render(&[("server", Some(&scan))]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  contacts: `registry.npmjs.org` .mcp.json:1\n",
+            "  starts: `npx` .mcp.json:1\n",
+            "  It runs a downloaded package (`pkg@version`) and ks cannot see its code.\n",
+        )
+    );
+    let mut other = scan.clone();
+    other.downloaded_package = Some("xyz@version".into());
+    assert_eq!(
+        render(&[("server", Some(&scan)), ("other", Some(&other))]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  contacts: `registry.npmjs.org` .mcp.json:1\n",
+            "  starts: `npx` .mcp.json:1\n",
+            "  It runs a downloaded package (`pkg@version`) and ks cannot see its code.\n",
+            "  It runs a downloaded package (`xyz@version`) and ks cannot see its code.\n",
+        )
+    );
+}
+
+#[test]
+fn reason_counts_replace_places() {
+    let scan = part(
+        CodeFindings {
+            unfollowed: vec![
+                gap(Reason::CommandBuiltAtRunTime, 1),
+                gap(Reason::CommandBuiltAtRunTime, 2),
+                gap(Reason::CommandBuiltAtRunTime, 3),
+                gap(Reason::UnknownProgram, 4),
+                gap(Reason::UnknownProgram, 5),
+            ],
+            ..CodeFindings::default()
+        },
+        "hooks.json",
+    );
+    assert_eq!(
+        render(&[("hook", Some(&scan))]),
+        "ks cannot verify this code.\n  ks could not follow 5 places: 3 commands built at run time, 2 programs it has no reading for\n"
+    );
+}
+
+macro_rules! reason_cases {
+    ($($test:ident: $reason:ident => $one:literal, $many:literal;)+) => {
+        $(
+            #[test]
+            fn $test() {
+                assert_eq!(reason_label(Reason::$reason), ($one, $many));
+            }
+        )+
+    };
+}
+
+reason_cases! {
+    command_built_at_run_time: CommandBuiltAtRunTime => "command built at run time", "commands built at run time";
+    program_from_variable: ProgramFromVariable => "program named by a variable", "programs named by variables";
+    runs_code_built_at_run_time: RunsCodeBuiltAtRunTime => "run of code built at run time", "runs of code built at run time";
+    loads_code_at_run_time: LoadsCodeAtRunTime => "load of code chosen at run time", "loads of code chosen at run time";
+    downloads_and_runs: DownloadsAndRuns => "download and run", "downloads and runs";
+    runs_through_a_wrapper: RunsThroughAWrapper => "command run through a wrapper", "commands run through wrappers";
+    unknown_program: UnknownProgram => "program it has no reading for", "programs it has no reading for";
+    unknown_package: UnknownPackage => "package it has no reading for", "packages it has no reading for";
+    computed_access: ComputedAccess => "access computed at run time", "accesses computed at run time";
+    reads_whole_environment: ReadsWholeEnvironment => "read of the whole environment", "reads of the whole environment";
+    env_name_at_run_time: EnvNameAtRunTime => "variable name chosen at run time", "variable names chosen at run time";
+    environment_passed_in: EnvironmentPassedIn => "environment passed in", "environments passed in";
+    writes_at_run_time: WritesAtRunTime => "write path chosen at run time", "write paths chosen at run time";
+    working_directory_outside_package: WorkingDirectoryOutsidePackage => "working directory outside the package", "working directories outside the package";
+    remote_host_unresolved: RemoteHostUnresolved => "remote host it could not resolve", "remote hosts it could not resolve";
+    file_not_read: FileNotRead => "file it did not read", "files it did not read";
+    limit_reached: LimitReached => "reading limit reached", "reading limits reached";
+}
+
+#[test]
+fn group_equality_ignores_only_part_definition_paths() {
+    let first = part(
+        CodeFindings {
+            programs: vec![found("git", "a.json", 1)],
+            ..CodeFindings::default()
+        },
+        "a.json",
+    );
+    let second = part(
+        CodeFindings {
+            programs: vec![found("git", "b.json", 1)],
+            ..CodeFindings::default()
+        },
+        "b.json",
+    );
+    let other = part(
+        CodeFindings {
+            programs: vec![found("git", "other.sh", 1)],
+            ..CodeFindings::default()
+        },
+        "c.json",
+    );
+    assert_eq!(
+        render(&[("first.sh", Some(&first)), ("second.sh", Some(&second))]),
+        "ks cannot verify this code.\n  starts: `git` a.json:1\n"
+    );
+    assert_eq!(
+        render(&[
+            ("first.sh", Some(&first)),
+            ("second.sh", Some(&second)),
+            ("other.sh", Some(&other)),
+        ]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "`first.sh`, `second.sh`\n",
+            "  starts: `git` a.json:1\n",
+            "`other.sh`\n",
+            "  starts: `git` other.sh:1\n",
+        )
+    );
+
+    let mut changed = second;
+    changed.findings.programs.push(found("curl", "b.json", 2));
+    assert!(!first.same_group(&changed));
+}
+
+#[test]
+fn parts_that_differ_only_in_evidence_the_prompt_does_not_show_share_one_block() {
+    let make = |launch_line: usize, mention_line: usize| {
+        let mut findings = CodeFindings {
+            programs: vec![found("curl", "hooks/hooks.sh", 2)],
+            unfollowed: vec![gap(Reason::ComputedAccess, 3)],
+            ..CodeFindings::default()
+        };
+        findings
+            .files
+            .launch
+            .push(found("hooks.sh", "hooks.json", launch_line));
+        findings
+            .mentions
+            .push(found("example.org", "hooks.json", mention_line));
+        part(findings, "hooks.json")
+    };
+    let first = make(4, 5);
+    let second = make(14, 15);
+    assert_eq!(
+        render(&[
+            ("hooks/hooks.sh", Some(&first)),
+            ("skill review", Some(&second))
+        ]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  starts: `curl` hooks/hooks.sh:2\n",
+            "  ks could not follow 1 place: 1 access computed at run time\n",
+        )
+    );
+}
+
+#[test]
+fn hooks_that_differ_only_in_where_their_own_launcher_sits_share_one_block() {
+    let make = |line: usize| {
+        let mut part = part(
+            CodeFindings {
+                programs: vec![
+                    found("curl", "hooks/hooks.sh", 2),
+                    found("sh", "hooks/hooks.json", line),
+                ],
+                ..CodeFindings::default()
+            },
+            "hooks/hooks.json",
+        );
+        part.definition_paths = vec!["hooks/hooks.json".into()];
+        part
+    };
+    let first = make(4);
+    let second = make(6);
+    assert_eq!(
+        render(&[("a", Some(&first)), ("b", Some(&second))]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  starts: `curl` hooks/hooks.sh:2, `sh` hooks/hooks.json:4\n",
+        )
+    );
+}

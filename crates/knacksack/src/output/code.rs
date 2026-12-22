@@ -1,0 +1,327 @@
+//! Render advisory findings in the executable review.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Write},
+};
+
+use knacksack_index::code::{CodeFindings, Finding, Reason};
+use unicode_width::UnicodeWidthChar;
+
+use super::{sanitize, theme::Theme, width::wrap};
+
+const UNVERIFIED: &str = "ks cannot verify this code.";
+const EMPTY: &str = "ks found none of these in the code it read.";
+const UNREAD: &str = "ks did not read this code.";
+const CONTACTS: &str = "contacts:";
+const STARTS: &str = "starts:";
+const WRITES: &str = "writes or deletes:";
+const VARIABLES: &str = "reads variables:";
+const SENSITIVE: &str = "reads sensitive places:";
+const RUNTIME_HOST: &str = "(host given at run time)";
+const LISTENS: &str = "(listens for connections)";
+const MORE_PREFIX: &str = "and";
+const MORE_SUFFIX: &str = "more, run ks info -v";
+const UNFOLLOWED_PREFIX: &str = "ks could not follow";
+const UNFOLLOWED_SUFFIX_ONE: &str = "place:";
+const UNFOLLOWED_SUFFIX_MANY: &str = "places:";
+const DOWNLOAD_PREFIX: &str = "It runs a downloaded package";
+const DOWNLOAD_SUFFIX: &str = "and ks cannot see its code.";
+const TRUNCATED: &str = "...";
+
+fn reason_label(reason: Reason) -> (&'static str, &'static str) {
+    match reason {
+        Reason::CommandBuiltAtRunTime => {
+            ("command built at run time", "commands built at run time")
+        }
+        Reason::ProgramFromVariable => {
+            ("program named by a variable", "programs named by variables")
+        }
+        Reason::RunsCodeBuiltAtRunTime => (
+            "run of code built at run time",
+            "runs of code built at run time",
+        ),
+        Reason::LoadsCodeAtRunTime => (
+            "load of code chosen at run time",
+            "loads of code chosen at run time",
+        ),
+        Reason::DownloadsAndRuns => ("download and run", "downloads and runs"),
+        Reason::RunsThroughAWrapper => (
+            "command run through a wrapper",
+            "commands run through wrappers",
+        ),
+        Reason::UnknownProgram => (
+            "program it has no reading for",
+            "programs it has no reading for",
+        ),
+        Reason::UnknownPackage => (
+            "package it has no reading for",
+            "packages it has no reading for",
+        ),
+        Reason::ComputedAccess => (
+            "access computed at run time",
+            "accesses computed at run time",
+        ),
+        Reason::ReadsWholeEnvironment => (
+            "read of the whole environment",
+            "reads of the whole environment",
+        ),
+        Reason::EnvNameAtRunTime => (
+            "variable name chosen at run time",
+            "variable names chosen at run time",
+        ),
+        Reason::EnvironmentPassedIn => ("environment passed in", "environments passed in"),
+        Reason::WritesAtRunTime => (
+            "write path chosen at run time",
+            "write paths chosen at run time",
+        ),
+        Reason::WorkingDirectoryOutsidePackage => (
+            "working directory outside the package",
+            "working directories outside the package",
+        ),
+        Reason::RemoteHostUnresolved => (
+            "remote host it could not resolve",
+            "remote hosts it could not resolve",
+        ),
+        Reason::FileNotRead => ("file it did not read", "files it did not read"),
+        Reason::LimitReached => ("reading limit reached", "reading limits reached"),
+    }
+}
+
+const ITEM_LIMIT: usize = 5;
+const FIELD_LIMIT: usize = 48;
+
+#[derive(Clone, Debug)]
+pub(crate) struct PartFindings {
+    pub findings: CodeFindings,
+    pub definition_paths: Vec<String>,
+    pub downloaded_package: Option<String>,
+}
+
+impl PartFindings {
+    /// Parts share one block when they print the same text. Launch evidence and
+    /// mentions are never printed, so they do not split a group.
+    fn same_group(&self, other: &Self) -> bool {
+        self.shown() == other.shown()
+    }
+
+    fn shown(&self) -> CodeFindings {
+        let mut findings = self.without_definition_paths();
+        findings.files.launch.clear();
+        findings.mentions.clear();
+        findings
+    }
+
+    fn without_definition_paths(&self) -> CodeFindings {
+        let mut findings = self.findings.clone();
+        // Evidence inside a part's own definition (a launcher, for example) says
+        // where the part is declared. Two parts that differ only there print the same text.
+        let remove_path = |path: &mut String| {
+            if self.definition_paths.contains(path) {
+                path.clear();
+            }
+        };
+        for list in [
+            &mut findings.hosts,
+            &mut findings.programs,
+            &mut findings.writes,
+            &mut findings.env,
+            &mut findings.reads,
+            &mut findings.mentions,
+            &mut findings.files.launch,
+            &mut findings.files.remote,
+        ] {
+            for finding in list.iter_mut() {
+                if self.definition_paths.contains(&finding.file) {
+                    finding.line = 0;
+                }
+                remove_path(&mut finding.file);
+            }
+            list.sort_unstable();
+        }
+        for gap in &mut findings.unfollowed {
+            if self.definition_paths.contains(&gap.file) {
+                gap.line = 0;
+            }
+            remove_path(&mut gap.file);
+        }
+        findings.unfollowed.sort_unstable();
+        for path in &mut findings.files.read {
+            remove_path(path);
+        }
+        findings.files.read.sort_unstable();
+        for (path, _) in &mut findings.files.skipped {
+            remove_path(path);
+        }
+        findings.files.skipped.sort_unstable();
+        findings
+    }
+}
+
+struct Group<'a> {
+    names: Vec<&'a str>,
+    part: Option<&'a PartFindings>,
+    downloads: BTreeSet<Option<&'a str>>,
+}
+
+pub(crate) fn write_prompt<'a>(
+    out: &mut impl Write,
+    theme: &Theme,
+    parts: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
+) -> io::Result<()> {
+    let mut groups: Vec<Group<'_>> = Vec::new();
+    for (name, findings) in parts {
+        let download = findings.and_then(|part| part.downloaded_package.as_deref());
+        let group = groups
+            .iter_mut()
+            .find(|group| match (group.part, findings) {
+                (Some(previous), Some(findings)) => previous.same_group(findings),
+                (None, None) => true,
+                _ => false,
+            });
+        if let Some(group) = group {
+            if !group.names.contains(&name) {
+                group.names.push(name);
+            }
+            group.downloads.insert(download);
+        } else {
+            groups.push(Group {
+                names: vec![name],
+                part: findings,
+                downloads: BTreeSet::from([download]),
+            });
+        }
+    }
+    if groups.is_empty() {
+        return Ok(());
+    }
+    write_line(out, theme, UNVERIFIED, "", "")?;
+    let label_groups = groups.len() > 1;
+    for group in groups {
+        if label_groups {
+            let names = group
+                .names
+                .iter()
+                .map(|name| format!("`{}`", field(name, theme)));
+            let names = names.collect::<Vec<_>>().join(", ");
+            write_line(out, theme, &names, "", "  ")?;
+        }
+        write_group(out, theme, group)?;
+    }
+    Ok(())
+}
+
+fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Result<()> {
+    let Some(part) = group.part else {
+        return Ok(());
+    };
+    let findings = &part.findings;
+    let topics = [
+        (CONTACTS, &findings.hosts),
+        (STARTS, &findings.programs),
+        (WRITES, &findings.writes),
+        (VARIABLES, &findings.env),
+        (SENSITIVE, &findings.reads),
+    ];
+    let no_items = topics.iter().all(|(_, items)| items.is_empty());
+    let unread = no_items
+        && findings.files.read.is_empty()
+        && (!findings.files.skipped.is_empty() || findings.files.package_limit_reached)
+        && findings
+            .unfollowed
+            .iter()
+            .all(|gap| matches!(gap.reason, Reason::FileNotRead | Reason::LimitReached));
+    if unread {
+        write_line(out, theme, UNREAD, "  ", "    ")?;
+    } else if no_items && findings.unfollowed.is_empty() {
+        return write_line(out, theme, EMPTY, "  ", "    ");
+    }
+    for (label, items) in topics {
+        if items.is_empty() {
+            continue;
+        }
+        let mut entries: Vec<_> = items
+            .iter()
+            .take(ITEM_LIMIT)
+            .map(|item| format_finding(item, theme, label == CONTACTS))
+            .collect();
+        if items.len() > ITEM_LIMIT {
+            let more = items.len() - ITEM_LIMIT;
+            entries.push(format!("{MORE_PREFIX} {more} {MORE_SUFFIX}"));
+        }
+        write_line(
+            out,
+            theme,
+            &format!("{label} {}", entries.join(", ")),
+            "  ",
+            "    ",
+        )?;
+    }
+    for package in group.downloads.iter().flatten() {
+        let package = field(package, theme);
+        let line = format!("{DOWNLOAD_PREFIX} (`{package}`) {DOWNLOAD_SUFFIX}");
+        write_line(out, theme, &line, "  ", "    ")?;
+    }
+    if group.downloads.contains(&None) && !findings.unfollowed.is_empty() {
+        let mut counts = BTreeMap::new();
+        for gap in &findings.unfollowed {
+            *counts.entry(gap.reason).or_insert(0) += 1;
+        }
+        let counts = counts
+            .into_iter()
+            .map(|(reason, count)| {
+                let (one, many) = reason_label(reason);
+                let label = if count == 1 { one } else { many };
+                format!("{count} {label}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let total = findings.unfollowed.len();
+        let suffix = if total == 1 {
+            UNFOLLOWED_SUFFIX_ONE
+        } else {
+            UNFOLLOWED_SUFFIX_MANY
+        };
+        let line = format!("{UNFOLLOWED_PREFIX} {total} {suffix} {counts}");
+        write_line(out, theme, &line, "  ", "    ")?;
+    }
+    Ok(())
+}
+
+fn format_finding(item: &Finding, theme: &Theme, host: bool) -> String {
+    let name = if host && matches!(item.name.as_str(), RUNTIME_HOST | LISTENS) {
+        item.name.clone()
+    } else {
+        format!("`{}`", field(&item.name, theme))
+    };
+    format!("{name} {}:{}", field(&item.file, theme), item.line)
+}
+
+fn field(raw: &str, theme: &Theme) -> String {
+    let clean = sanitize::entry(raw);
+    let limit = FIELD_LIMIT.min(theme.width.saturating_sub(10));
+    let mut columns = 0;
+    for (count, (end, ch)) in clean.char_indices().enumerate() {
+        columns += ch.width().unwrap_or(0);
+        if count == limit || columns > limit {
+            return format!("{}{TRUNCATED}", &clean[..end]);
+        }
+    }
+    clean
+}
+
+fn write_line(
+    out: &mut impl Write,
+    theme: &Theme,
+    text: &str,
+    indent: &str,
+    continuation: &str,
+) -> io::Result<()> {
+    for line in wrap(text, theme.width, indent, continuation) {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
