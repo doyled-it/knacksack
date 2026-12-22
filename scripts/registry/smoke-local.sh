@@ -4,15 +4,19 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 scratch="$root/docs/superpowers/registry-live"
 config="$root/crates/registry-worker/wrangler.jsonc"
-mkdir -p "$scratch/tmp"
-run=$(mktemp -d "$scratch/smoke.XXXXXXXX")
-transcript="$scratch/smoke-local.txt"
-port=${SMOKE_PORT:-18771}
-url="http://127.0.0.1:$port"
-pid=
 umask 077
+runs="$scratch/smoke-runs"
+mkdir -p "$scratch/tmp" "$runs"
+if ! mkdir "$runs/active"; then
+    printf '%s\n' 'A local smoke run is already active.' >&2
+    exit 1
+fi
+run=
+transcript="$scratch/smoke-local.txt"
+base_port=${SMOKE_PORT:-18771}
+pid=
 export TMPDIR="$scratch/tmp"
-export WRANGLER_SEND_METRICS=false CI=1
+export WRANGLER_SEND_METRICS=false CI=1 NO_COLOR=1
 export CLOUDFLARE_CF_FETCH_ENABLED=false CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false
 export CARGO_NET_OFFLINE=true
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
@@ -30,9 +34,15 @@ stop() {
 }
 cleanup() {
     stop
-    if [ -f "$run/.dev.vars.staging" ]; then
-        : > "$run/.dev.vars.staging"
+    if [ -n "$run" ]; then
+        if [ -f "$run/.dev.vars.staging" ]; then
+            : > "$run/.dev.vars.staging"
+        fi
+        if [ -f "$run/signing-key.der" ]; then
+            : > "$run/signing-key.der"
+        fi
     fi
+    rmdir "$runs/active"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -45,6 +55,17 @@ fail() {
     exit 1
 }
 
+# Only remove the exact previous directory recorded by this script.
+if [ -f "$runs/previous" ]; then
+    IFS= read -r previous < "$runs/previous" || previous=
+    if printf '%s\n' "$previous" | grep -Eq '^run\.[A-Za-z0-9]{8}$' &&
+        [ -d "$runs/$previous" ] && [ ! -L "$runs/$previous" ]; then
+        rm -rf -- "${runs:?}/${previous:?}"
+    fi
+fi
+run=$(mktemp -d "$runs/run.XXXXXXXX")
+basename "$run" > "$runs/previous"
+
 : > "$transcript"
 note 'Building the Worker with the locked release build.'
 if ! (
@@ -54,26 +75,38 @@ if ! (
     fail "build failed, see $run/build.log"
 fi
 
+seed=$(openssl rand -base64 32)
+api=$(openssl rand -hex 32)
+oauth=$(openssl rand -hex 32)
+printf 'ONLINE_KEY_SEED=%s\nGITHUB_API_TOKEN=%s\nOAUTH_CLIENT_SECRET=%s\n' "$seed" "$api" "$oauth" > "$run/.dev.vars.staging"
+# PKCS#8 wraps the raw Ed25519 seed for the local signing fixture.
+{
+    printf '\060\056\002\001\000\060\005\006\003\053\145\160\004\042\004\040'
+    printf '%s\n' "$seed" | openssl base64 -d
+} > "$run/signing-key.der"
+unset seed api oauth
+public=$(openssl pkey -in "$run/signing-key.der" -inform DER -pubout -outform DER |
+    tail -c 32 | openssl base64 -A)
+[ "${#public}" -eq 44 ] || fail 'could not create the local signing fixture'
+
 # Point all outbound GitHub traffic at a closed loopback port.
 sed '/^[[:space:]]*\/\//d' "$config" |
-    jq --arg main "$scratch/build/index.js" '
+    jq --arg main "$scratch/build/index.js" --arg public "$public" '
         .main = $main | del(.build)
         | .env.staging.vars |= (
             .ONLINE_KEY_ID = "smoke-key" | .OAUTH_CLIENT_ID = "smoke-client"
+            | .SERVICE_CONFIG_OVERLAY += ("\n[operator_keys]\nsmoke-key = " + ($public | @json))
             | .GITHUB_API_BASE = "https://127.0.0.1:1"
             | .GITHUB_JWKS_URL = "https://127.0.0.1:1/keys"
             | .GITHUB_ARCHIVE_ORIGIN = "https://127.0.0.1:1"
         )
     ' > "$run/wrangler.jsonc"
 
-seed=$(openssl rand -base64 32)
-api=$(openssl rand -hex 32)
-oauth=$(openssl rand -hex 32)
-printf 'ONLINE_KEY_SEED=%s\nGITHUB_API_TOKEN=%s\nOAUTH_CLIENT_SECRET=%s\n' "$seed" "$api" "$oauth" > "$run/.dev.vars.staging"
-unset seed api oauth
-
 start() {
-    WRANGLER_LOG=warn WRANGLER_LOG_PATH="$run/wrangler-logs" "$SMOKE_WRANGLER" dev \
+    # Use separate cache keys for the fresh, seeded and paused page checks.
+    port=$((base_port + $2))
+    url="http://127.0.0.1:$port"
+    WRANGLER_LOG=info WRANGLER_LOG_PATH="$run/wrangler-logs" "$SMOKE_WRANGLER" dev \
         --config "$run/wrangler.jsonc" --local --env staging \
         --ip 127.0.0.1 --port "$port" --inspector-port 0 \
         --persist-to "$run/state" > "$run/dev-$1.log" 2>&1 &
@@ -97,7 +130,7 @@ request() {
         --request "$method" --dump-header "$run/headers" --output "$run/body" \
         --write-out '%{http_code}' "$@" "$url$path") || fail "$method $path request failed"
     case "$expected:$code" in
-        "health:200" | "health:503" | "$code:$code") ;;
+        "health:200" | "health:503" | "lying:400" | "lying:413" | "$code:$code") ;;
         *) fail "$method $path returned $code, expected $expected" ;;
     esac
     note "$method $path returned $code"
@@ -112,7 +145,7 @@ kind() {
         "$run/body" >/dev/null || fail "expected error kind $1"
 }
 
-start normal
+start normal 0
 for page in / /status; do
     request GET "$page" 200
     header 'Content-Type: text/html; charset=utf-8'
@@ -129,6 +162,8 @@ request GET /robots.txt 200
 request GET /v1/meta.json 404
 kind not_found
 request GET /v1/health health
+header 'Cache-Control: no-store'
+header 'X-Content-Type-Options: nosniff'
 jq -e '.frozen as $f | (.last_consistency | type == "string") and
     (($f == false and .status == "ok") or
      ($f == true and .status == "error" and .error.kind == "index_frozen"))' \
@@ -137,18 +172,29 @@ jq -e '.frozen as $f | (.last_consistency | type == "string") and
 publish='{"repo":"owner/package","tag":"v1.0.0","commit":"0000000000000000000000000000000000000000"}'
 request POST /v1/publish 401 --header 'Content-Type: application/json' --data "$publish"
 kind invalid_credentials
-dd if=/dev/zero of="$run/oversized" bs=1024 count=65 2>/dev/null
-request POST /v1/publish 413 --data-binary "@$run/oversized"
+dd if=/dev/zero of="$run/large" bs=1048576 count=5 2>/dev/null
+request POST /v1/publish 413 --limit-rate 32K --header "Expect: 100-continue" --data-binary "@$run/large"
 kind request_body_limit
+dd if=/dev/zero of="$run/oversized" bs=1024 count=65 2>/dev/null
+request POST /v1/publish lying --header 'Content-Length: 10' --data-binary "@$run/oversized"
 request POST /v1/publish 413 --header 'Transfer-Encoding: chunked' --data-binary "@$run/oversized"
 kind request_body_limit
 request GET '/v1/../_state/x' 404
 request GET '/v1/%2e%2e/_state/x' 404
 request GET /internal/status 404
 request POST /cron 404
+request OPTIONS /v1/publish 405
+header 'Allow: POST'
+request HEAD /v1/health 405 --head
+header 'Allow: GET'
+request GET '/cdn-cgi/local/scheduled?cron=0%204%20*%20*%20*' 200
 
 stop
-printf '%s\n' '{"v":1,"serial":1,"expires_at":"2027-03-22T00:00:00Z","signature":{"key_id":"fixture-root","value":"fixture"},"keys":[{"key_id":"smoke-key","public":"fixture","not_before":"2026-01-01T00:00:00Z","not_after":"2027-03-22T00:00:00Z"}]}' > "$run/keys.json"
+jq -n --arg public "$public" '{
+    v: 1, serial: 1, expires_at: "2099-01-01T00:00:00Z",
+    signature: {key_id: "fixture-root", value: "fixture"},
+    keys: [{key_id: "smoke-key", public: $public, not_before: "2020-01-01T00:00:00Z", not_after: "2099-01-01T00:00:00Z"}]
+}' > "$run/keys.json"
 printf '%s\n' 'private fixture' > "$run/private.txt"
 put_local() {
     "$SMOKE_WRANGLER" r2 object put "knacksack-registry-staging/$1" \
@@ -157,7 +203,7 @@ put_local() {
 }
 put_local v1/keys.json "$run/keys.json"
 put_local _state/fixture.json "$run/private.txt"
-start populated
+start populated 1
 request GET /v1/keys.json 200
 header 'Content-Type: application/json; charset=utf-8'
 header 'Cache-Control: public, max-age=300'
@@ -170,11 +216,44 @@ header "ETag: $etag"
 request GET /_state/fixture.json 404
 request GET /status 200
 grep -q 'smoke-key' "$run/body" || fail 'status is missing the R2 signing key ID'
+grep -q 'keys_unavailable' "$run/body" || fail 'status is missing the persisted cron failure'
 
 stop
-printf 'KILL_SWITCH=1\n' >> "$run/.dev.vars.staging"
-start paused
-request POST /v1/publish 503 --header 'Content-Type: application/json' \
-    --header 'Authorization: Bearer unverified' --data "$publish"
-kind publish_disabled
+printf 'KILL_SWITCH=invalid-smoke-value\n' >> "$run/.dev.vars.staging"
+start paused 2
+for action in publish yank unyank; do
+    request POST "/v1/$action" 503 --header 'Content-Type: application/json' \
+        --header 'Authorization: Bearer unverified' --data "$publish"
+    kind publish_disabled
+done
+
+issued=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+nonce=$(openssl rand -hex 16)
+digest=$(printf '{}' | openssl dgst -sha256 -r | awk '{print $1}')
+printf 'knacksack-operator-v1\nstaging\nunfreeze\n%s\n%s\n%s\n' "$issued" "$nonce" "$digest" > "$run/operator.msg"
+signature=$(openssl pkeyutl -sign -rawin -inkey "$run/signing-key.der" -keyform DER \
+    -in "$run/operator.msg" | openssl base64 -A)
+jq -n --arg issued "$issued" --arg nonce "$nonce" --arg signature "$signature" \
+    '{action:"unfreeze",issued_at:$issued,nonce:$nonce,body:"{}",signatures:[{key_id:"smoke-key",value:$signature}]}' > "$run/operator.json"
+request POST /v1/operator/unfreeze 200 --header 'Content-Type: application/json' --data-binary "@$run/operator.json"
+
+request GET '/cdn-cgi/local/scheduled?cron=17%20*%20*%20*%20*' 200
+request GET /v1/meta.json 200
+jq -e '.serial == 1' "$run/body" >/dev/null || fail 'hourly resign did not recover missing metadata'
+request GET '/cdn-cgi/local/scheduled?cron=0%204%20*%20*%20*' 200
+request GET /v1/meta.json 200
+jq -e '.serial == 2' "$run/body" >/dev/null || fail 'daily resign did not refresh the index'
+request GET /status 200
+grep -q 'on (invalid value)' "$run/body" || fail 'status omitted the kill switch warning'
+grep -q 'invalid-smoke-value' "$run/body" && fail 'status exposed the invalid setting'
+grep -Eq 'Last successful resign</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful resign'
+grep -Eq 'Last successful backup</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful backup'
+grep -Eq 'Last successful hourly run</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful hourly run'
+
+stop
+for log in "$run/dev-normal.log" "$run/dev-populated.log" "$run/dev-paused.log"; do
+    if grep -Ei 'uncaught|\[ERROR\]' "$log" >/dev/null; then
+        fail "uncaught Worker error in $log"
+    fi
+done
 note 'Local registry smoke passed.'
