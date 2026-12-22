@@ -151,7 +151,7 @@ fn rr_a_2_ordinary_environment_stays_exact() {
         if name == "HOME" {
             assert_reported(&found, Category::Secrets);
         } else {
-            common::assert_no_findings(&found);
+            common::assert_only_launcher(&found, "node", ".mcp.json", 1);
         }
     }
 }
@@ -276,7 +276,7 @@ fn rr_a_3_package_working_directory_resolves_relative_launch() {
         vec![exe("servers/server.sh", "#!/bin/sh\necho ready")],
     );
     assert_eq!(found.files.read, ["servers/server.sh"]);
-    common::assert_no_findings(&found);
+    common::assert_only_launcher(&found, "server.sh", ".mcp.json", 1);
 }
 
 #[test]

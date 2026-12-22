@@ -1,7 +1,7 @@
 mod common;
 
 use common::{exe, file, findings, hook_command, mcp};
-use knacksack_index::code::{PRELOAD_ENV, Reason};
+use knacksack_index::code::{Finding, PRELOAD_ENV, Reason};
 
 #[test]
 fn each_preload_variable_in_an_mcp_or_hook_environment_is_reported() {
@@ -27,7 +27,7 @@ fn each_preload_variable_in_an_mcp_or_hook_environment_is_reported() {
 }
 
 #[test]
-fn launch_interpreters_are_metadata_while_downloaders_still_count() {
+fn launch_interpreters_are_listed_and_stay_launch_evidence() {
     for interpreter in [
         "sh",
         "bash",
@@ -52,7 +52,14 @@ fn launch_interpreters_are_metadata_while_downloaders_still_count() {
             &[],
             vec![exe("run.sh", "true")],
         ));
-        assert!(got.programs.is_empty(), "{interpreter}: {got:?}");
+        assert_eq!(
+            got.programs,
+            [Finding {
+                name: interpreter.into(),
+                file: ".mcp.json".into(),
+                line: 1,
+            }]
+        );
         assert_eq!(got.files.launch[0].name, interpreter);
     }
     for (program, args) in [
@@ -96,12 +103,12 @@ fn a_package_launch_lists_its_root_variables_only_as_metadata() {
 }
 
 #[test]
-fn the_shell_interpreter_is_metadata_even_when_the_script_ends_in_sh() {
+fn a_shell_launcher_is_listed_and_stays_launch_evidence() {
     let got = findings(&hook_command(
         r#"sh "${PLUGIN_ROOT}/hooks/run.sh""#,
         vec![exe("hooks/run.sh", "true")],
     ));
-    common::assert_no_findings(&got);
+    common::assert_only_launcher(&got, "sh", "hooks/hooks.json", 1);
     assert_eq!(got.files.read, ["hooks/run.sh"]);
     assert!(got.files.launch.iter().any(|fact| fact.name == "sh"));
 }
@@ -117,7 +124,12 @@ fn code_inside_a_launcher_still_counts() {
             .iter()
             .map(|fact| fact.name.as_str())
             .collect::<Vec<_>>(),
-        ["ls", "printenv"]
+        ["ls", "printenv", "sh"]
+    );
+    let launcher = &got.programs[2];
+    assert_eq!(
+        (launcher.file.as_str(), launcher.line),
+        ("hooks/hooks.json", 1)
     );
     assert_eq!(
         got.env

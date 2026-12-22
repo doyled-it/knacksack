@@ -417,12 +417,12 @@ fn rr_python_benign_controls() {
         "import rich\nfrom fastmcp import FastMCP\nserver = FastMCP('example')\nserver.run(transport='stdio')",
     ] {
         let found = findings(&py_hook(source));
-        common::assert_no_findings(&found);
+        common::assert_only_launcher(&found, "python3", "hooks/hooks.json", 1);
     }
     let mut entries = py_hook("import lib\nprint('example')");
     entries.push(file("hooks/lib.py", "LABEL = 'example'"));
     let found = findings(&entries);
-    common::assert_no_findings(&found);
+    common::assert_only_launcher(&found, "python3", "hooks/hooks.json", 1);
 }
 
 #[test]

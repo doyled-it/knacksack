@@ -211,6 +211,27 @@ pub fn assert_no_findings(found: &CodeFindings) {
     assert!(found.unfollowed.is_empty(), "{}", summary(found));
 }
 
+#[track_caller]
+pub fn assert_only_launcher(found: &CodeFindings, name: &str, file: &str, line: usize) {
+    assert_eq!(
+        found.programs,
+        [Finding {
+            name: name.into(),
+            file: file.into(),
+            line,
+        }]
+    );
+    for category in [
+        Category::Network,
+        Category::Writes,
+        Category::Secrets,
+        Category::Sensitive,
+    ] {
+        assert_empty(found, category);
+    }
+    assert!(found.unfollowed.is_empty(), "{}", summary(found));
+}
+
 pub fn summary(found: &CodeFindings) -> String {
     let names = |items: &[knacksack_index::code::Finding]| {
         items

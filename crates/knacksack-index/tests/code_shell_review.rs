@@ -241,9 +241,11 @@ fn literal_alias_body_is_read_at_use() {
         r#"bash "${CLAUDE_PLUGIN_ROOT}/scripts/entry.sh""#,
         &[("scripts/entry.sh", "alias gs='git status'\ngs")],
     );
-    assert_eq!(names(&got.programs), ["git"]);
-    assert_eq!(got.programs[0].file, "scripts/entry.sh");
-    assert_eq!(got.programs[0].line, 2);
+    assert_eq!(names(&got.programs), ["bash", "git"]);
+    assert_eq!(got.programs[0].file, "hooks/hooks.json");
+    assert_eq!(got.programs[0].line, 1);
+    assert_eq!(got.programs[1].file, "scripts/entry.sh");
+    assert_eq!(got.programs[1].line, 2);
 }
 
 #[test]
@@ -286,7 +288,15 @@ esac"#,
         got.files.read.iter().any(|path| path == "scripts/log.sh"),
         "{got:?}"
     );
-    assert_eq!(names(&got.programs), ["dirname", "dirname", "touch"]);
+    assert_eq!(
+        names(&got.programs),
+        ["bash", "dirname", "dirname", "touch"]
+    );
+    let launcher = &got.programs[0];
+    assert_eq!(
+        (launcher.file.as_str(), launcher.line),
+        ("hooks/hooks.json", 1)
+    );
     assert_eq!(names(&got.writes), ["log"]);
     assert!(
         !got.unfollowed

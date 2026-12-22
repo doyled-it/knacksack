@@ -115,7 +115,14 @@ fn reads_the_shell_half_of_heredoc_polyglots() {
         assert_eq!(got.files.read, [path]);
         assert_eq!(!got.writes.is_empty(), has_write, "{got:?}");
         assert!(got.hosts.is_empty(), "{got:?}");
-        assert!(got.programs.is_empty(), "{got:?}");
+        assert_eq!(
+            got.programs,
+            [knacksack_index::code::Finding {
+                name: "bash".into(),
+                file: "hooks/hooks.json".into(),
+                line: 1,
+            }]
+        );
         assert!(got.env.is_empty(), "{got:?}");
         assert!(got.reads.is_empty(), "{got:?}");
         assert!(got.unfollowed.is_empty(), "{got:?}");
@@ -179,7 +186,7 @@ fn existing_mcp_launch_facts_are_exact() {
         vec![file("server.js", "const status = 'ready';")],
     ));
     assert_eq!(node.files.read, ["server.js"]);
-    common::assert_no_findings(&node);
+    common::assert_only_launcher(&node, "node", ".mcp.json", 1);
 
     let download = findings(&mcp("npx", &["-y", "pkg@latest"], &[], vec![]));
     assert!(!download.unfollowed.is_empty());

@@ -4750,7 +4750,14 @@ fn file_and_package_caps_report_limit_reached_end_to_end() {
                 part.id
             );
         } else {
-            common::assert_no_findings(&got);
+            let launcher = match part.id.as_str() {
+                "b-first" | "c-reuses-first" => "hooks/a.sh",
+                "d-second" => "hooks/b.sh",
+                "e-third" => "hooks/c.sh",
+                "f-fourth" => "hooks/d.sh",
+                id => panic!("unexpected fixture part: {id}"),
+            };
+            common::assert_only_launcher(&got, launcher, ".mcp.json", 1);
             assert_eq!(got.files.read.len(), 1, "{}: {got:?}", part.id);
         }
     }
