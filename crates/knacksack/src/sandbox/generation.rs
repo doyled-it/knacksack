@@ -412,7 +412,16 @@ mod tests {
         use std::sync::Arc;
         let required = std::env::var("KS_REQUIRE_SANDBOX").as_deref() == Ok("1");
         let this = std::env::current_exe().unwrap();
-        let executable = this.parent().unwrap().parent().unwrap().join("ks");
+        let Some(executable) = this
+            .ancestors()
+            .skip(1)
+            .map(|directory| directory.join("ks"))
+            .find(|binary| binary.is_file())
+        else {
+            assert!(!required, "the compiled ks binary is required");
+            eprintln!("Skipping sandbox launch probe contract because ks has not been built");
+            return;
+        };
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let root = root.path().canonicalize().unwrap();
         let mut env = AgentEnv::new(root.join("home"), root.join("state"), Arc::new(RealRunner));
