@@ -263,6 +263,10 @@ pub struct DesiredPackage {
 }
 
 impl DesiredPackage {
+    pub(crate) fn generation_fingerprint(&self) -> String {
+        marker::package_fingerprint(self, marker::KS_VERSION)
+    }
+
     /// Whether every executable part has an unambiguous verified lock approval.
     pub fn approved(&self, agent: Agent) -> bool {
         self.parts
@@ -1441,6 +1445,17 @@ pub trait HookTrust {
         _scope: &ScopeId,
         _owner: &marker::Owner,
         _include_revoked: bool,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+        Ok(BTreeSet::new())
+    }
+
+    /// Find managed grants that will be replaced when sync changes wrapping.
+    fn wrapping_grants(
+        &self,
+        _env: &AgentEnv,
+        _scope: &ScopeId,
+        _owner: &marker::Owner,
+        _desired: &Desired,
     ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
         Ok(BTreeSet::new())
     }

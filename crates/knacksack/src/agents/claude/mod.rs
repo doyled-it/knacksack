@@ -297,6 +297,7 @@ impl Adapter for ClaudeAdapter {
             .into_iter()
             .filter(|entry| !edits.iter().any(|edit| edit.unconfirmed.contains(entry)))
             .collect();
+        let attempted = latest(Some(&previous));
         let mut claude_settings = previous
             .pending
             .take()
@@ -340,6 +341,7 @@ impl Adapter for ClaudeAdapter {
             drop(scope_lock);
             finish_scope_removal(&dir)?;
         } else {
+            files::repoint_installed(env, scope, &previous, attempted, &next)?;
             next.write(&owner_path)?;
         }
 

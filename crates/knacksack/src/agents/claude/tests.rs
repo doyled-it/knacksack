@@ -1085,6 +1085,70 @@ impl Fixture {
 }
 
 #[test]
+fn sandbox_wrap_changes_repoint_the_installed_plugin() {
+    use crate::sandbox::generation::{Generation, Launcher, SandboxMode};
+
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let mut desired = f.hook_desired();
+    f.confirm(&desired);
+    let launcher_path = f.scratch.path().join("ks");
+    fs::write(&launcher_path, "").unwrap();
+    let wrapped = Generation {
+        mode: SandboxMode::Enforced,
+        launcher: Some(Launcher::inspect(&f.env.state_dir, &launcher_path).unwrap()),
+        tables: [(
+            desired.packages[0].parts.hooks[0].clone(),
+            Default::default(),
+        )]
+        .into(),
+        ..Generation::default()
+    };
+    desired.packages[0].sandbox = wrapped.clone();
+    f.sync(&scope, &desired).unwrap();
+    let first = f.marketplace(&scope, 1).join("plugins/hook-demo");
+    let registry = f.env.claude_dir().join("plugins/installed_plugins.json");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let mut records = serde_json::json!({"version": 2, "plugins": {
+        "hook-demo@ks-global": [
+            {"scope": "user", "installPath": first},
+            {"scope": "project", "projectPath": "/another/project", "installPath": first}
+        ],
+        "other@native": [{"scope": "user", "installPath": "/another/plugin"}]
+    }});
+    fs::write(&registry, records.to_string()).unwrap();
+    for (generation, sandbox, is_wrapped) in [
+        (
+            2,
+            Generation {
+                mode: SandboxMode::Off,
+                ..Generation::default()
+            },
+            false,
+        ),
+        (3, wrapped, true),
+    ] {
+        desired.packages[0].sandbox = sandbox;
+        f.sync(&scope, &desired).unwrap();
+        let market = f.marketplace(&scope, generation);
+        let plugin = market.join("plugins/hook-demo");
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(files::user_settings(&f.env)).unwrap()).unwrap();
+        assert_eq!(
+            settings["extraKnownMarketplaces"]["ks-global"]["source"]["path"],
+            serde_json::json!(market)
+        );
+        records["plugins"]["hook-demo@ks-global"][0]["installPath"] = serde_json::json!(plugin);
+        let actual: serde_json::Value =
+            serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+        assert_eq!(actual, records);
+        let hooks = fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
+        assert_eq!(hooks.contains("exec --powers"), is_wrapped, "{hooks}");
+        assert!(f.marketplace(&scope, generation - 1).is_dir());
+    }
+}
+
+#[test]
 fn settings_only_global_apply_generates_golden_manifests_and_restores_settings() {
     let f = Fixture::new();
     let scope = ScopeId::global();
