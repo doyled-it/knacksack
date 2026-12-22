@@ -24,6 +24,27 @@ esac
 
 curl=${KS_CURL:-curl}
 tools=${KS_REGISTRY_TOOLS:-registry-tools}
+command -v jq >/dev/null 2>&1 || fail 'jq executable not found'
+command -v "$curl" >/dev/null 2>&1 || fail 'curl executable not found'
+command -v "$tools" >/dev/null 2>&1 || fail 'registry-tools executable not found'
+
+# Before 8.4, curl only enforces the size cap when the server sends a length.
+version=$("$curl" --version) || fail 'could not read the curl version'
+version=${version#curl }
+version=${version%% *}
+major=${version%%.*}
+minor=${version#*.}
+minor=${minor%%.*}
+[ "$major" -gt 8 ] || { [ "$major" -eq 8 ] && [ "$minor" -ge 4 ]; } ||
+    fail 'curl 8.4 or newer is required'
+
+for file in keys.json snapshot.json meta.json; do
+    [ ! -L "$state/$file" ] || fail "$file may not be a symlink"
+    if [ -e "$state/$file" ] && [ ! -f "$state/$file" ]; then
+        fail "$file must be a regular file"
+    fi
+done
+
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/knacksack-mirror.XXXXXXXX") || exit 1
 staged=
 trap 'rm -rf -- "$scratch"; if [ -n "$staged" ]; then rm -rf -- "$staged"; fi' EXIT
@@ -33,8 +54,13 @@ fetch() {
     endpoint=$1
     limit=$2
     shift 2
-    "$curl" -q "$@" --silent --show-error --max-time 30 --proto '=https' --tlsv1.2 \
-        --globoff --max-filesize "$limit" --output "$scratch/$endpoint" -- "$url/v1/$endpoint"
+    http_status=$("$curl" -q "$@" --silent --show-error --max-time 30 --proto '=https' --tlsv1.2 \
+        --globoff --max-filesize "$limit" --write-out '%{http_code}' \
+        --output "$scratch/$endpoint" -- "$url/v1/$endpoint") || return 1
+    if [ "$http_status" != 200 ]; then
+        printf 'error: unexpected HTTP %s from /v1/%s\n' "$http_status" "$endpoint" >&2
+        return 1
+    fi
 }
 
 health_failed=false
@@ -55,6 +81,9 @@ set -- --meta "$scratch/meta.json" --keys "$scratch/keys.json" --root-keys "$roo
     --snapshot "$scratch/snapshot.json"
 if [ -e "$state/meta.json" ]; then
     set -- "$@" --previous "$state/meta.json"
+fi
+if [ -e "$state/keys.json" ]; then
+    set -- "$@" --previous-keys "$state/keys.json"
 fi
 status=0
 "$tools" verify-meta "$@" || status=$?
