@@ -77,6 +77,21 @@ Doctor preserves user enablement choices and previous marketplace generations
 during repair. It leaves native installations and unowned settings for the
 user to manage.
 
+Doctor checks that a recorded sandbox launcher link exists and resolves to the
+running binary. It also compares generated commands with the wrappers derived
+from the locked source tree and names the affected package and parts. Before
+reporting a missing wrapper, doctor checks that sandboxing is enabled for the
+scope and that the launcher can start a sandbox in the current environment.
+Use scoped `ks sync` or `ks doctor --fix` to repair these findings.
+
+Doctor warns when per-part folders under `<state_dir>/sandbox/tmp` total over
+256 MiB or have had no changes for over 30 days. It reports their size and
+leaves cleanup to the user. On Linux, it notes locked packages with declared
+filesystem paths missing in the current environment. Landlock skips these
+paths at launch. Use `-v` for up to three paths per package and the count of
+connections the sandbox proxy logged in the last seven days. JSON includes
+these details.
+
 Stale-project cleanup removes the project's ks-owned settings before discarding
 its ownership record. If cleanup fails, doctor keeps the record and reports the
 settings that still need review.
