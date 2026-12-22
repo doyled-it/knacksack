@@ -9,7 +9,16 @@ pub(super) fn run(args: ExecArgs) -> ExitCode {
         args.plugin_dir,
     ) {
         // The supervisor has already reaped the child and stopped its proxy.
-        Ok(code) => std::process::exit(code),
+        Ok(outcome) => {
+            if let Some(error) = outcome.supervision_error {
+                eprintln!(
+                    "ks exec: cannot supervise {} inside the sandbox: {}.",
+                    sanitize::text(&args.part),
+                    sanitize::text(&error)
+                );
+            }
+            std::process::exit(outcome.code);
+        }
         Err(cause) => cause,
     };
     eprintln!(

@@ -550,6 +550,97 @@ mod macos {
     }
 
     #[test]
+    fn curl_can_use_connect_through_the_supervisor() {
+        use std::{io::Write, time::Duration};
+
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut line = String::new();
+            let mut reader = BufReader::new(&stream);
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "GET / HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\ntunneled")
+                .unwrap();
+        });
+        let table = PowerTable {
+            net: vec![address.to_string()],
+            ..PowerTable::default()
+        };
+        fixture
+            .exec(&table)
+            .args([
+                "--",
+                "/usr/bin/curl",
+                "--proxytunnel",
+                "--max-time",
+                "5",
+                "-sS",
+            ])
+            .arg(format!("http://{address}/"))
+            .assert()
+            .success()
+            .stdout("tunneled")
+            .stderr("");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_non_unicode_upstream_does_not_fall_back_to_direct_routing() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        origin.set_nonblocking(true).unwrap();
+        let address = origin.local_addr().unwrap();
+        let table = PowerTable {
+            net: vec![address.to_string()],
+            ..PowerTable::default()
+        };
+        fixture
+            .exec(&table)
+            .env(
+                "HTTP_PROXY",
+                OsString::from_vec(b"http://proxy.\xff".to_vec()),
+            )
+            .args([
+                "--",
+                "/usr/bin/curl",
+                "--max-time",
+                "3",
+                "-sS",
+                "-w",
+                "%{http_code}",
+            ])
+            .arg(format!("http://{address}/"))
+            .assert()
+            .success()
+            .stdout("502")
+            .stderr("");
+        assert_eq!(
+            origin.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn supervisor_passes_stdin_and_child_exit_code() {
         let Some(fixture) = Fixture::new() else {
             return;
@@ -568,7 +659,13 @@ mod macos {
     }
 
     #[test]
-    fn supervisor_authenticates_and_forwards_sigterm_to_the_child() {
+    fn supervisor_authenticates_and_forwards_signals_to_the_child() {
+        for (signal, code) in [("TERM", 143), ("INT", 130), ("HUP", 129)] {
+            check_supervisor_signal(signal, code);
+        }
+    }
+
+    fn check_supervisor_signal(signal: &str, code: i32) {
         use std::{
             io::{BufRead, BufReader, Write},
             net::TcpStream,
@@ -621,7 +718,7 @@ mod macos {
         assert!(
             ProcessCommand::new("/bin/kill")
                 .env_clear()
-                .args(["-TERM", &child.id().to_string()])
+                .args([&format!("-{signal}"), &child.id().to_string()])
                 .status()
                 .unwrap()
                 .success()
@@ -629,14 +726,14 @@ mod macos {
         let until = Instant::now() + Duration::from_secs(3);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
-                assert_eq!(status.code(), Some(143));
+                assert_eq!(status.code(), Some(code), "{signal}");
                 break;
             }
             if Instant::now() >= until {
                 drop(child.stdin.take());
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("supervisor did not exit after SIGTERM");
+                panic!("supervisor did not exit after SIG{signal}");
             }
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -9,6 +9,11 @@ use crate::powers::PowerTable;
 
 use super::command::decode_command;
 
+pub(crate) struct Outcome {
+    pub(crate) code: i32,
+    pub(crate) supervision_error: Option<String>,
+}
+
 /// Run the part in place or supervise it when it uses the network. Only failures
 /// before starting the launcher can use the blocking exit status. The OS
 /// launcher reports later failures itself, for example
@@ -23,7 +28,7 @@ pub(crate) fn start(
     command: Option<&str>,
     argv: Vec<OsString>,
     plugin_dir: Option<PathBuf>,
-) -> Result<i32, String> {
+) -> Result<Outcome, String> {
     let bytes = URL_SAFE_NO_PAD
         .decode(powers)
         .or_else(|_| URL_SAFE.decode(powers))
@@ -60,6 +65,8 @@ mod macos {
         time::Duration,
     };
 
+    use super::Outcome;
+
     use sha2::{Digest, Sha256};
     use signal_hook::{
         consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM},
@@ -86,7 +93,7 @@ mod macos {
         shell: Option<String>,
         mut argv: Vec<OsString>,
         plugin_dir: Option<PathBuf>,
-    ) -> Result<i32, String> {
+    ) -> Result<Outcome, String> {
         if !Path::new(SANDBOX_EXEC).is_file() {
             return Err("macOS sandbox launcher is unavailable".into());
         }
@@ -203,11 +210,17 @@ mod macos {
         supervise(&mut command)
     }
 
-    fn supervise(command: &mut Command) -> Result<i32, String> {
+    #[derive(Default)]
+    struct ChildState {
+        process: Option<Child>,
+        signal_error: Option<String>,
+    }
+
+    fn supervise(command: &mut Command) -> Result<Outcome, String> {
         let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP, SIGCHLD])
             .map_err(|error| format!("cannot register sandbox signal handlers: {error}"))?;
         let handle = signals.handle();
-        let child = Mutex::new(None::<Child>);
+        let child = Mutex::new(ChildState::default());
         let child_changed = Condvar::new();
 
         thread::scope(|scope| {
@@ -215,30 +228,38 @@ mod macos {
             thread::Builder::new()
                 .spawn_scoped(scope, || {
                     for signal in signals.forever() {
-                        // While holding the lock, an exited child has not been reaped
-                        // and its process ID cannot be reused.
-                        let slot = child.lock().unwrap();
+                        // The lock prevents the waiter from reaping the child
+                        // and releasing its PID while a signal is being sent.
+                        let mut slot = child.lock().unwrap();
                         if signal == SIGCHLD {
                             child_changed.notify_one();
-                        } else if let Some(child) = slot.as_ref() {
-                            let _ = Command::new("/bin/kill")
+                        } else if let Some(child) = slot.process.as_ref() {
+                            let status = Command::new("/bin/kill")
                                 .args([format!("-{signal}"), child.id().to_string()])
                                 .env_clear()
                                 .stdin(Stdio::null())
                                 .stdout(Stdio::null())
                                 .stderr(Stdio::null())
                                 .status();
+                            let failure = match status {
+                                Ok(status) if status.success() => continue,
+                                Ok(status) => status.to_string(),
+                                Err(error) => error.to_string(),
+                            };
+                            slot.signal_error.get_or_insert_with(|| {
+                                format!("cannot forward signal {signal}: {failure}")
+                            });
+                            child_changed.notify_one();
                         }
                     }
                 })
                 .map_err(|error| format!("cannot start the sandbox signal thread: {error}"))?;
 
-            let result = command.spawn();
-            let result = match result {
+            let result = match command.spawn() {
                 Ok(process) => {
-                    *starting = Some(process);
+                    starting.process = Some(process);
                     drop(starting);
-                    wait_for_child(&child, &child_changed)
+                    Ok(wait_for_child(&child, &child_changed))
                 }
                 Err(error) => {
                     drop(starting);
@@ -250,30 +271,36 @@ mod macos {
         })
     }
 
-    fn wait_for_child(child: &Mutex<Option<Child>>, changed: &Condvar) -> Result<i32, String> {
+    fn wait_for_child(child: &Mutex<ChildState>, changed: &Condvar) -> Outcome {
         let mut slot = child.lock().unwrap();
-        loop {
-            let process = slot.as_mut().unwrap();
-            match process.try_wait() {
+        let error = loop {
+            if let Some(error) = slot.signal_error.take() {
+                break error;
+            }
+            match slot.process.as_mut().unwrap().try_wait() {
                 Ok(None) => {
                     // Recheck occasionally if the caller blocked SIGCHLD.
                     (slot, _) = changed.wait_timeout(slot, Duration::from_secs(1)).unwrap();
                 }
                 Ok(Some(status)) => {
-                    *slot = None;
-                    return Ok(status
-                        .code()
-                        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()));
+                    slot.process = None;
+                    return Outcome {
+                        code: status
+                            .code()
+                            .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()),
+                        supervision_error: None,
+                    };
                 }
-                Err(error) => {
-                    let _ = process.kill();
-                    let _ = process.wait();
-                    *slot = None;
-                    return Err(format!(
-                        "cannot wait for the macOS sandbox launcher: {error}"
-                    ));
-                }
+                Err(error) => break format!("cannot wait for the macOS sandbox launcher: {error}"),
             }
+        };
+        // Clean up a still-running child after a supervision failure.
+        let mut process = slot.process.take().unwrap();
+        let _ = process.kill();
+        let _ = process.wait();
+        Outcome {
+            code: 126,
+            supervision_error: Some(error),
         }
     }
 
