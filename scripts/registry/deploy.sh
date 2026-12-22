@@ -29,6 +29,8 @@ if [ "$yes" = false ] && { [ "$first" = true ] || [ "$skip_staging" = true ]; };
     usage
 fi
 
+bind_registry_host
+
 wrangler_bin=$(tool_path "${KS_WRANGLER:-wrangler}")
 curl_bin=$(tool_path "${KS_CURL:-curl}")
 jq_bin=$(tool_path "${KS_JQ:-jq}")

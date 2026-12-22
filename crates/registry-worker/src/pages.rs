@@ -237,7 +237,11 @@ fn status(data: &StatusData, now: Timestamp) -> String {
     document("Registry status", &body)
 }
 
-pub fn render_health(data: &StatusData, now: Timestamp) -> Option<(u16, Value)> {
+pub fn render_health(
+    deployment_id: &str,
+    data: &StatusData,
+    now: Timestamp,
+) -> Option<(u16, Value)> {
     let frozen = data.frozen?;
     let paused = data.kill_switch?;
     let reason = attention_reason(data, now);
@@ -245,6 +249,7 @@ pub fn render_health(data: &StatusData, now: Timestamp) -> Option<(u16, Value)> 
     Some((
         if attention { 503 } else { 200 },
         json!({
+            "deployment_id": deployment_id,
             "frozen": frozen,
             "paused": paused,
             "status": if attention { "attention" } else { "ok" },

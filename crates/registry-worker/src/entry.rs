@@ -194,9 +194,20 @@ async fn serve_page(env: &Env, request: &Request, page: Page) -> Result<Response
 }
 
 async fn serve_health(env: &Env) -> Result<Response> {
+    let deployment_id = env
+        .var("ENVIRONMENT")
+        .ok()
+        .map(|value| value.to_string())
+        .filter(|id| matches!(id.as_str(), "staging" | "production"))
+        .ok_or("Invalid or missing ENVIRONMENT")?;
     let data = status_data(env).await;
-    let Some((status, body)) = render_health(&data, JsClock.now()) else {
-        return error(503, "writer_unavailable", "Registry writer is unavailable");
+    let Some((status, body)) = render_health(&deployment_id, &data, JsClock.now()) else {
+        return Ok(Response::from_json(&serde_json::json!({
+            "deployment_id": deployment_id,
+            "status": "error",
+            "error": {"kind": "writer_unavailable", "message": "Registry writer is unavailable"},
+        }))?
+        .with_status(503));
     };
     Ok(Response::from_json(&body)?.with_status(status))
 }

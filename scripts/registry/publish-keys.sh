@@ -19,6 +19,8 @@ case "${1-}:$#" in
     *) usage ;;
 esac
 
+bind_registry_host
+
 tools_bin=$(tool_path "${KS_REGISTRY_TOOLS:-registry-tools}")
 wrangler_bin=$(tool_path "${KS_WRANGLER:-wrangler}")
 curl_bin=$(tool_path "${KS_CURL:-curl}")
@@ -30,6 +32,7 @@ show_tool jq "$jq_bin"
 [ -n "${KS_REGISTRY_ROOT_KEYS:-}" ] || fail 'Set KS_REGISTRY_ROOT_KEYS to the pinned public roots.'
 require_tool registry-tools "$tools_bin"
 require_tool curl "$curl_bin"
+require_tool jq "$jq_bin"
 require_tool jq "$jq_bin"
 
 [ -f "$input" ] || fail 'Specify a readable keys.json file.'
@@ -45,11 +48,17 @@ for root in $KS_REGISTRY_ROOT_KEYS; do
     set -- "$@" --root "$root"
 done
 [ "$#" -gt 1 ] || fail 'Set KS_REGISTRY_ROOT_KEYS to the pinned public roots.'
-if "$tools_bin" "$@" --file "$candidate"; then
+# shellcheck disable=SC2016
+registry_config | "$jq_bin" -er --arg env "$environment" '
+    .env[$env].vars.SERVICE_CONFIG_OVERLAY | select(type == "string")
+' > "$run/overlay.toml" || fail "Could not read the Worker configuration for $environment."
+if "$tools_bin" "$@" --root-overlay "$run/overlay.toml" --file "$candidate"; then
     :
 else
     [ "$?" -eq 3 ] || fail 'keys.json did not verify with the pinned roots.'
 fi
+
+printf 'Verified keys against the %s Worker root pins.\n' "$environment"
 
 serial() {
     "$jq_bin" -er '.serial | select(type == "number" and . >= 1 and . <= 9007199254740991 and floor == .)' "$1"

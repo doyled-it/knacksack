@@ -15,6 +15,18 @@ check_environment() {
     case "$environment" in staging|production) ;; *) usage ;; esac
 }
 
+bind_registry_host() {
+    # shellcheck source=scripts/registry/environments.env
+    . "$registry_dir/environments.env"
+    case "$environment" in
+        staging) registry_host=$STAGING_HOST ;;
+        production) registry_host=$PRODUCTION_HOST ;;
+    esac
+    if [ "${KS_REGISTRY_HOST-$registry_host}" != "$registry_host" ]; then
+        fail "KS_REGISTRY_HOST does not match $environment (expected $registry_host)."
+    fi
+}
+
 tool_path() {
     path=$(command -v "$1") || return 0
     case "$path" in /*) ;; *) path=$(pwd -P)/$path ;; esac
@@ -43,13 +55,7 @@ wrangler() (
 )
 
 registry_origin() {
-    host=${KS_REGISTRY_HOST:-}
-    case "$host" in
-        ''|*[!A-Za-z0-9.-]*|.*|*.|*..*|-*|*-)
-            fail 'Set KS_REGISTRY_HOST to the registry hostname without a scheme, port or path.'
-            ;;
-    esac
-    printf 'https://%s\n' "$host"
+    printf 'https://%s\n' "$registry_host"
 }
 
 registry_curl() {
@@ -64,11 +70,14 @@ registry_scratch() {
     trap 'exit 1' HUP INT TERM
 }
 
-registry_bucket() {
+registry_config() {
     # The tracked JSONC config uses standalone line comments only.
+    sed '/^[[:space:]]*\/\//d' "$worker_dir/wrangler.jsonc"
+}
+
+registry_bucket() {
     # shellcheck disable=SC2016
-    sed '/^[[:space:]]*\/\//d' "$worker_dir/wrangler.jsonc" |
-        "$jq_bin" -er --arg env "$environment" '
+    registry_config | "$jq_bin" -er --arg env "$environment" '
             [.env[$env].r2_buckets[] | select(.binding == "INDEX") | .bucket_name]
             | select(length == 1) | .[0] | select(test("^[a-z0-9][a-z0-9-]*$"))
         '
@@ -77,11 +86,13 @@ registry_bucket() {
 # Keep deploy and switch status on the same response contract.
 read_health() {
     # shellcheck disable=SC2016
-    "$jq_bin" -sce --arg http "$1" '
+    "$jq_bin" -sce --arg http "$1" --arg env "$environment" '
         def failure:
             type == "object" and (.job == "daily" or .job == "hourly")
             and (.kind | type == "string") and (.at | fromdateiso8601 | type == "number");
-        select(length == 1) | .[0] | select(
+        select(length == 1) | .[0]
+        | if .deployment_id != $env then error("health deployment_id does not match " + $env) else . end
+        | select(
             (.frozen | type == "boolean") and (.paused | type == "boolean")
             and has("resign_age_hours")
             and (.resign_age_hours == null or (.resign_age_hours | type == "number" and . >= 0))

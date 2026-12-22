@@ -18,6 +18,8 @@ case "${1-}:$#" in
     *) usage ;;
 esac
 
+bind_registry_host
+
 wrangler_bin=$(tool_path "${KS_WRANGLER:-wrangler}")
 jq_bin=$(tool_path "${KS_JQ:-jq}")
 show_tool wrangler "$wrangler_bin"

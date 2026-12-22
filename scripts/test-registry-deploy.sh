@@ -20,19 +20,46 @@ trap 'rm -rf -- "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
 REAL_GIT=$(command -v git)
 REAL_DATE=$(command -v date)
+# Keep the tracked Worker configuration and ceremony inputs untouched.
+mkdir -p "$scratch/checkout/scripts" "$scratch/checkout/crates/registry-worker"
+cp -R "$scripts/registry" "$scratch/checkout/scripts/"
+cp "$repo/crates/registry-worker/wrangler.jsonc" "$scratch/checkout/crates/registry-worker/"
+scripts=$scratch/checkout/scripts
+config=$scratch/checkout/crates/registry-worker/wrangler.jsonc
+STAGING_HOST=staging.example.org
+PRODUCTION_HOST=production.example.org
+printf 'STAGING_HOST=%s\nPRODUCTION_HOST=%s\n' "$STAGING_HOST" "$PRODUCTION_HOST" > "$scripts/registry/environments.env"
+export STAGING_HOST PRODUCTION_HOST
+
+set_overlay() {
+    jq --arg env "$1" --arg fragment "$2" '
+        .env[$env].vars.SERVICE_CONFIG_OVERLAY += $fragment
+    ' "$config" > "$config.next"
+    mv "$config.next" "$config"
+}
+
+sed '/^[[:space:]]*\/\//d' "$config" > "$config.next"
+mv "$config.next" "$config"
+set_overlay staging '
+[root_keys]
+primary = "fixture-root"
+secondary = "fixture-root"'
+set_overlay production '
+[root_keys]
+primary = "production-root"
+secondary = "production-root"'
 mkdir "$scratch/bin" "$scratch/home"
 KS_WRANGLER=$scratch/bin/wrangler
 KS_CURL=$scratch/bin/curl
 KS_REGISTRY_TOOLS=$scratch/bin/registry-tools
-KS_REGISTRY_HOST=example.org
 WRANGLER_LOG=$scratch/wrangler.log
 CURL_LOG=$scratch/curl.log
 TOOLS_LOG=$scratch/tools.log
-export REAL_GIT REAL_DATE KS_WRANGLER KS_CURL KS_REGISTRY_TOOLS KS_REGISTRY_HOST WRANGLER_LOG CURL_LOG TOOLS_LOG
+export REAL_GIT REAL_DATE KS_WRANGLER KS_CURL KS_REGISTRY_TOOLS WRANGLER_LOG CURL_LOG TOOLS_LOG
 HOME=$scratch/home
 PATH=$scratch/bin:$PATH
 export HOME PATH
-unset KS_STAGING_PROVEN KS_REGISTRY_ROOT_KEYS KS_JQ
+unset KS_STAGING_PROVEN KS_REGISTRY_ROOT_KEYS KS_REGISTRY_HOST KS_JQ
 
 cat > "$scratch/bin/git" <<'STUB'
 #!/bin/sh
@@ -109,7 +136,12 @@ while [ "$#" -gt 1 ]; do
     shift
 done
 case "$1" in
-    https://example.org/v1/health)
+    "https://$STAGING_HOST/"*) deployment=staging ;;
+    "https://$PRODUCTION_HOST/"*) deployment=production ;;
+    *) exit 99 ;;
+esac
+case "${1#https://*/}" in
+    v1/health)
         code=200
         case "${HEALTH:-healthy}" in
             unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
@@ -133,8 +165,9 @@ case "$1" in
             legacy) body='{"frozen":false,"kill_switch":false}' ;;
             *) exit 99 ;;
         esac
+        body=$(printf '%s\n' "$body" | jq -c --arg id "${HEALTH_DEPLOYMENT:-$deployment}" '.deployment_id = $id')
         ;;
-    https://example.org/v1/keys.json)
+    v1/keys.json)
         case "${LIVE_KEYS:-initial}" in
             initial) [ -z "$format" ] || printf '404'; exit 22 ;;
             unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
@@ -143,8 +176,8 @@ case "$1" in
             *) body=$LIVE_KEYS ;;
         esac
         ;;
-    https://example.org/v1/*)
-        key=${1#https://example.org/}
+    v1/*)
+        key=${1#https://*/}
         if [ "${CORRUPT_FILE:-}" = "$key" ]; then
             body=corrupted
         else
@@ -161,10 +194,16 @@ cat > "$KS_REGISTRY_TOOLS" <<'STUB'
 #!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$TOOLS_LOG"
-[ "$#" -eq 7 ] && [ "$1" = verify-keys ] &&
-    [ "$2" = --root ] && [ "$3" = 'primary:fixture-root' ] &&
-    [ "$4" = --root ] && [ "$5" = 'secondary:fixture-root' ] &&
-    [ "$6" = --file ] && [ -f "$7" ] || exit 99
+[ "$#" -eq 9 ] && [ "$1" = verify-keys ] &&
+    [ "$2" = --root ] && [ "$4" = --root ] &&
+    [ "$6" = --root-overlay ] && [ -f "$7" ] &&
+    [ "$8" = --file ] && [ -f "$9" ] || exit 99
+for pin in "$3" "$5"; do
+    grep -Fxq "${pin%%:*} = \"${pin#*:}\"" "$7" || {
+        printf '%s is not in root_keys\n' "${pin%%:*}" >&2
+        exit 1
+    }
+done
 case "${VERIFY_KEYS_EXIT:-0}" in
     0) echo '40 days left until keys.json expires' ;;
     1) echo 'registry keys expired' >&2; exit 1 ;;
@@ -209,6 +248,38 @@ no_deploy() {
         exit 1
     fi
 }
+
+environment_cases() {
+    printf '{"serial":2}\n' > "$scratch/key-list.json"
+    for target in staging production; do
+        case "$target" in
+            staging) other=production; other_host=$PRODUCTION_HOST; other_pins='primary:production-root secondary:production-root' ;;
+            production) other=staging; other_host=$STAGING_HOST; other_pins='primary:fixture-root secondary:fixture-root' ;;
+        esac
+        clear_logs
+        KS_REGISTRY_HOST=$other_host reject 'KS_REGISTRY_HOST does not match' sh "$scripts/registry/deploy.sh" "$target"
+        KS_REGISTRY_HOST=$other_host reject 'KS_REGISTRY_HOST does not match' sh "$scripts/registry/bootstrap.sh" "$target"
+        KS_REGISTRY_HOST=$other_host reject 'KS_REGISTRY_HOST does not match' sh "$scripts/registry/kill-switch.sh" status "$target"
+        KS_REGISTRY_HOST=$other_host reject 'KS_REGISTRY_HOST does not match' sh "$scripts/registry/kill-switch.sh" on "$target"
+        KS_REGISTRY_HOST=$other_host reject 'KS_REGISTRY_HOST does not match' sh "$scripts/registry/backup.sh" "$target" "$scratch/backup"
+        KS_REGISTRY_HOST=$other_host reject 'KS_REGISTRY_HOST does not match' sh "$scripts/registry/publish-keys.sh" "$target" "$scratch/key-list.json"
+        test ! -s "$CURL_LOG"
+        test ! -s "$WRANGLER_LOG"
+        test ! -s "$TOOLS_LOG"
+
+        KS_REGISTRY_ROOT_KEYS=$other_pins reject 'not in root_keys' \
+            sh "$scripts/registry/publish-keys.sh" "$target" "$scratch/key-list.json" --yes
+        test ! -s "$CURL_LOG"
+        test ! -s "$WRANGLER_LOG"
+        HEALTH_DEPLOYMENT=$other reject 'deployment_id does not match' sh "$scripts/registry/kill-switch.sh" status "$target"
+        printf '%s\n' "$target" | TEST_BRANCH=main HEALTH_DEPLOYMENT=$other \
+            KS_STAGING_PROVEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+            reject 'deployment_id does not match' sh "$scripts/registry/deploy.sh" "$target" --yes
+        no_deploy
+    done
+}
+
+environment_cases
 
 deploy_cases() {
     deploy=$scripts/registry/deploy.sh
@@ -327,7 +398,7 @@ publish_keys_cases() {
     grep -E '^r2 object put knacksack-registry-staging/v1/keys.json --file .*/keys.json --content-type application/json --remote --env staging$' "$WRANGLER_LOG"
 
     clear_logs
-    printf 'production\n' | LIVE_KEYS=unreachable sh "$publish" production "$candidate" --yes > result 2>&1
+    printf 'production\n' | KS_REGISTRY_ROOT_KEYS='primary:production-root secondary:production-root' LIVE_KEYS=unreachable sh "$publish" production "$candidate" --yes > result 2>&1
     grep -F 'warning: live keys.json is unreachable' result
     grep -F 'r2 object put knacksack-registry-production/v1/keys.json' "$WRANGLER_LOG"
 }
@@ -422,6 +493,11 @@ if [ "$#" -eq 2 ]; then
     root_public=$(cat "$keys_dir/staging-root.pub")
     KS_REGISTRY_ROOT_KEYS=staging-root:${root_public#ed25519-public:}
     export KS_REGISTRY_ROOT_KEYS
+    jq --arg public "${root_public#ed25519-public:}" '
+        .env.staging.vars.SERVICE_CONFIG_OVERLAY =
+            ("deployment_id = \"staging\"\noidc_audience = \"knacksack-registry-staging\"\n[root_keys]\nstaging-root = " + ($public | @json))
+    ' "$config" > "$config.next"
+    mv "$config.next" "$config"
 
     printf 'staging\n' | sh "$scripts/registry/publish-keys.sh" staging "$keys_dir/keys.json" --yes > result
     grep -F 'r2 object put knacksack-registry-staging/v1/keys.json' "$WRANGLER_LOG"

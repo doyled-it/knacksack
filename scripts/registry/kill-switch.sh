@@ -14,6 +14,8 @@ environment=$2
 check_environment
 case "$action" in on|off|status) ;; *) usage ;; esac
 
+bind_registry_host
+
 wrangler_bin=$(tool_path "${KS_WRANGLER:-wrangler}")
 curl_bin=$(tool_path "${KS_CURL:-curl}")
 jq_bin=$(tool_path "${KS_JQ:-jq}")

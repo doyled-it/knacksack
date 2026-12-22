@@ -53,6 +53,9 @@ enum Command {
         file: PathBuf,
         #[arg(long, hide = true)]
         now: Option<Timestamp>,
+        /// Require every pinned root to match the Worker's TOML overlay.
+        #[arg(long)]
+        root_overlay: Option<PathBuf>,
         /// Verify an expired list for recovery.
         #[arg(long)]
         allow_expired: bool,
@@ -206,7 +209,11 @@ fn run(command: Command) -> Result<u8> {
             file,
             now,
             allow_expired,
+            root_overlay,
         } => {
+            if let Some(overlay) = root_overlay {
+                check_root_overlay(&root, &overlay)?;
+            }
             return verify_keys(&root, &file, clock(now)?, allow_expired);
         }
         Command::OperatorSign {
@@ -436,6 +443,22 @@ fn parse_roots(roots: &[String]) -> Result<BTreeMap<String, VerifyingKey>> {
         }
     }
     Ok(pins)
+}
+
+fn check_root_overlay(roots: &[String], path: &Path) -> Result<()> {
+    let overlay: toml::Table = toml::from_str(&fs::read_to_string(path)?)?;
+    let configured = overlay
+        .get("root_keys")
+        .and_then(toml::Value::as_table)
+        .filter(|table| !table.is_empty())
+        .ok_or("configure root_keys in the Worker overlay before publishing keys")?;
+    for root in roots {
+        let (id, public) = pair(root)?;
+        if configured.get(&id).and_then(toml::Value::as_str) != Some(public) {
+            return Err(format!("{id} is not in root_keys with the requested public key").into());
+        }
+    }
+    Ok(())
 }
 
 fn verify_keys(roots: &[String], file: &Path, now: Timestamp, allow_expired: bool) -> Result<u8> {

@@ -26,6 +26,8 @@ case "${1-}:$#" in
     *) usage ;;
 esac
 
+bind_registry_host
+
 wrangler_bin=$(tool_path "${KS_WRANGLER:-wrangler}")
 curl_bin=$(tool_path "${KS_CURL:-curl}")
 jq_bin=$(tool_path "${KS_JQ:-jq}")
