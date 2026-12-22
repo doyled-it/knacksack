@@ -78,6 +78,10 @@ impl KeysFile {
         message
     }
 
+    pub fn key_ids(&self) -> impl Iterator<Item = &str> {
+        self.keys.keys().map(String::as_str)
+    }
+
     pub fn key(&self, key_id: &str) -> Option<&OnlineKey> {
         self.keys.get(key_id)
     }
