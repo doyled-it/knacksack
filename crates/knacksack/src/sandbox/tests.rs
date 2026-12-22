@@ -584,6 +584,8 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     const VERSION: &str = "/Applications/Xcode_26.6.app/Contents/version.plist";
     const LICENSE: &str = "/Applications/Xcode_26.6.app/Contents/Resources/LicenseInfo.plist";
     const PREFS: &str = "/Library/Preferences/com.apple.dt.Xcode.plist";
+    const GIT_CONFIG: &str =
+        "/Applications/Xcode_26.6.app/Contents/Developer/usr/share/git-core/gitconfig";
 
     struct Runtime;
     impl Resolver for Runtime {
@@ -655,7 +657,7 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
             .iter()
             .any(|(name, path)| name.starts_with('C') && path == ROOT)
     );
-    for path in [LIB, INFO, VERSION, LICENSE, PREFS] {
+    for path in [LIB, INFO, VERSION, LICENSE, PREFS, GIT_CONFIG] {
         let (parameter, _) = profile
             .params
             .iter()

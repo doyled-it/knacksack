@@ -474,6 +474,10 @@ fn developer_tools_at(
     let mut exec = Vec::new();
     let mut read = Vec::new();
     let mut read_files = Vec::new();
+    if shims.contains(&OsStr::new("git")) {
+        // Bundled Git reads its system configuration even for --version.
+        read_files.push(root.join("usr/share/git-core/gitconfig"));
+    }
     for name in shims {
         if let Some(tool) = canonical_executable(&bin.join(name), resolver) {
             if let Some(version) = framework_version(&tool) {

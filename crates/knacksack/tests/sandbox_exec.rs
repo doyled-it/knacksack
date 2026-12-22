@@ -329,6 +329,22 @@ mod macos {
             .stderr("");
     }
 
+    fn apple_shim_stderr() -> impl predicates::Predicate<str> {
+        // Xcode can report unavailable background services during tool lookup.
+        predicates::function::function(|stderr: &str| {
+            stderr.lines().all(|line| {
+                line.split_once(" xcodebuild[")
+                    .and_then(|(_, rest)| rest.split_once("] "))
+                    .is_some_and(|(_, message)| {
+                        let message = message.trim_start();
+                        message == "DVTFilePathFSEvents: Failed to start fs event stream."
+                            || (message.starts_with("[MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3)")
+                                && message.ends_with("Using NSCachesDirectory instead."))
+                    })
+            })
+        })
+    }
+
     fn check_apple_shim(fixture: &Fixture, mut command: Command, expected: &str) {
         command.env("KS_CI_APPLE_SHIM_DIAGNOSTICS", "1");
         let result = command.output().unwrap();
@@ -338,7 +354,10 @@ mod macos {
             .and_then(|(_, tail)| tail.split_once('\n'))
             .map_or(stderr.as_ref(), |(_, stderr)| stderr);
         let stdout = String::from_utf8_lossy(&result.stdout);
-        if result.status.success() && stdout.contains(expected) && child_stderr.is_empty() {
+        if result.status.success()
+            && stdout.contains(expected)
+            && predicates::Predicate::eval(&apple_shim_stderr(), child_stderr)
+        {
             return;
         }
 
@@ -588,7 +607,7 @@ mod macos {
             ),
             Err(error) => eprintln!("Trace file {}: {error}", trace.display()),
         }
-        panic!("Apple shim did not produce {expected:?} with success and empty stderr");
+        panic!("Apple shim did not produce {expected:?} with success and expected stderr");
     }
 
     #[test]
