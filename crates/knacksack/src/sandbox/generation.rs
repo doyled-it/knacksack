@@ -171,11 +171,31 @@ fn stable_install_path(
         .find(|path| {
             let parent = path.parent().and_then(|parent| parent.canonicalize().ok());
             parent.as_ref() != Some(&managed_dir)
+                && trusted_install_path(path, canonical)
                 && path
                     .canonicalize()
                     .is_ok_and(|candidate| candidate == canonical)
         })
         .unwrap_or_else(|| canonical.to_owned())
+}
+
+fn trusted_install_path(path: &Path, canonical: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::{fs, os::unix::fs::PermissionsExt as _};
+        let trusted = |meta: std::io::Result<fs::Metadata>| {
+            meta.is_ok_and(|meta| meta.permissions().mode() & 0o022 == 0)
+        };
+        trusted(fs::metadata(
+            path.parent().expect("absolute executable path"),
+        )) && trusted(fs::symlink_metadata(path))
+            && trusted(fs::metadata(canonical))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, canonical);
+        true
+    }
 }
 
 #[cfg(unix)]
@@ -284,7 +304,44 @@ mod unix {
 #[cfg(all(unix, test))]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    #[test]
+    fn stable_install_path_rejects_group_and_world_writable_candidates() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let actual = root.join("versioned/ks");
+        let candidate = root.join("path/ks");
+        fs::create_dir_all(actual.parent().unwrap()).unwrap();
+        fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+        crate::exec_support::write_executable(&actual, "#!/bin/sh\nexit 0\n");
+        symlink(&actual, &candidate).unwrap();
+        let search = std::env::join_paths([candidate.parent().unwrap()]).unwrap();
+        for mode in [0o775, 0o757] {
+            fs::set_permissions(
+                candidate.parent().unwrap(),
+                fs::Permissions::from_mode(mode),
+            )
+            .unwrap();
+            assert_eq!(
+                stable_install_path("ks", &actual, &actual, &root.join("managed"), Some(&search)),
+                actual
+            );
+        }
+        fs::set_permissions(
+            candidate.parent().unwrap(),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        fs::set_permissions(&actual, fs::Permissions::from_mode(0o775)).unwrap();
+        assert_eq!(
+            stable_install_path("ks", &actual, &actual, &root.join("managed"), Some(&search)),
+            actual
+        );
+    }
 
     #[test]
     fn stable_install_path_skips_unrelated_binaries_and_the_managed_link() {
@@ -313,7 +370,13 @@ mod tests {
                 managed.parent().unwrap(),
                 Some(&search)
             ),
-            stable
+            // Linux symlinks have mode 0777, so they fall back to the
+            // canonical executable under the launcher permission check.
+            if cfg!(target_os = "linux") {
+                actual.clone()
+            } else {
+                stable
+            }
         );
         assert_eq!(
             stable_install_path("ks", &actual, &actual, managed.parent().unwrap(), None),

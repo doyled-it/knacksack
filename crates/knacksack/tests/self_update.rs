@@ -46,7 +46,7 @@ fn updates_both_binaries_from_the_verified_archive() {
     release.finish();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn self_update_refreshes_the_stable_launcher() {
     let install = Install::new("bin");
@@ -58,7 +58,8 @@ fn self_update_refreshes_the_stable_launcher() {
     symlink(install.root.join("old"), state.join("bin/ks")).unwrap();
     let stable = install.root.canonicalize().unwrap().join("stable");
     fs::create_dir(&stable).unwrap();
-    symlink(install.ks.canonicalize().unwrap(), stable.join("ks")).unwrap();
+    let canonical = install.ks.canonicalize().unwrap();
+    symlink(&canonical, stable.join("ks")).unwrap();
     install
         .command(&release.base())
         .env("KNACKSACK_STATE_DIR", &state)
@@ -67,7 +68,11 @@ fn self_update_refreshes_the_stable_launcher() {
         .success();
     assert_eq!(
         fs::read_link(state.join("bin/ks")).unwrap(),
-        stable.join("ks")
+        if cfg!(target_os = "linux") {
+            canonical
+        } else {
+            stable.join("ks")
+        }
     );
     release.finish();
 }
