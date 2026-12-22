@@ -21,7 +21,7 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use std::{iter::Peekable, str::Chars};
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
