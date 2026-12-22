@@ -45,6 +45,7 @@ case "$*" in
         echo 'test bundle' > "$2/index.js"
         ;;
     'deploy --env '*) ;;
+    'r2 object put '*) ;;
     'r2 bucket create '*)
         case "${BUCKET_RESULT:-created}" in
             exists) echo 'The bucket already exists. [code: 10004]' >&2; exit 1 ;;
@@ -90,12 +91,35 @@ case "$1" in
             *) exit 99 ;;
         esac
         ;;
+    https://example.org/v1/keys.json)
+        case "${LIVE_KEYS:-initial}" in
+            initial) [ -z "$format" ] || printf '404'; exit 22 ;;
+            unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
+            broken) [ -z "$format" ] || printf '503'; exit 22 ;;
+            *) body=$LIVE_KEYS ;;
+        esac
+        ;;
     *) exit 99 ;;
 esac
 if [ -n "$out" ]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
 [ -z "$format" ] || printf '200'
 STUB
-chmod +x "$scratch/bin/git" "$KS_WRANGLER" "$KS_CURL"
+cat > "$KS_REGISTRY_TOOLS" <<'STUB'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$TOOLS_LOG"
+[ "$#" -eq 7 ] && [ "$1" = verify-keys ] &&
+    [ "$2" = --root ] && [ "$3" = 'primary:fixture-root' ] &&
+    [ "$4" = --root ] && [ "$5" = 'secondary:fixture-root' ] &&
+    [ "$6" = --file ] && [ -f "$7" ] || exit 99
+case "${VERIFY_KEYS_EXIT:-0}" in
+    0) echo '40 days left until keys.json expires' ;;
+    1) echo 'registry keys expired' >&2; exit 1 ;;
+    3) echo '4 days left until keys.json expires'; exit 3 ;;
+    *) exit 99 ;;
+esac
+STUB
+chmod +x "$scratch/bin/git" "$KS_WRANGLER" "$KS_CURL" "$KS_REGISTRY_TOOLS"
 
 cd "$scratch"
 clear_logs() {
@@ -208,3 +232,37 @@ bootstrap_cases() {
 }
 
 bootstrap_cases
+
+publish_keys_cases() {
+    publish=$scripts/registry/publish-keys.sh
+    candidate="$scratch/local keys.json"
+    printf '%s\n' '{"serial":2}' > "$candidate"
+    clear_logs
+    reject 'Set KS_REGISTRY_ROOT_KEYS' sh "$publish" staging "$candidate"
+    test ! -s "$TOOLS_LOG"
+    KS_REGISTRY_ROOT_KEYS='primary:fixture-root secondary:fixture-root'
+    export KS_REGISTRY_ROOT_KEYS
+
+    VERIFY_KEYS_EXIT=1 reject 'registry keys expired' sh "$publish" staging "$candidate"
+    test ! -s "$CURL_LOG"
+    test ! -s "$WRANGLER_LOG"
+    LIVE_KEYS='{"serial":2}' reject 'higher than live serial' sh "$publish" staging "$candidate"
+    LIVE_KEYS='{"serial":3}' reject 'higher than live serial' sh "$publish" staging "$candidate"
+    LIVE_KEYS='{"serial":"2"}' reject 'Could not read the live keys serial' sh "$publish" staging "$candidate"
+    LIVE_KEYS=broken reject 'HTTP 503' sh "$publish" staging "$candidate"
+    sh "$publish" staging "$candidate" > result 2>&1
+    grep -F 'Use --yes' result
+    printf 'production\n' | reject 'type staging to continue' sh "$publish" staging "$candidate" --yes
+    test ! -s "$WRANGLER_LOG"
+
+    printf 'staging\n' | VERIFY_KEYS_EXIT=3 LIVE_KEYS='{"serial":1}'         sh "$publish" staging "$candidate" --yes > result
+    grep -F '4 days left' result
+    grep -E '^r2 object put knacksack-registry-staging/v1/keys.json --file .*/keys.json --content-type application/json --remote --env staging$' "$WRANGLER_LOG"
+
+    clear_logs
+    printf 'production\n' | LIVE_KEYS=unreachable sh "$publish" production "$candidate" --yes > result 2>&1
+    grep -F 'warning: live keys.json is unreachable' result
+    grep -F 'r2 object put knacksack-registry-production/v1/keys.json' "$WRANGLER_LOG"
+}
+
+publish_keys_cases

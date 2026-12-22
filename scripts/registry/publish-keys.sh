@@ -1,0 +1,84 @@
+#!/bin/sh
+set -eu
+
+# shellcheck source=scripts/registry/common.sh
+. "$(dirname -- "$0")/common.sh"
+
+usage() {
+    fail 'Usage: publish-keys.sh <staging|production> <keys.json> [--yes]'
+}
+
+environment=${1-}
+check_environment
+input=${2-}
+[ -n "$input" ] || usage
+shift 2
+case "${1-}:$#" in
+    :0) yes=false ;;
+    --yes:1) yes=true ;;
+    *) usage ;;
+esac
+
+tools_bin=$(tool_path "${KS_REGISTRY_TOOLS:-registry-tools}")
+wrangler_bin=$(tool_path "${KS_WRANGLER:-wrangler}")
+curl_bin=$(tool_path "${KS_CURL:-curl}")
+jq_bin=$(tool_path "${KS_JQ:-jq}")
+show_tool registry-tools "$tools_bin"
+show_tool wrangler "$wrangler_bin"
+show_tool curl "$curl_bin"
+show_tool jq "$jq_bin"
+[ -n "${KS_REGISTRY_ROOT_KEYS:-}" ] || fail 'Set KS_REGISTRY_ROOT_KEYS to the pinned public roots.'
+require_tool registry-tools "$tools_bin"
+require_tool curl "$curl_bin"
+require_tool jq "$jq_bin"
+
+[ -f "$input" ] || fail 'Specify a readable keys.json file.'
+registry_scratch publish-keys
+candidate=$run/keys.json
+cp -- "$input" "$candidate"
+
+set -f
+set -- verify-keys
+# KS_REGISTRY_ROOT_KEYS is a whitespace-delimited list of public ID:BASE64 pairs.
+# shellcheck disable=SC2086
+for root in $KS_REGISTRY_ROOT_KEYS; do
+    set -- "$@" --root "$root"
+done
+[ "$#" -gt 1 ] || fail 'Set KS_REGISTRY_ROOT_KEYS to the pinned public roots.'
+if "$tools_bin" "$@" --file "$candidate"; then
+    :
+else
+    [ "$?" -eq 3 ] || fail 'keys.json did not verify with the pinned roots.'
+fi
+
+serial() {
+    "$jq_bin" -er '.serial | select(type == "number" and . >= 1 and . <= 9007199254740991 and floor == .)' "$1"
+}
+candidate_serial=$(serial "$candidate") || fail 'Could not read the verified keys serial.'
+origin=$(registry_origin)
+bucket=$(registry_bucket) || fail "Could not read the INDEX bucket for $environment."
+printf 'Publish keys serial %s to %s/v1/keys.json for %s.\n' "$candidate_serial" "$bucket" "$environment"
+if [ "$yes" = true ]; then
+    require_tool wrangler "$wrangler_bin"
+    confirm_environment
+fi
+
+if code=$(registry_curl -fsS -o "$run/live.json" -w '%{http_code}' "$origin/v1/keys.json"); then
+    [ "$code" = 200 ] || fail "Live keys.json responded with HTTP $code."
+    live_serial=$(serial "$run/live.json") || fail 'Could not read the live keys serial.'
+    [ "$candidate_serial" -gt "$live_serial" ] ||
+        fail "Candidate serial $candidate_serial must be higher than live serial $live_serial."
+else
+    case "$code" in
+        404) echo 'Live keys.json is absent.' ;;
+        000) echo 'warning: live keys.json is unreachable. Confirm the serial from deployment records.' >&2 ;;
+        *) fail "Live keys.json responded with HTTP $code." ;;
+    esac
+fi
+
+if [ "$yes" = false ]; then
+    echo 'Plan only. Use --yes and type the environment name to upload.'
+    exit 0
+fi
+wrangler r2 object put "$bucket/v1/keys.json" --file "$candidate" \
+    --content-type application/json --remote --env "$environment"
