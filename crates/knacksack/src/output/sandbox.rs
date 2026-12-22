@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use crate::sandbox::part::{PartMode, Reason, State};
 use crate::{agents::Agent, sandbox::part::States};
 
-use super::{sanitize, theme::Theme, width::wrap};
+use super::{powers::DECLARED_NOTE, sanitize, theme::Theme, width::wrap};
 
 pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
     let text = match state.reason {
@@ -42,12 +42,12 @@ pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
                 );
                 return lines;
             }
-            _ => "Nothing enforces this yet.",
+            _ => DECLARED_NOTE,
         },
         Some(Reason::NoLandlock) => {
             "This Linux kernel has no Landlock, so nothing limits file access or programs here."
         }
-        Some(Reason::NoSeatbelt | Reason::UnsupportedPlatform) => "Nothing enforces this yet.",
+        Some(Reason::NoSeatbelt | Reason::UnsupportedPlatform) => DECLARED_NOTE,
         Some(Reason::Disabled) => "You turned the sandbox off, so nothing enforces this.",
         Some(Reason::ProbeFailed) => {
             "Sandboxing is off for this run because the launch probe could not start a sandboxed command."

@@ -3342,7 +3342,7 @@ mod tests {
                 Run::On,
                 Launch::Command,
                 true,
-                "Nothing enforces this yet.",
+                crate::output::powers::DECLARED_NOTE,
             ),
             (
                 mac,
