@@ -103,7 +103,20 @@ fn secret_free(value: &Value) -> bool {
         Value::String(text) => text
             .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ','))
             .all(|part| !token_like(part) && !part.split('/').any(token_like)),
-        Value::Object(fields) => fields.values().all(secret_free),
+        Value::Object(fields) => fields.iter().all(|(key, value)| {
+            if key != "SERVICE_CONFIG_OVERLAY" {
+                return secret_free(value);
+            }
+            let Some(mut overlay) = value
+                .as_str()
+                .and_then(|text| toml::from_str::<toml::Table>(text).ok())
+            else {
+                return false;
+            };
+            overlay.remove("root_keys");
+            overlay.remove("operator_keys");
+            toml::to_string(&overlay).is_ok_and(|text| secret_free(&Value::String(text)))
+        }),
         Value::Array(values) => values.iter().all(secret_free),
         _ => true,
     }
@@ -120,4 +133,37 @@ fn config_secret_check_flags_token_shaped_values() {
     assert!(secret_free(&serde_json::json!(
         "../../docs/superpowers/registry-live/build/index.js"
     )));
+}
+
+#[test]
+fn filled_worker_overlays_accept_public_keys_but_still_detect_secrets() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use registry_worker::signer::SecretSigner;
+
+    for (id, byte, audience) in [
+        ("staging", 3, "knacksack-registry-staging"),
+        ("production", 7, "knacksack-registry"),
+    ] {
+        let public_key = |value| {
+            let signer =
+                SecretSigner::from_base64("fixture", &STANDARD.encode([value; 32])).unwrap();
+            STANDARD.encode(signer.public_key())
+        };
+        let root = public_key(byte);
+        let operator = public_key(byte + 1);
+        let overlay = format!(
+            "deployment_id = '{id}'\noidc_audience = '{audience}'\ntransfer_threshold = 2\n[root_keys]\nroot = '{root}'\n[operator_keys]\noperator = '{operator}'\n"
+        );
+        let vars = serde_json::json!({"SERVICE_CONFIG_OVERLAY": &overlay});
+        assert!(secret_free(&vars), "{id} public key overlay");
+        let loaded = load_hosted(id, &overlay, None).unwrap();
+        assert_eq!(loaded.service.root_keys["root"], root);
+        assert_eq!(loaded.service.operator_keys["operator"], operator);
+
+        let with_secret =
+            format!("oidc_audience = '{root}'\n[operator_keys]\noperator = '{operator}'");
+        assert!(!secret_free(
+            &serde_json::json!({"SERVICE_CONFIG_OVERLAY": with_secret})
+        ));
+    }
 }
