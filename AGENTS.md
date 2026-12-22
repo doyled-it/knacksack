@@ -133,6 +133,7 @@ cargo test --workspace --locked
 - A new or changed command needs its section in `docs/commands.md`, or `docs/planned.md` while it still exits 3 (today `planned.md` lists no commands). The `docs_commands` test fails when a visible command or long flag is missing there, or when a planned command stops being a stub. It compares names only. When a command lands, move its section from `planned.md` to `commands.md` and update `migrate.md` if it replaces a manual step. Record new screen evidence in `docs/proof/docs-site.md` through `proof/docs-site.sh`.
 - Write or rewrite every test executable (a fake agent, a git shim, a copied binary) with `knacksack::exec_support::write_executable` or `wait_until_executable`, in unit and integration tests alike. It starts the file once and retries only "Text file busy" (ETXTBSY) for up to thirty seconds, because a parallel test thread that forks while the file is open for writing hands its write handle to the child. One successful start protects every later run, including the one `ks` makes.
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
+- Keep the real Seatbelt rewrite checks in `tests/sandbox_rewrite.rs`. Use Cargo's `CARGO_BIN_EXE_ks` for the launcher and the hidden `test_support::rewrite_sandbox_fixture` helper to generate fixture commands.
 
 ## Output and error style
 
