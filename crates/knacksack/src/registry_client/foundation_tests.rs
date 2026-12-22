@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::config::{Pins, RegistryOverrides};
 use super::{
     GetRequest, PostRequest, RegistryConfig, Transport, UreqTransport, state::LockedState,
 };
@@ -18,10 +19,33 @@ fn scope(path: &Path) -> ScopeEnv {
     }
 }
 
+const PLACEHOLDER_PINS: Pins<'static> = Pins {
+    url: "https://registry.invalid/not-configured",
+    root_keys: &[],
+    oidc_audience: "knacksack-registry",
+    oauth_client_id: None,
+};
+
+fn with_placeholder(
+    scope: &ScopeEnv,
+    url: Option<&str>,
+    root_keys: Option<&str>,
+) -> Result<RegistryConfig, super::RegistryConfigError> {
+    RegistryConfig::load_with_pins(
+        scope,
+        RegistryOverrides {
+            url,
+            root_keys,
+            ..Default::default()
+        },
+        PLACEHOLDER_PINS,
+    )
+}
+
 #[test]
 fn missing_config_has_a_placeholder_and_actionable_error() {
     let temp = tempfile::tempdir().unwrap();
-    let config = RegistryConfig::load_with(&scope(temp.path()), None, None).unwrap();
+    let config = with_placeholder(&scope(temp.path()), None, None).unwrap();
     assert_eq!(config.url(), "https://registry.invalid/not-configured");
     let error = config.require_configured().unwrap_err();
     assert_eq!(error.headline, "no registry is configured");
@@ -30,6 +54,143 @@ fn missing_config_has_a_placeholder_and_actionable_error() {
 }
 
 const ROOT: &str = "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=";
+const PINS: Pins<'static> = Pins {
+    url: "https://example.org/index",
+    root_keys: &[("built-in-root", ROOT)],
+    oidc_audience: "built-in-audience",
+    oauth_client_id: Some("built-in-client"),
+};
+
+fn with_pins(
+    path: &Path,
+    overrides: RegistryOverrides<'_>,
+) -> Result<RegistryConfig, super::RegistryConfigError> {
+    RegistryConfig::load_with_pins(&scope(path), overrides, PINS)
+}
+
+fn assert_pinned_values(config: &RegistryConfig) {
+    assert_eq!(config.url(), PINS.url);
+    assert!(config.root_key("built-in-root").is_some());
+    assert_eq!(config.oidc_audience, PINS.oidc_audience);
+    assert_eq!(config.oauth_client_id.as_deref(), PINS.oauth_client_id);
+}
+
+#[test]
+fn built_in_pins_configure_search_add_and_writes_without_a_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = with_pins(temp.path(), Default::default()).unwrap();
+    assert_pinned_values(&config);
+    config.require_configured().unwrap();
+    config.require_trusted_for_write().unwrap();
+}
+
+#[test]
+fn cooling_only_file_keeps_all_pins() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("registry.toml"), "cooling_days = 7").unwrap();
+    let config = with_pins(temp.path(), Default::default()).unwrap();
+    assert_pinned_values(&config);
+    assert_eq!(config.cooling_days, 7);
+}
+
+#[test]
+fn file_and_environment_url_changes_without_roots_refuse_writes_and_drop_sign_in() {
+    let temp = tempfile::tempdir().unwrap();
+    let url = "https://staging.example.org/index";
+    let from_env = with_pins(
+        temp.path(),
+        RegistryOverrides {
+            url: Some(url),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("registry.toml"),
+        format!("url = '{url}'\noidc_audience = 'unbound'\noauth_client_id = 'unbound'"),
+    )
+    .unwrap();
+    let from_file = with_pins(temp.path(), Default::default()).unwrap();
+    for config in [from_env, from_file] {
+        assert_eq!(config.url(), url);
+        assert!(config.root_key("built-in-root").is_some());
+        assert_eq!(config.oauth_client_id, None);
+        assert_eq!(config.oidc_audience, "knacksack-registry");
+        let error = config.require_trusted_for_write().unwrap_err();
+        assert_eq!(
+            error.headline,
+            "the registry URL override has no root keys of its own"
+        );
+        assert!(error.causes[0].contains("built-in"));
+    }
+}
+
+#[test]
+fn file_roots_replace_pins_and_environment_roots_replace_file_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let url = "https://staging.example.org/index";
+    std::fs::write(
+        temp.path().join("registry.toml"),
+        format!("url = '{url}'\nroot_keys = [{{ key_id = 'file-root', public = '{ROOT}' }}]"),
+    )
+    .unwrap();
+    let from_file = with_pins(temp.path(), Default::default()).unwrap();
+    assert_eq!(from_file.url(), url);
+    assert!(from_file.root_key("file-root").is_some());
+    assert!(from_file.root_key("built-in-root").is_none());
+    assert_eq!(from_file.oidc_audience, "knacksack-registry");
+    assert_eq!(from_file.oauth_client_id, None);
+    from_file.require_trusted_for_write().unwrap();
+
+    let from_env = with_pins(
+        temp.path(),
+        RegistryOverrides {
+            root_keys: Some(&format!("env-root:{ROOT}")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(from_env.root_key("env-root").is_some());
+    assert!(from_env.root_key("file-root").is_none());
+    assert!(from_env.root_key("built-in-root").is_none());
+    from_env.require_trusted_for_write().unwrap();
+}
+
+#[test]
+fn file_then_environment_sign_in_settings_take_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("registry.toml"),
+        "oidc_audience = 'file-audience'\noauth_client_id = 'file-client'",
+    )
+    .unwrap();
+    let from_file = with_pins(temp.path(), Default::default()).unwrap();
+    assert_eq!(from_file.oidc_audience, "file-audience");
+    assert_eq!(from_file.oauth_client_id.as_deref(), Some("file-client"));
+    let from_env = with_pins(
+        temp.path(),
+        RegistryOverrides {
+            oidc_audience: Some("env-audience"),
+            oauth_client_id: Some("env-client"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(from_env.oidc_audience, "env-audience");
+    assert_eq!(from_env.oauth_client_id.as_deref(), Some("env-client"));
+}
+
+#[test]
+fn empty_file_root_list_is_refused_to_prevent_silently_removing_pinned_trust() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("registry.toml"), "root_keys = []").unwrap();
+    let error = with_pins(temp.path(), Default::default()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("omit root_keys to use the built-in roots")
+    );
+}
 
 #[test]
 fn config_validates_strictly_and_applies_overrides() {
@@ -41,7 +202,7 @@ fn config_validates_strictly_and_applies_overrides() {
         "url = 'https://example.org/index'\ncooling_days = 9\noidc_audience = 'registry-test'",
     )
     .unwrap();
-    let config = RegistryConfig::load_with(
+    let config = with_placeholder(
         &env,
         Some("https://EXAMPLE.org/index/"),
         Some(&format!("root:{ROOT}")),
@@ -56,14 +217,11 @@ fn config_validates_strictly_and_applies_overrides() {
         "https://credential@example.org",
         "https://example.org/?query=1",
     ] {
-        assert!(
-            RegistryConfig::load_with(&env, Some(url), None).is_err(),
-            "{url}"
-        );
+        assert!(with_placeholder(&env, Some(url), None).is_err(), "{url}");
     }
-    assert!(RegistryConfig::load_with(&env, None, Some("root:*")).is_err());
+    assert!(with_placeholder(&env, None, Some("root:*")).is_err());
     std::fs::write(&file, "unexpected_field = true").unwrap();
-    assert!(RegistryConfig::load_with(&env, None, None).is_err());
+    assert!(with_placeholder(&env, None, None).is_err());
 }
 
 #[test]
@@ -97,7 +255,7 @@ fn write_commands_need_root_keys_that_belong_to_the_url() {
     assert!(load(other, None).require_configured().is_ok());
     // An override with no roots anywhere is still the unconfigured error.
     std::fs::remove_file(&file).unwrap();
-    let error = RegistryConfig::load_with(&env, other, None)
+    let error = with_placeholder(&env, other, None)
         .unwrap()
         .require_trusted_for_write()
         .unwrap_err();

@@ -58,8 +58,10 @@ mod tests {
 
     fn config(client_id: Option<&str>) -> RegistryConfig {
         let temp = tempfile::tempdir().unwrap();
-        let mut text =
-            String::from("url = 'https://registry.example'\noidc_audience = 'registry-test'\n");
+        let mut text = String::from(concat!(
+            "url = 'https://registry.example.org'\noidc_audience = 'registry-test'\n",
+            "root_keys = [{key_id = 'root', public = 'iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w='}]\n",
+        ));
         if let Some(id) = client_id {
             text.push_str(&format!("oauth_client_id = '{id}'\n"));
         }
@@ -69,8 +71,8 @@ mod tests {
                 knacksack_config_dir: Some(temp.path().into()),
                 ..Default::default()
             },
-            Some("https://registry.example"),
-            Some("root:iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="),
+            None,
+            None,
         )
         .unwrap()
     }
