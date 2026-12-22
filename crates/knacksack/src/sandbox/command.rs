@@ -43,7 +43,7 @@ pub(super) fn decode_command(encoded: &str) -> Result<String, &'static str> {
     String::from_utf8(bytes).map_err(|_| "command is not UTF-8")
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use std::{
     io,
     path::{Path, PathBuf},
@@ -294,7 +294,7 @@ fn name_start(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphabetic()
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(super) fn first_program(
     input: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -312,7 +312,7 @@ pub(super) fn first_program(
 }
 
 /// Follow literal shebangs and the common single-program form of /usr/bin/env.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(super) fn shebang_chain(
     path: &Path,
     read_line: &dyn Fn(&Path) -> io::Result<Vec<u8>>,

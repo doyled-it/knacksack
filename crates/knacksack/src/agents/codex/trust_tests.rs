@@ -2126,9 +2126,14 @@ fn verify_does_not_expect_a_project_plugin_to_start_an_mcp_server() {
     assert_eq!(*requests.lock().unwrap(), ["mcpServerStatus/list"]);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn sync_wraps_codex_commands_and_verifies_the_cached_wrapper() {
+    use crate::sandbox::generation::{NotProbed, SandboxMode};
+    if SandboxMode::select(false, &NotProbed) == SandboxMode::None {
+        assert_ne!(std::env::var("KS_REQUIRE_SANDBOX").as_deref(), Ok("1"));
+        return;
+    }
     use crate::{
         agents::{
             env::{CommandOutput, CommandRunner},

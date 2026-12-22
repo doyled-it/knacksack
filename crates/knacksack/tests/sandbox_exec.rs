@@ -98,7 +98,7 @@ fn powers_must_be_canonical() {
     assert!(!scratch.path().join("state").exists());
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[test]
 fn unsupported_platform_refuses_to_start_the_program() {
     let scratch = tempfile::tempdir().unwrap();
@@ -116,6 +116,10 @@ fn unsupported_platform_refuses_to_start_the_program() {
         .code(126)
         .stderr(failure("no sandbox backend on this system yet"));
 }
+
+#[cfg(target_os = "linux")]
+#[path = "sandbox_exec/linux.rs"]
+mod linux;
 
 #[cfg(target_os = "macos")]
 mod macos {

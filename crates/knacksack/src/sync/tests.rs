@@ -2699,9 +2699,14 @@ fn interrupted_recovering_hook_resumes_exact_evidence_without_a_second_prompt() 
     assert!(!pending.exists());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
+    use crate::sandbox::generation::{NotProbed, SandboxMode};
+    if SandboxMode::select(false, &NotProbed) == SandboxMode::None {
+        assert_ne!(std::env::var("KS_REQUIRE_SANDBOX").as_deref(), Ok("1"));
+        return;
+    }
     use crate::{
         agents::{env::CommandOutput, state::marketplace_dir},
         checksum::entries_from_dir,

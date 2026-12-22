@@ -36,15 +36,15 @@ pub(crate) enum SandboxMode {
 
 impl SandboxMode {
     pub(crate) fn select(off: bool, probe: &dyn SandboxProbe) -> Self {
-        use super::capability::{Capability, Enforcement, Mode, Os};
-        let capability = Capability {
-            os: Os::current(),
-            landlock_abi: None,
-            sandbox_exec: cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").is_file(),
-        };
+        use super::capability::{Capability, Enforcement, Mode};
+        let capability = Capability::detect();
         // An environment filter alone cannot reliably launch a sandboxed process.
-        if Enforcement::for_capability(&capability).fs == Mode::Enforced && probe.usable() {
-            if off { Self::Off } else { Self::Enforced }
+        if Enforcement::for_capability(&capability).fs != Mode::Enforced {
+            Self::None
+        } else if off {
+            Self::Off
+        } else if probe.usable() {
+            Self::Enforced
         } else {
             Self::None
         }

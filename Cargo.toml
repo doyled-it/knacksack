@@ -22,7 +22,9 @@ clap_complete = "4.6"
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 jsonc-parser = { version = "0.34", features = ["cst"] }
 knacksack-index = { version = "0.1.0", path = "crates/knacksack-index" }
+landlock = { version = "0.4.8", default-features = false }
 pubgrub = "0.3"
+rustix = { version = "1.1.6", default-features = false }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

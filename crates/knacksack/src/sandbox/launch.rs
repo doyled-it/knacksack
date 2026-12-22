@@ -43,19 +43,19 @@ pub(crate) fn start(
             shell
         }
     });
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        macos::start(&table, part, shell, argv, plugin_dir)
+        unix::start(&table, part, shell, argv, plugin_dir)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (part, shell, argv, plugin_dir);
         Err("no sandbox backend on this system yet".into())
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod unix {
     use std::{
         env,
         ffi::{OsStr, OsString},
@@ -63,10 +63,15 @@ mod macos {
         io::{self, BufRead, BufReader, Read},
         os::unix::{
             fs::{DirBuilderExt, PermissionsExt},
-            process::{CommandExt, ExitStatusExt},
+            process::CommandExt,
         },
         path::{Component, Path, PathBuf},
-        process::{Child, Command, Stdio},
+        process::Command,
+    };
+    #[cfg(target_os = "macos")]
+    use std::{
+        os::unix::process::ExitStatusExt,
+        process::{Child, Stdio},
         sync::{Condvar, Mutex},
         thread,
         time::Duration,
@@ -75,6 +80,7 @@ mod macos {
     use super::Outcome;
 
     use sha2::{Digest, Sha256};
+    #[cfg(target_os = "macos")]
     use signal_hook::{
         consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM},
         iterator::Signals,
@@ -85,11 +91,18 @@ mod macos {
         powers::PowerTable,
     };
 
+    #[cfg(target_os = "linux")]
+    use super::super::landlock;
     use super::super::{
+        capability::Capability,
         command::{first_program, shebang_chain},
-        env::{REMOVE_WITH_PROXY, filter_env, proxy_env, tmpdir_override},
-        hosts::Allowlist,
+        env::{filter_env, tmpdir_override},
         policy::{Context, Policy, PolicyError, Resolver, can_infer_shebang, write_paths},
+    };
+    #[cfg(target_os = "macos")]
+    use super::super::{
+        env::{REMOVE_WITH_PROXY, proxy_env},
+        hosts::Allowlist,
         proxy::{Proxy, Upstreams},
         seatbelt::{SANDBOX_EXEC, profile, sandbox_exec_args},
     };
@@ -101,7 +114,15 @@ mod macos {
         mut argv: Vec<OsString>,
         plugin_dir: Option<PathBuf>,
     ) -> Result<Outcome, String> {
-        if !Path::new(SANDBOX_EXEC).is_file() {
+        #[cfg(target_os = "linux")]
+        let parent = rustix::process::getppid();
+        let capability = Capability::detect();
+        #[cfg(target_os = "linux")]
+        let abi = capability
+            .landlock_abi
+            .ok_or("Linux Landlock is unavailable")?;
+        #[cfg(target_os = "macos")]
+        if !capability.sandbox_exec {
             return Err("macOS sandbox launcher is unavailable".into());
         }
         let state_env = StateEnv::from_process();
@@ -195,39 +216,64 @@ mod macos {
         argv[0] = original.into_os_string();
         let policy = Policy::resolve(table, &program, &context, &resolver, extra_exec)
             .map_err(policy_error)?;
-        let mut command = Command::new(SANDBOX_EXEC);
-        command.env_clear().envs(child_env);
-        if table.net.is_empty() {
-            let error = command
-                .args(sandbox_exec_args(&profile(&policy, None), &argv))
-                .exec();
-            return Err(format!("cannot run the macOS sandbox launcher: {error}"));
-        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = Command::new(SANDBOX_EXEC);
+            command.env_clear().envs(child_env);
+            if table.net.is_empty() {
+                let error = command
+                    .args(sandbox_exec_args(&profile(&policy, None), &argv))
+                    .exec();
+                return Err(format!("cannot run the macOS sandbox launcher: {error}"));
+            }
 
-        let upstream = Upstreams::from_vars(|name| {
-            env::var_os(name).map(|value| value.to_string_lossy().into_owned())
-        });
-        let allowlist = Allowlist::new(&table.net)?;
-        let proxy = Proxy::start(allowlist, part, &state.join("sandbox"), upstream)
-            .map_err(|error| format!("cannot start the network proxy: {error}"))?;
-        for name in REMOVE_WITH_PROXY {
-            command.env_remove(name);
+            let upstream = Upstreams::from_vars(|name| {
+                env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+            });
+            let allowlist = Allowlist::new(&table.net)?;
+            let proxy = Proxy::start(allowlist, part, &state.join("sandbox"), upstream)
+                .map_err(|error| format!("cannot start the network proxy: {error}"))?;
+            for name in REMOVE_WITH_PROXY {
+                command.env_remove(name);
+            }
+            command
+                .args(sandbox_exec_args(
+                    &profile(&policy, Some(proxy.port())),
+                    &argv,
+                ))
+                .envs(proxy_env(proxy.port(), proxy.token()));
+            supervise(&mut command)
         }
-        command
-            .args(sandbox_exec_args(
-                &profile(&policy, Some(proxy.port())),
-                &argv,
-            ))
-            .envs(proxy_env(proxy.port(), proxy.token()));
-        supervise(&mut command)
+        #[cfg(target_os = "linux")]
+        {
+            let mut command = Command::new(&argv[0]);
+            command.args(&argv[1..]).env_clear().envs(child_env);
+            let cannot_start = |error| {
+                format!(
+                    "cannot start {} under Landlock: {error}",
+                    program.escape_debug()
+                )
+            };
+            let original = Path::new(&argv[0]).canonicalize().ok();
+            let interpreter =
+                landlock::apply(&policy, abi, parent, original.as_deref()).map_err(cannot_start)?;
+            let error = command.exec();
+            let detail = match interpreter {
+                Some(path) => format!("{error} (ELF interpreter {path:?})"),
+                None => error.to_string(),
+            };
+            Err(cannot_start(detail))
+        }
     }
 
+    #[cfg(target_os = "macos")]
     #[derive(Default)]
     struct ChildState {
         process: Option<Child>,
         signal_error: Option<String>,
     }
 
+    #[cfg(target_os = "macos")]
     fn supervise(command: &mut Command) -> Result<Outcome, String> {
         let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP, SIGCHLD])
             .map_err(|error| format!("cannot register sandbox signal handlers: {error}"))?;
@@ -283,6 +329,7 @@ mod macos {
         })
     }
 
+    #[cfg(target_os = "macos")]
     fn wait_for_child(child: &Mutex<ChildState>, changed: &Condvar) -> Outcome {
         let mut slot = child.lock().unwrap();
         let error = loop {
