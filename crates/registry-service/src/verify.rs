@@ -4,6 +4,7 @@ use knacksack_index::manifest::{self, Agent, Dependency, Manifest, Powers};
 use knacksack_index::{
     ApprovalKind,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
+    code::{MAX_INPUT_BYTES, read_parts},
     executable::{EntryFiles, ExecutableParts, approval_parts, executable_parts},
     registry::{
         DependencyRecord, ExecutableRecord, MAX_PACKAGE_LINE_BYTES, PackageFile, PackageKey,
@@ -20,7 +21,8 @@ use crate::{
     auth::{Proof, canonical_repo, check_first_publish_age, valid_commit, workflow_path},
     config::ServiceConfig,
     names::check_new_name,
-    scan::{ScanFile, scan},
+    read::flags_from_findings,
+    scan::{ScanFile, file_not_read, scan_file},
     tarball::read_tarball,
     text::{check_description, check_entry_text, check_text},
     traits::{CompareStatus, GitHub, ServiceError, Status},
@@ -28,6 +30,7 @@ use crate::{
 
 const MAX_DEPENDENCIES: usize = 100;
 const MAX_FLAGS: usize = 200;
+const MAX_FALLBACK_SCAN_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -497,33 +500,48 @@ fn check_executables(
     check_executable_declarations(&selection, manifest)?;
     let mut parts: Vec<_> = approval_parts(&selection).collect();
     parts.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-    // A loader can also be in shared code. Scan each path once per powers table.
-    let files: Vec<_> = scan_files(&selection.shared)
-        .chain(scan_files(&selection.loaders))
-        .map(|file| (file.path, file))
-        .collect::<BTreeMap<_, _>>()
-        .into_values()
-        .collect();
-    let empty = Powers::default();
-    let mut flags = BTreeSet::new();
-    if parts.is_empty() {
-        flags.extend(scan(&files, &empty));
+    for part in &parts {
+        check_entry_text(&part.id, "executable ID")?;
     }
+    let findings = if parts.is_empty() {
+        Vec::new()
+    } else {
+        read_parts(entries, &selection, &parts)
+    };
+    let files: BTreeMap<_, _> = scan_files(entries).map(|file| (file.path, file)).collect();
+    let empty = Powers::default();
+    let empty_digest = empty.table().digest();
+    let mut flags = BTreeSet::new();
+    let mut handled = BTreeSet::new();
+    let mut fallback = FallbackScan {
+        remaining: MAX_FALLBACK_SCAN_BYTES,
+        scanned: BTreeSet::new(),
+    };
 
     let mut executables = Vec::new();
     let mut undeclared_ids = BTreeMap::<_, Vec<_>>::new();
     let mut undeclared_digests = Vec::new();
-    let mut scanned_powers = BTreeSet::new();
-    for part in parts {
-        check_entry_text(&part.id, "executable ID")?;
+    for (part, finding) in parts.into_iter().zip(&findings) {
         let kind = ApprovalKind::from(part.kind);
         let powers = manifest.powers_table(kind).get(&part.id);
 
         let scan_powers = powers.unwrap_or(&empty);
         let declared = scan_powers.table();
         let powers_digest = declared.digest();
-        if scanned_powers.insert(powers_digest.clone()) {
-            flags.extend(scan(&files, scan_powers));
+        flags_from_findings(&part.id, scan_powers, finding, &mut flags);
+        handled.extend(part.definition_paths.iter().map(String::as_str));
+        handled.extend(finding.files.read.iter().map(String::as_str));
+        for (path, reason) in &finding.files.skipped {
+            handled.insert(path);
+            if matches!(
+                reason.as_str(),
+                "language not read" | "Windows batch half not read"
+            ) {
+                flags.insert(file_not_read(path));
+                if let Some(file) = files.get(path.as_str()) {
+                    fallback.scan(file, scan_powers, &powers_digest, &mut flags);
+                }
+            }
         }
 
         if powers.is_some() {
@@ -540,6 +558,13 @@ fn check_executables(
                 .or_default()
                 .push(part.id.as_str());
             undeclared_digests.push(part.digest);
+        }
+    }
+
+    // The remaining selected paths have no reading tied to a powers table.
+    for file in scan_files(&selection.shared).chain(scan_files(&selection.loaders)) {
+        if !handled.contains(file.path) {
+            fallback.scan(&file, &empty, &empty_digest, &mut flags);
         }
     }
 
@@ -568,6 +593,37 @@ fn check_executables(
     flags.extend(undeclared);
     flags.sort_unstable();
     Ok((executables, flags))
+}
+
+struct FallbackScan<'a> {
+    remaining: usize,
+    scanned: BTreeSet<(&'a str, Checksum)>,
+}
+
+impl<'a> FallbackScan<'a> {
+    fn scan(
+        &mut self,
+        file: &ScanFile<'a>,
+        powers: &Powers,
+        digest: &Checksum,
+        flags: &mut BTreeSet<String>,
+    ) {
+        if flags.len() > MAX_FLAGS || !self.scanned.insert((file.path, digest.clone())) {
+            return;
+        }
+        let bytes = file.bytes.len();
+        if bytes > MAX_INPUT_BYTES || bytes > self.remaining {
+            flags.insert(file_not_read(file.path));
+            return;
+        }
+        self.remaining -= bytes;
+        for flag in scan_file(file, powers) {
+            flags.insert(flag);
+            if flags.len() > MAX_FLAGS {
+                break;
+            }
+        }
+    }
 }
 
 fn scan_files(entries: &[Entry]) -> impl Iterator<Item = ScanFile<'_>> {

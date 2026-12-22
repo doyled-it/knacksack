@@ -148,7 +148,14 @@ fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
     );
     assert_eq!(verified.record.dependencies[0].req.to_string(), "^2");
     assert!(verified.record.checks.manifest_valid);
-    assert_eq!(verified.record.checks.flagged, ["network: scripts/setup:1"]);
+    assert_eq!(
+        verified.record.checks.flagged,
+        [
+            "exec: hooks/hooks.json:1",
+            "network: scripts/setup:1",
+            "unfollowed: hooks/hooks.json:pre_tool_use:0:0",
+        ]
+    );
     assert_eq!(verified.flags, verified.record.checks.flagged);
     assert!(verified.hold);
     assert_eq!(
@@ -348,6 +355,39 @@ fn flagged(files: &[(&str, &str)], manifest: &str) -> Vec<String> {
 }
 
 #[test]
+fn unsupported_script_keeps_line_evidence_and_reports_the_reading_gap() {
+    let hooks = HOOKS_JSON.replace(
+        r#""command":"x""#,
+        r#""command":"ruby ${CLAUDE_PLUGIN_ROOT}/scripts/helper.rb""#,
+    );
+    let manifest = format!("{PACKAGE}{HOOK}exec = ['ruby']\n");
+    let gh = with_files(
+        &manifest,
+        &[
+            ("hooks/hooks.json", &hooks),
+            ("scripts/helper.rb", "system('curl https://example.org')\n"),
+        ],
+    );
+    let first = verify(&gh, None).unwrap();
+    for flag in [
+        "file-not-read: scripts/helper.rb",
+        "network: scripts/helper.rb:1",
+        "unfollowed: hooks/hooks.json:pre_tool_use:0:0",
+    ] {
+        assert!(
+            first.flags.iter().any(|actual| actual == flag),
+            "{flag}: {:?}",
+            first.flags
+        );
+    }
+    assert!(first.hold);
+    let mut history = history_from(&gh);
+    let previous = history.versions.values_mut().next().unwrap();
+    previous.record.checks.flagged.clear();
+    assert!(!verify(&gh, Some(&history)).unwrap().hold);
+}
+
+#[test]
 fn flags_hook_and_mcp_ids_that_have_no_declared_table() {
     let files = [
         ("hooks/hooks.json", HOOKS_JSON),
@@ -364,8 +404,14 @@ fn flags_hook_and_mcp_ids_that_have_no_declared_table() {
     assert_eq!(
         flagged(&files, PACKAGE),
         [
+            "exec: .claude-plugin/plugin.json:1",
+            "exec: hooks/hooks.json:1",
             "undeclared hooks: .claude-plugin/plugin.json:stop:0:0, hooks/hooks.json:pre_tool_use:0:0",
             "undeclared mcp: notes, other",
+            "unfollowed: .claude-plugin/plugin.json:stop:0:0",
+            "unfollowed: hooks/hooks.json:pre_tool_use:0:0",
+            "unfollowed: notes",
+            "unfollowed: other",
         ]
     );
     // A package with no such files gets no flag.
@@ -385,8 +431,13 @@ fn a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server() {
     assert_eq!(
         flagged(&files, &format!("{PACKAGE}{HOOK}")),
         [
+            "exec: .claude-plugin/plugin.json:1",
+            "exec: hooks/hooks.json:1",
             "undeclared hooks: .claude-plugin/plugin.json:stop:0:0",
             "undeclared mcp: notes",
+            "unfollowed: .claude-plugin/plugin.json:stop:0:0",
+            "unfollowed: hooks/hooks.json:pre_tool_use:0:0",
+            "unfollowed: notes",
         ]
     );
 }
@@ -404,8 +455,11 @@ fn flags_the_ids_from_named_loader_files() {
     assert_eq!(
         flagged(&files, PACKAGE),
         [
+            "exec: hooks/extra.json:1",
             "undeclared hooks: hooks/extra.json:pre_tool_use:0:0",
             "undeclared mcp: notes",
+            "unfollowed: hooks/extra.json:pre_tool_use:0:0",
+            "unfollowed: notes",
         ]
     );
 }
@@ -425,7 +479,11 @@ fn empty_loaders_are_not_flagged_and_a_bom_does_not_hide_hooks() {
     let bom = format!("\u{feff}{HOOKS_JSON}");
     assert_eq!(
         flagged(&[("hooks/hooks.json", &bom)], PACKAGE),
-        ["undeclared hooks: hooks/hooks.json:pre_tool_use:0:0"]
+        [
+            "exec: hooks/hooks.json:1",
+            "undeclared hooks: hooks/hooks.json:pre_tool_use:0:0",
+            "unfollowed: hooks/hooks.json:pre_tool_use:0:0",
+        ]
     );
 }
 
@@ -911,7 +969,7 @@ fn accepts_device_proof_without_workflow_for_a_bare_version_tag() {
 }
 
 #[test]
-fn scans_all_loaders_under_each_distinct_powers_table() {
+fn compares_each_loader_definition_to_its_own_powers_table() {
     let manifest = format!("{PACKAGE}{HOOK}net = ['example.org']\n[mcp.notes]\n");
     let hook = HOOKS_JSON.replace(
         r#""command":"x""#,
@@ -923,13 +981,13 @@ fn scans_all_loaders_under_each_distinct_powers_table() {
     ];
     assert_eq!(
         flagged(&files, &manifest),
-        ["network: .mcp.json:1", "network: hooks/hooks.json:1"]
+        ["exec: hooks/hooks.json:1", "network: .mcp.json:1"]
     );
 }
 
 #[test]
 fn scans_the_second_loader_of_a_server_defined_in_two_files() {
-    let files = [
+    let mut files = [
         (".codex-mcp.json", MCP_JSON),
         (
             ".mcp.json",
@@ -938,8 +996,62 @@ fn scans_the_second_loader_of_a_server_defined_in_two_files() {
     ];
     assert_eq!(
         flagged(&files, &format!("{PACKAGE}\n[mcp.notes]\n")),
-        ["network: .mcp.json:1"]
+        ["exec: .mcp.json:1", "unfollowed: notes"]
     );
+    files[1].1 = r#"{"mcpServers":{"notes":{"command":"curl","args":["https://example.org"]}}}"#;
+    assert_eq!(
+        flagged(&files, &format!("{PACKAGE}\n[mcp.notes]\n")),
+        [
+            "exec: .mcp.json:1",
+            "network: .mcp.json:1",
+            "unfollowed: notes"
+        ]
+    );
+}
+
+#[test]
+fn capped_package_verifies_within_the_publish_request_deadline() {
+    use std::time::{Duration, Instant};
+
+    // The registry client's publish POST has a 30-second deadline.
+    let deadline = Duration::from_secs(30);
+    let paths: Vec<_> = (0..6).map(|i| format!("scripts/hook-{i}.sh")).collect();
+    let hooks: Vec<_> = paths.iter().map(|path| {
+        json!({"type": "command", "command": format!("sh ${{CLAUDE_PLUGIN_ROOT}}/{path}")})
+    }).collect();
+    let loader = json!({"hooks": {"PreToolUse": [{"hooks": hooks}]}}).to_string();
+    let prefix = "curl https://example.org\n#";
+    let script = format!(
+        "{prefix}{}",
+        "x".repeat(MAX_INPUT_BYTES - 128 - prefix.len())
+    );
+    let oversize = format!("{script}{}", "x".repeat(129));
+    let mut files = vec![
+        ("hooks/hooks.json", loader.as_str()),
+        (paths[0].as_str(), oversize.as_str()),
+    ];
+    files.extend(
+        paths[1..]
+            .iter()
+            .map(|path| (path.as_str(), script.as_str())),
+    );
+    let gh = with_files(PACKAGE, &files);
+
+    let start = Instant::now();
+    let verified = verify(&gh, None).unwrap();
+    let elapsed = start.elapsed();
+    assert!(elapsed < deadline, "publish verification took {elapsed:?}");
+    for flag in [
+        "unfollowed: hooks/hooks.json:pre_tool_use:0:0",
+        "network: scripts/hook-1.sh:1",
+        "unfollowed: hooks/hooks.json:pre_tool_use:0:5",
+    ] {
+        assert!(
+            verified.flags.iter().any(|actual| actual == flag),
+            "{flag}: {:?}",
+            verified.flags
+        );
+    }
 }
 
 #[test]
@@ -978,7 +1090,7 @@ fn scans_a_loader_without_parts_alongside_a_declared_server() {
     ];
     assert_eq!(
         flagged(&files, &format!("{PACKAGE}\n[mcp.notes]\n")),
-        ["network: .mcp.json:1"]
+        ["network: .mcp.json:1", "unfollowed: notes"]
     );
 }
 
@@ -1104,12 +1216,14 @@ fn a_first_publish_with_undeclared_hook_or_mcp_files_is_held() {
     let hooks = with_files(PACKAGE, &[("hooks/hooks.json", HOOKS_JSON)]);
     let verified = verify(&hooks, None).unwrap();
     assert!(verified.record.executables.is_empty());
-    assert_eq!(verified.flags.len(), 2);
-    assert!(verified.flags[0].starts_with("undeclared content: sha256:"));
+    assert_eq!(verified.flags.len(), 4);
+    assert_eq!(verified.flags[0], "exec: hooks/hooks.json:1");
+    assert!(verified.flags[1].starts_with("undeclared content: sha256:"));
     assert_eq!(
-        verified.flags[1],
+        verified.flags[2],
         "undeclared hooks: hooks/hooks.json:pre_tool_use:0:0"
     );
+    assert_eq!(verified.flags[3], format!("unfollowed: {HOOK_ID}"));
     assert!(verified.hold);
     let mcp = with_files(PACKAGE, &[(".mcp.json", MCP_JSON)]);
     assert!(verify(&mcp, None).unwrap().hold);

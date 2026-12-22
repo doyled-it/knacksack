@@ -1799,6 +1799,65 @@ fn package_option_value<'a>(
     }
 }
 
+/// Identify the package of a direct runner invocation for the code review.
+pub(crate) fn downloaded_package(command: &str, args: Option<&[&str]>) -> Option<String> {
+    let shell;
+    let words;
+    let (program, args) = if let Some(args) = args {
+        (command, args)
+    } else {
+        shell = shell_commands(command).ok()?;
+        let [invocation] = shell.as_slice() else {
+            return None;
+        };
+        let (program, args) = invocation.words.split_first()?;
+        words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        (program.as_str(), words.as_slice())
+    };
+    let program = program_name(program);
+    let invocation = if matches!(
+        program.as_str(),
+        "pnpm" | "npm" | "yarn" | "bun" | "uv" | "pipx"
+    ) {
+        runner_invocation(&program, args).ok()?
+    } else {
+        args
+    };
+    let runner = runner_options(&program, invocation).ok()??;
+    let mut prefix = args[..args.len() - runner.args.len()].iter().copied();
+    let mut explicit = None;
+    while let Some(arg) = prefix.next() {
+        if let Some(spec) = package_option_value(arg, &mut prefix, &program, runner.package_option)
+            && explicit.replace(spec).is_some()
+        {
+            return None;
+        }
+    }
+    let mut args = runner.args.iter().copied();
+    let mut positional = None;
+    while let Some(arg) = args.next() {
+        if let Some(spec) = package_option_value(arg, &mut args, &program, runner.package_option) {
+            if explicit.replace(spec).is_some() {
+                return None;
+            }
+        } else if arg == "--" {
+            positional = args.next();
+            break;
+        } else if !arg.starts_with('-') {
+            positional = Some(arg);
+            break;
+        } else if is_package_source_flag(arg.split_once('=').map_or(arg, |(flag, _)| flag)) {
+            if !arg.contains('=') {
+                args.next()?;
+            }
+        } else if !matches!(arg, "-y" | "--yes" | "-q" | "--quiet" | "--silent") {
+            return None;
+        }
+    }
+    let package = explicit.or(positional)?;
+    (!package.is_empty() && !package.contains('$')).then(|| package.to_owned())
+}
+
 fn package_runner_risk(
     program: &str,
     prefix: &[&str],
