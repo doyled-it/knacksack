@@ -454,6 +454,13 @@ impl Owner {
 }
 
 impl OwnedPackage {
+    pub(crate) fn changes_wrapping(&self, desired: &DesiredPackage) -> bool {
+        self.name == desired.name
+            && self.source == desired.source
+            && self.store_checksum == desired.checksum
+            && self.launcher.is_some() != desired.sandbox.launcher.is_some()
+    }
+
     /// Prepare a package marker entry before the generated tree has been built.
     pub fn from_desired(
         scope: &ScopeId,
@@ -518,7 +525,7 @@ pub(super) fn timestamp(time: SystemTime) -> i64 {
     }
 }
 
-fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
+pub(super) fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
     if let Some(fingerprint) = &package.sandbox.retained_fingerprint {
         return fingerprint.clone();
     }

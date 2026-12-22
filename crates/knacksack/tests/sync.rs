@@ -426,11 +426,8 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
 }
 
 #[cfg(unix)]
-#[test]
-fn noninteractive_trust_grants_a_codex_hook_through_the_cli() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    scripted_agents(&root);
+fn scripted_codex_hook(root: &Path) {
+    scripted_agents(root);
     fs::create_dir_all(root.join("config/plugin/hooks")).unwrap();
     fs::write(
         root.join("config/ks.toml"),
@@ -439,7 +436,7 @@ fn noninteractive_trust_grants_a_codex_hook_through_the_cli() {
     .unwrap();
     fs::write(
         root.join("config/plugin/hooks/hooks.json"),
-        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/bin/echo fixture"}]}]}}"#,
     )
     .unwrap();
     let script = r#"#!/bin/sh
@@ -449,15 +446,23 @@ config="$HOME/.codex/config.toml"
 cache="$HOME/.codex/plugins/cache/ks-global/demo/1.0.0"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
+  "plugin marketplace remove ks-global")
+    /usr/bin/awk '/^\[marketplaces\.ks-global\]/{skip=3} skip{skip--;next} {print}' "$config" > "$config.next"
+    /bin/mv "$config.next" "$config"
+    ;;
   "plugin marketplace add "*)
     printf '%s\n' "$4" > "$HOME/market"
     printf '\n[marketplaces.ks-global]\nsource = "%s"\nsource_type = "local"\n' "$4" >> "$config"
     ;;
   "plugin add demo@ks-global --json")
     IFS= read -r market < "$HOME/market"
+    evidence="$HOME/../state/commands/global/pending-hook-grants.json"
+    if [ -f "$evidence" ]; then /bin/cp "$evidence" "$HOME/reviewed"; fi
     /bin/mkdir -p "$cache"
     /bin/cp -R "$market/plugins/demo/." "$cache/"
-    printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
+    if ! /usr/bin/grep -q 'plugins."demo@ks-global"' "$config"; then
+      printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
+    fi
     ;;
   "plugin list --json --marketplace=ks-global")
     printf '{"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true}]}\n'
@@ -467,14 +472,27 @@ case "$*" in
     IFS= read -r initialized
     IFS= read -r request
     status=untrusted
-    if /usr/bin/grep -q trusted_content_hash "$config"; then status=trusted; fi
-    printf '{"id":2,"result":{"data":[{"hooks":[{"key":"demo@ks-global:hooks/hooks.json:session_start:0:0","pluginId":"demo@ks-global","source":"plugin","sourcePath":"%s/hooks/hooks.json","handlerType":"command","command":"echo fixture","trustStatus":"%s","currentHash":"sha256:%064d/sha256:%064d"}]}]}}\n' "$cache" "$status" 1 2
+    hooks="$cache/hooks/hooks.json"
+    command_json=$(/usr/bin/sed -n 's/.*"command"[[:space:]]*:[[:space:]]*\("[^"]*"\).*/\1/p' "$hooks")
+    content=2
+    case "$command_json" in *--powers*) content=3 ;; esac
+    hash=$(printf 'sha256:%064d' "$content")
+    if /usr/bin/grep -Fq "trusted_content_hash = \"$hash\"" "$config"; then status=trusted; fi
+    printf '{"id":2,"result":{"data":[{"hooks":[{"key":"demo@ks-global:hooks/hooks.json:session_start:0:0","pluginId":"demo@ks-global","source":"plugin","sourcePath":"%s/hooks/hooks.json","handlerType":"command","command":%s,"trustStatus":"%s","currentHash":"sha256:%064d/%s"}]}]}}\n' "$cache" "$command_json" "$status" 1 "$hash"
     ;;
   *) exit 2 ;;
 esac
 "#;
     let codex = root.join("bin/codex");
     knacksack::exec_support::write_executable(&codex, script);
+}
+
+#[cfg(unix)]
+#[test]
+fn noninteractive_trust_grants_a_codex_hook_through_the_cli() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    scripted_codex_hook(&root);
     command(&root)
         .args(["sync", "-g", "--trust"])
         .assert()
@@ -493,6 +511,125 @@ esac
         .success()
         .stderr(contains("Audited 1 package"));
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn sandbox_wrap_changes_review_codex_trust_before_switching_both_installations() {
+    use knacksack::agents::{
+        Agent, ScopeId,
+        marker::{Owner, OwnerIdentity},
+        state,
+    };
+    use serde_json::{Value, json};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    scripted_codex_hook(&root);
+    fs::write(
+        root.join("config/ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude','codex']}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("config/plugin/ks.toml"),
+        "[hooks.'hooks/hooks.json:session_start:0:0']\n",
+    )
+    .unwrap();
+    let installed = command(&root)
+        .args(["sync", "-g", "--trust"])
+        .assert()
+        .success();
+    if !root.join("state/bin/ks").is_file() {
+        assert_ne!(
+            std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
+            Ok("1"),
+            "{installed:?}"
+        );
+        return;
+    }
+    let state_dir = root.join("state");
+    let scope = ScopeId::global();
+    let owner = |agent| {
+        Owner::read(
+            &state::owner_path(&state_dir, agent, &scope),
+            &OwnerIdentity::new(agent, &scope),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let claude_settings = root.join("home/.claude/settings.json");
+    let codex_settings = root.join("home/.codex/config.toml");
+    let hooks = "plugins/demo/hooks/hooks.json";
+    let assert_installed = |generation, wrapped| {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let marker = owner(agent);
+            assert_eq!(marker.generation, generation);
+            let market = state::marketplace_dir(&state_dir, agent, &scope, generation);
+            let body = fs::read_to_string(market.join(hooks)).unwrap();
+            assert_eq!(body.contains("exec --powers"), wrapped, "{body}");
+            if agent == Agent::Claude {
+                let settings: Value =
+                    serde_json::from_slice(&fs::read(&claude_settings).unwrap()).unwrap();
+                assert_eq!(
+                    settings["extraKnownMarketplaces"]["ks-global"]["source"]["path"],
+                    json!(market)
+                );
+            } else {
+                let settings = fs::read_to_string(&codex_settings).unwrap();
+                assert!(settings.contains(market.to_str().unwrap()), "{settings}");
+                let content = if wrapped { 3 } else { 2 };
+                assert!(
+                    settings.contains(&format!("trusted_content_hash = \"sha256:{content:064}\"")),
+                    "{settings}"
+                );
+                assert_eq!(marker.trusted[0].keys.len(), 1);
+                assert_eq!(
+                    marker.trusted[0].store_checksum,
+                    marker.packages[0].store_checksum
+                );
+                let reviewed: Value =
+                    serde_json::from_slice(&fs::read(root.join("home/reviewed")).unwrap()).unwrap();
+                assert_eq!(reviewed[0]["fingerprint"], marker.packages[0].fingerprint);
+                let cached =
+                    root.join("home/.codex/plugins/cache/ks-global/demo/1.0.0/hooks/hooks.json");
+                assert_eq!(fs::read_to_string(cached).unwrap(), body);
+            }
+        }
+    };
+    assert_installed(1, true);
+    let lock = fs::read(root.join("config/ks.lock")).unwrap();
+    for (generation, flags, wrapped) in [(2, &["--no-sandbox"][..], false), (3, &[][..], true)] {
+        command(&root)
+            .args(["sync", "-g", "--locked", "--dry-run"])
+            .args(flags)
+            .assert()
+            .success()
+            .stdout(contains("this hook needs a Codex trust grant"));
+        let deferred = command(&root)
+            .args(["sync", "-g", "--locked"])
+            .args(flags)
+            .assert()
+            .success()
+            .stderr(contains("Codex hook trust"));
+        if !wrapped {
+            deferred.stderr(contains("`ks sync -g --no-sandbox --trust`"));
+        }
+        assert_installed(generation - 1, !wrapped);
+        command(&root)
+            .args(["sync", "-g", "--locked", "--trust"])
+            .args(flags)
+            .assert()
+            .success()
+            .stderr(contains("has no pending approval").not());
+        assert_installed(generation, wrapped);
+        assert_eq!(fs::read(root.join("config/ks.lock")).unwrap(), lock);
+        assert!(
+            !state_dir
+                .join("commands/global/pending-hook-grants.json")
+                .exists()
+        );
+    }
 }
 
 #[cfg(unix)]

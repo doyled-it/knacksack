@@ -525,9 +525,10 @@ esac
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
-        if sandbox_installed(root).is_none() {
+        let Some(installed) = sandbox_installed(root) else {
             return;
-        }
+        };
+        let original = fs::read(installed.join("hooks/hooks.json")).unwrap();
         let link = root.join("state/bin/ks");
         let doctor = |fix, exit_code: i32| {
             let mut cmd = command(root);
@@ -548,6 +549,15 @@ esac
         assert_eq!(finding["fix"], serde_json::json!(["run `ks sync`"]));
         doctor(true, 0);
         assert!(link.is_file());
+        command(root)
+            .arg("sync")
+            .assert()
+            .success()
+            .stderr(predicates::str::contains("Audited 1 package"));
+        assert_eq!(
+            fs::read(installed.join("hooks/hooks.json")).unwrap(),
+            original
+        );
 
         fs::remove_file(&link).unwrap();
         symlink(root.join("gone"), &link).unwrap();

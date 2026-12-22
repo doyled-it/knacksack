@@ -88,8 +88,9 @@ the status comes from the program or the system sandbox launcher.
   the home directory and its ancestors. The working directory grant lets the
   part list its immediate entry names.
   Each entry needs separate grants for contents and metadata.
-- Sandboxed HTTPS clients on macOS cannot read CA certificates from the
-  keychain. Use a CA bundle the part can read when it needs a custom CA.
+- Sandboxed HTTPS clients on macOS can fail to verify certificates that only
+  the system keychain trusts. The runtime proof did not verify this.
+  Use a CA bundle the part can read when it needs a custom CA.
 - The launcher keeps the base environment and allowlisted agent variables.
   Declare each `CLAUDE_PLUGIN_OPTION_<KEY>` the part reads. Existing open file
   descriptors stay open across execution. The part can keep using the access
@@ -118,7 +119,12 @@ new or changed commands unwrapped for that run. Run `ks sync` from an
 environment that can start the sandbox to rebuild those commands.
 
 `ks sync --no-sandbox` builds without wrappers for the scope. Run plain
-`ks sync` to restore them on a supported system.
+`ks sync` to restore them on a supported system. When either change replaces
+hook trust managed by ks for Codex, sync asks for fresh confirmation before
+switching the installation. An unattended run keeps the current generation
+and warns when only that review is pending. Repeat the same command with
+`--trust` to accept the grants without a prompt. Restart the affected agents
+after sync switches the generation.
 
 ## Reading JSON
 

@@ -948,22 +948,34 @@ esac
     fn assert_granted(root: &Path) {
         let config = fs::read_to_string(root.join(HOOK_SETTINGS)).unwrap();
         assert_eq!(config.matches("trusted_content_hash").count(), 1);
-        let grant: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("home/grant-at-observation")).unwrap())
-                .unwrap();
         let lock =
             knacksack::lock::Lock::parse(&fs::read_to_string(root.join("config/ks.lock")).unwrap())
                 .unwrap();
+        assert_grant_evidence(
+            root,
+            "home/grant-at-observation",
+            &lock.packages[0].checksum,
+        );
+        assert!(!root.join(PENDING_GRANTS).exists());
+    }
+
+    fn assert_grant_evidence(root: &Path, file: &str, checksum: &knacksack::checksum::Checksum) {
+        use knacksack::agents::{Agent, ScopeId, marker::Owner, state::owner_path};
+
+        let grant: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap();
+        let marker = owner_path(&root.join("state"), Agent::Codex, &ScopeId::global());
+        let owner: Owner = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
         assert_eq!(
             grant,
             serde_json::json!([{
                 "scope": "global",
                 "plugin": "demo@ks-global",
                 "hook": "hooks/hooks.json:session_start:0:0",
-                "checksum": lock.packages[0].checksum,
+                "checksum": checksum,
+                "fingerprint": owner.packages[0].fingerprint,
             }])
         );
-        assert!(!root.join(PENDING_GRANTS).exists());
     }
 
     #[test]
@@ -1537,12 +1549,7 @@ esac
             assert_eq!(json["target_reviews"][0]["case"], "new_target");
             assert_eq!(json["removed"][0]["plugin"], "demo@native");
         }
-        let evidence: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("home/grant-at-install")).unwrap()).unwrap();
-        assert_eq!(
-            evidence,
-            serde_json::json!([{"scope":"global","plugin":"demo@ks-global","hook":"hooks/hooks.json:session_start:0:0","checksum":package.checksum}])
-        );
+        assert_grant_evidence(&root, "home/grant-at-install", &package.checksum);
         assert!(
             !root
                 .join("state/commands/global/pending-hook-grants.json")

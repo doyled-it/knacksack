@@ -287,6 +287,40 @@ impl SandboxSetup<'_> {
         }
         Ok(())
     }
+
+    fn current_before_wrapping_change(
+        adapter: &dyn Adapter,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+        owned: &Owned,
+    ) -> bool {
+        let Some(owner) = owned else {
+            return false;
+        };
+        let mut previous = desired.clone();
+        let mut changed = false;
+        for package in &mut previous.packages {
+            if let Some(old) = owner
+                .packages
+                .iter()
+                .find(|old| old.changes_wrapping(package))
+            {
+                let mut without = package.without.clone();
+                without.sort();
+                without.dedup();
+                if old.version != package.version || old.without != without {
+                    return false;
+                }
+                package.sandbox.retained_fingerprint = Some(old.fingerprint.clone());
+                changed = true;
+            }
+        }
+        changed
+            && adapter
+                .current_installation(env, scope, &previous)
+                .is_ok_and(|current| current == Current::Yes)
+    }
 }
 
 impl Engine<'_> {
@@ -923,7 +957,16 @@ impl Engine<'_> {
                             });
                         }
                         let repairing = matches!(current, Some(Ok(Current::No(_))));
-                        installations_current &= matches!(current, Some(Ok(Current::Yes)));
+                        installations_current &= matches!(current, Some(Ok(Current::Yes)))
+                            || (!request.dry_run
+                                && !request.repair
+                                && SandboxSetup::current_before_wrapping_change(
+                                    adapter,
+                                    self.env,
+                                    &self.session.scope,
+                                    &wanted,
+                                    &owned,
+                                ));
                         if repairing || !plan.is_empty() {
                             // Building a generation can reuse trees of packages that
                             // do not need another registry check.
@@ -949,13 +992,20 @@ impl Engine<'_> {
                                 materialising.insert(package.name.clone());
                             }
                         }
-                        let missing_grants = trust::reviewable_missing_grants(
+                        let mut missing_grants = trust::reviewable_missing_grants(
                             adapter,
                             self.env,
                             &self.session.scope,
                             &owned,
                             request.trust,
                         )?;
+                        if let (Some(hooks), Some(owner)) = (adapter.hook_trust(), &owned) {
+                            missing_grants.extend(
+                                hooks
+                                    .wrapping_grants(self.env, &self.session.scope, owner, &wanted)
+                                    .map_err(adapter_error)?,
+                            );
+                        }
                         trees_to_verify.extend(
                             missing_grants
                                 .iter()
@@ -1173,6 +1223,7 @@ impl Engine<'_> {
                                 &report.needed,
                                 self.session.scope.root().is_none(),
                                 request.verbose || request.raw_hook_ids,
+                                request.no_sandbox,
                             ));
                             return Ok(report);
                         }
