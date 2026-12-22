@@ -332,6 +332,59 @@ esac
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
+    fn doctor_counts_shared_hooks_once_without_a_generic_partial_warning() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        wrapped_fixture(root);
+        agent(root, "codex", CODEX);
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin' }\n",
+        )
+        .unwrap();
+        command(root).args(["sync", "--trust"]).assert().success();
+        if !root.join("state/bin/ks").is_symlink() {
+            assert_ne!(std::env::var("KS_REQUIRE_SANDBOX").as_deref(), Ok("1"));
+            return;
+        }
+        let report = command(root)
+            .args(["doctor", "--json", "--offline"])
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&report.get_output().stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert_eq!(
+            report["executables"].as_array().unwrap().len(),
+            2,
+            "{report}"
+        );
+        assert!(
+            findings.iter().any(|finding| {
+                finding["id"] == "sandbox_active"
+                    && finding["headline"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("sandbox: 1 hook and")
+            }),
+            "{report}"
+        );
+        let expected_warning = report["executables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["sandbox"]["reason"] == "linux_tcp_unavailable");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "sandbox_partial"),
+            expected_warning,
+            "{report}"
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
     fn doctor_flags_a_found_host_when_the_scope_turns_sandboxing_off() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();

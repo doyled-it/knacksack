@@ -313,13 +313,10 @@ pub(super) fn summarize(doctor: &Doctor<'_>, selected: &Selected<'_>, result: &m
 
     let Some(lock) = selected.lock else { return };
     let scope = &selected.session.scope;
-    let inspector = ScopeStatus::read(
-        &doctor.env.state_dir,
-        scope,
-        selected.stamp.map(|stamp| stamp.sandbox_mode),
-    );
-    let mut hooks = 0;
-    let mut mcp = 0;
+    let inspector = ScopeStatus::read(&doctor.env.state_dir, scope, selected.stamp);
+    let mut hooks = BTreeSet::new();
+    let mut mcp = BTreeSet::new();
+    let mut helpers = BTreeSet::new();
     let mut first_partial = None;
     let mut probe_failed = result.sandbox_probe == Some(false);
     for package in &lock.packages {
@@ -377,8 +374,8 @@ pub(super) fn summarize(doctor: &Doctor<'_>, selected: &Selected<'_>, result: &m
                 let table = declaration.map(crate::manifest::Powers::table);
                 let launch = Launch::for_part(part, agent);
                 let mut run = inspector.run(package, agent);
-                if launch == Launch::Command
-                    && run == part::Run::On
+                if matches!(launch, Launch::Command | Launch::HeaderHelper)
+                    && run == part::Run::InstalledWrapped
                     && !installed.launcher.as_ref().is_some_and(|launcher| {
                         launcher.is_file()
                             && actual
@@ -390,17 +387,43 @@ pub(super) fn summarize(doctor: &Doctor<'_>, selected: &Selected<'_>, result: &m
                     run = part::Run::InstalledUnwrapped;
                 }
                 let status = part::state(inspector.capability, run, launch, table.as_ref());
-                let active = matches!(status.mode, PartMode::Enforced | PartMode::Partial);
+                let active = matches!(
+                    status.mode,
+                    PartMode::Enforced | PartMode::Partial | PartMode::HelperOnly
+                );
                 if active {
-                    hooks += usize::from(part.kind == PartKind::Hook);
-                    mcp += usize::from(part.kind == PartKind::Mcp);
+                    let id = || (package.name.clone(), part.id.clone());
+                    match part.kind {
+                        PartKind::Hook => {
+                            hooks.insert(id());
+                        }
+                        PartKind::Mcp if status.mode == PartMode::HelperOnly => {
+                            helpers.insert(id());
+                        }
+                        PartKind::Mcp => {
+                            mcp.insert(id());
+                        }
+                        _ => {}
+                    }
                 }
                 let id = sanitize::entry(&part.id);
-                if status.mode == PartMode::Partial && first_partial.is_none() {
-                    first_partial = Some((
-                        format!("{} {} `{id}`", package.name, part.kind.as_str()),
-                        status.clone(),
-                    ));
+                if first_partial.is_none()
+                    && active
+                    && let Some(table) = table.as_ref()
+                {
+                    let network = matches!(
+                        status.reason,
+                        Some(Reason::LinuxHostAllowlist | Reason::LinuxTcpUnavailable)
+                    );
+                    let truncate =
+                        !table.fs.write.is_empty() && status.not_enforced.contains(&"truncate");
+                    if network || truncate {
+                        first_partial = Some((
+                            format!("{} {} `{id}`", package.name, part.kind.as_str()),
+                            network,
+                            truncate,
+                        ));
+                    }
                 }
                 probe_failed |= status.reason == Some(Reason::ProbeFailed);
                 if doctor.json {
@@ -423,35 +446,42 @@ pub(super) fn summarize(doctor: &Doctor<'_>, selected: &Selected<'_>, result: &m
             }
         }
     }
-    if hooks + mcp != 0 {
+    if !hooks.is_empty() || !mcp.is_empty() || !helpers.is_empty() {
         let backend = backend_name(doctor, inspector.capability);
+        let mut counts = format!(
+            "{} and {}",
+            counted(hooks.len(), "hook"),
+            counted(mcp.len(), "MCP server")
+        );
+        if !helpers.is_empty() {
+            counts.push_str(&format!(
+                " and {}",
+                counted(helpers.len(), "MCP header helper")
+            ));
+        }
         result.findings.push(Finding::new(
             "sandbox_active",
             Severity::Note,
             None,
             Some(scope),
-            Diagnostic::warning(format!(
-                "sandbox: {} and {} run inside {backend}",
-                counted(hooks, "hook"),
-                counted(mcp, "MCP server")
-            )),
+            Diagnostic::warning(format!("sandbox: {counts} run inside {backend}")),
         ));
     }
-    if let Some((first, status)) = first_partial {
+    if let Some((first, network, truncate)) = first_partial {
         let backend = backend_name(doctor, inspector.capability);
-        result.findings.push(Finding::warning(
-            "sandbox_partial",
-            Some(scope),
+        let mut diagnostic =
             Diagnostic::warning(format!("sandbox: some limits are unavailable on {backend}"))
-                .cause(first)
-                .help(
-                    crate::output::sandbox::wording(&status, None)
-                        .into_iter()
-                        .skip(1)
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
-        ));
+                .cause(first);
+        if network {
+            diagnostic =
+                diagnostic.help("use a platform that enforces the network limits this part needs");
+        }
+        if truncate {
+            diagnostic = diagnostic.help("use Linux 6.2 or later with Landlock ABI 3 or newer to enforce file truncation limits");
+        }
+        result
+            .findings
+            .push(Finding::warning("sandbox_partial", Some(scope), diagnostic));
     }
     if inspector.disabled {
         result.findings.push(Finding::new(
@@ -528,29 +558,33 @@ fn observation_findings(
         &part::State,
     ),
 ) {
-    let mut add = |kind, item: &knacksack_index::code::Finding, blocked, activity| {
-        let (severity, effect) = if blocked {
-            (Severity::Note, "the sandbox blocks it")
-        } else {
-            (Severity::Problem, "the sandbox does not enforce this limit")
+    let mut add =
+        |kind, item: &knacksack_index::code::Finding, blocked, activity, blocked_effect| {
+            let (severity, effect) = if blocked {
+                (Severity::Note, blocked_effect)
+            } else {
+                (
+                    Severity::Problem,
+                    "The sandbox does not enforce this limit.",
+                )
+            };
+            result.findings.push(Finding::new(
+                "sandbox_observation",
+                severity,
+                Some(agent),
+                Some(scope),
+                Diagnostic::warning(format!(
+                    "sandbox: found {activity} outside the publisher's declaration. {effect}"
+                ))
+                .cause(format!(
+                    "{kind} `{}` in `{id}`, `{}` line {}",
+                    sanitize::entry(&item.name),
+                    sanitize::entry(&item.file),
+                    item.line
+                ))
+                .help("check with the publisher whether the part needs this access"),
+            ));
         };
-        result.findings.push(Finding::new(
-            "sandbox_observation",
-            severity,
-            Some(agent),
-            Some(scope),
-            Diagnostic::warning(format!(
-                "sandbox: found {activity} outside the publisher's declaration; {effect}"
-            ))
-            .cause(format!(
-                "{kind} `{}` in `{id}`, `{}` line {}",
-                sanitize::entry(&item.name),
-                sanitize::entry(&item.file),
-                item.line
-            ))
-            .help("check with the publisher whether the part needs this access"),
-        ));
-    };
     if table.net.is_empty()
         && let Some(host) = observed.hosts.first()
     {
@@ -559,6 +593,11 @@ fn observation_findings(
             host,
             !status.not_enforced.contains(&"net"),
             "a host",
+            if status.not_enforced.contains(&"udp") {
+                "The sandbox blocks TCP connections to it."
+            } else {
+                "The sandbox blocks it."
+            },
         );
     }
     let roots = declared_write_roots(doctor, scope, table);
@@ -573,6 +612,7 @@ fn observation_findings(
             write,
             !status.not_enforced.contains(&"fs") && !status.not_enforced.contains(&"truncate"),
             "a file write",
+            "The sandbox blocks it.",
         );
     }
 }
