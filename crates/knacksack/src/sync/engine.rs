@@ -190,8 +190,14 @@ impl SandboxSetup<'_> {
         Ok(launcher)
     }
 
-    fn refresh(&self) -> Result<(), AdapterError> {
-        self.launcher.as_ref().map_or(Ok(()), Launcher::refresh)
+    fn refresh(&self, repair_only: bool) -> Result<(), AdapterError> {
+        self.launcher.as_ref().map_or(Ok(()), |launcher| {
+            if repair_only {
+                launcher.repair_missing()
+            } else {
+                launcher.refresh()
+            }
+        })
     }
 
     fn probe(&mut self, env: &AgentEnv, supplied: Option<&dyn SandboxProbe>) -> Option<&str> {
@@ -200,10 +206,7 @@ impl SandboxSetup<'_> {
                 return probe.failure();
             }
             let launcher = self.launcher.as_ref().expect("configured wrapper");
-            match launcher.refresh() {
-                Ok(()) => LaunchProbe::run(&launcher.link, env).failure(),
-                Err(error) => Some(error.to_string()),
-            }
+            LaunchProbe::staged(launcher, env).failure()
         });
         failure.as_deref()
     }
@@ -412,7 +415,7 @@ impl Engine<'_> {
                     && self.session.grant_evidence_path().exists())
                 && !(request.trust && self.has_revoked_grants(&agents)?)
             {
-                sandbox.refresh().map_err(adapter_error)?;
+                sandbox.refresh(false).map_err(adapter_error)?;
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
                 return Ok(report);
@@ -892,7 +895,7 @@ impl Engine<'_> {
                     Diagnostic::warning("sandboxing is off for new or changed commands in this run")
                         .cause(crate::output::sanitize::text(reason).into_owned())
                         .help(format!(
-                            "{} from an environment that can start the sandbox. Existing wrapped commands keep their sandbox",
+                            "{} from an environment that can start the sandbox. Existing wrapped commands may fail to start in this environment",
                             retry(&self.session.scope)
                         )),
                 );
@@ -1166,7 +1169,7 @@ impl Engine<'_> {
                 recheck.check(Phase::BeforeApply, &targets)?,
             );
             if !matches!(sandbox.probe_failure, Some(Some(_))) {
-                sandbox.refresh().map_err(adapter_error)?;
+                sandbox.refresh(request.repair).map_err(adapter_error)?;
             }
             let written =
                 self.write_scope(&manifest_bytes, edited, &report.lock, changed, reviewed)?;
