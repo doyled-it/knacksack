@@ -574,11 +574,12 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     const BIN: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin";
     const GIT: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/git";
     const LIB: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/lib/libxcrun.dylib";
+    const BUILD: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/xcodebuild";
 
     struct Runtime;
     impl Resolver for Runtime {
         fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
-            [ROOT, BIN, GIT, LIB, "/usr/bin/git"]
+            [ROOT, BIN, GIT, LIB, BUILD, "/usr/bin/git"]
                 .contains(&path.to_str()?)
                 .then(|| path.to_owned())
         }
@@ -592,7 +593,7 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
         }
 
         fn is_regular_executable(&self, path: &Path) -> bool {
-            path == Path::new(GIT)
+            [Path::new(GIT), Path::new(BUILD)].contains(&path)
         }
 
         fn read_link(&self, _: &Path) -> Option<PathBuf> {
@@ -611,6 +612,7 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     .unwrap();
     assert_eq!(resolved.developer_dir.as_deref(), Some(Path::new(ROOT)));
     assert!(resolved.exec.contains(&PathBuf::from(GIT)));
+    assert!(resolved.exec.contains(&PathBuf::from(BUILD)));
     assert!(!resolved.exec.contains(&PathBuf::from(LIB)));
     assert!(
         !resolved

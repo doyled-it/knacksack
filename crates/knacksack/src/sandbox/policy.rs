@@ -530,6 +530,18 @@ fn developer_tools_at(
         .filter(|app| opens_root && app.extension() == Some(OsStr::new("app")))
         .filter(|app| root == app.join("Contents/Developer"))
         .map(|app| app.join("Contents/Info.plist"));
+    let xcodebuild = shim_bin.join("xcodebuild");
+    if bundle_info.is_some()
+        && let Some(resolved_xcodebuild) = canonical_executable(&xcodebuild, resolver)
+    {
+        // Full Xcode's libxcrun starts its bundled xcodebuild during tool lookup.
+        if resolved_xcodebuild != xcodebuild {
+            read_files.push(resolved_xcodebuild.clone());
+            exec.push(resolved_xcodebuild);
+        }
+        read_files.push(xcodebuild.clone());
+        exec.push(xcodebuild);
+    }
     read.push(bin);
     Some(DeveloperTools {
         root,

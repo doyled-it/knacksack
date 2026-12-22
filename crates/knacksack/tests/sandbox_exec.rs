@@ -378,7 +378,14 @@ mod macos {
             let bin = root.join("usr/bin");
             let xcrun = bin.join("xcrun");
             let libxcrun = root.join("usr/lib/libxcrun.dylib");
+            let xcodebuild = bin.join("xcodebuild");
             probe("/bin/ls", &[os("-ldO"), libxcrun.as_os_str()], |_| true, 1);
+            probe(
+                "/usr/bin/otool",
+                &[os("-L"), xcodebuild.as_os_str()],
+                |_| true,
+                100,
+            );
             probe(
                 "/usr/bin/stat",
                 &[os("-f"), os("%N %Sp %Su %f"), xcrun.as_os_str()],
