@@ -28,3 +28,22 @@ fn malformed_and_short_seeds_never_appear_in_diagnostics() {
         assert!(!error.to_string().contains(seed));
     }
 }
+
+#[test]
+fn accepts_ascii_whitespace_around_padded_base64() {
+    let encoded = " \tBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\r\n";
+    let signer = SecretSigner::from_base64("online", encoded).unwrap();
+    assert_eq!(
+        signer.public_key(),
+        Ed25519Signer::new("online", &[7; 32]).public_key()
+    );
+}
+
+#[test]
+fn rejects_a_seed_one_byte_too_long() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let encoded = STANDARD.encode([7; 33]);
+    let error = SecretSigner::from_base64("online", &encoded).unwrap_err();
+    assert_eq!(error, SignerError::WrongLength);
+    assert!(!format!("{error:?} {error}").contains(&encoded));
+}

@@ -7,14 +7,20 @@ pub struct SecretSigner(Ed25519Signer);
 
 impl SecretSigner {
     pub fn from_base64(key_id: impl Into<String>, seed_b64: &str) -> Result<Self, SignerError> {
-        let seed = STANDARD
-            .decode(seed_b64)
-            .map_err(|_| SignerError::InvalidBase64)?;
-        let seed: &[u8; 32] = seed
-            .as_slice()
-            .try_into()
-            .map_err(|_| SignerError::WrongLength)?;
-        Ok(Self(Ed25519Signer::new(key_id, seed)))
+        let mut seed = Vec::new();
+        let result = STANDARD
+            .decode_vec(seed_b64.trim_ascii(), &mut seed)
+            .map_err(|_| SignerError::InvalidBase64)
+            .and_then(|()| {
+                let bytes: &[u8; 32] = seed
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| SignerError::WrongLength)?;
+                Ok(Self(Ed25519Signer::new(key_id, bytes)))
+            });
+        seed.fill(0);
+        std::hint::black_box(&seed);
+        result
     }
 
     pub fn public_key(&self) -> [u8; 32] {
