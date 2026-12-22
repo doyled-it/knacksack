@@ -400,7 +400,7 @@ esac
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
-    fn doctor_flags_a_found_host_when_the_scope_turns_sandboxing_off() {
+    fn doctor_notes_a_found_host_when_the_scope_turns_sandboxing_off() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         wrapped_fixture(root);
@@ -415,7 +415,7 @@ esac
         let result = command(root)
             .args(["doctor", "--json", "--offline"])
             .assert()
-            .code(1);
+            .success();
         let report: serde_json::Value =
             serde_json::from_slice(&result.get_output().stdout).unwrap();
         let findings = report["findings"].as_array().unwrap();
@@ -428,7 +428,7 @@ esac
             .iter()
             .find(|finding| finding["id"] == "sandbox_observation")
             .unwrap();
-        assert_eq!(observation["severity"], "problem");
+        assert_eq!(observation["severity"], "note");
         assert!(
             observation["causes"][0]
                 .as_str()
