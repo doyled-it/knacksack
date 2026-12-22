@@ -9,6 +9,7 @@ scratch=$(mktemp -d "$scratch_base/test-deploy.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
 REAL_GIT=$(command -v git)
+REAL_DATE=$(command -v date)
 mkdir "$scratch/bin" "$scratch/home"
 KS_WRANGLER=$scratch/bin/wrangler
 KS_CURL=$scratch/bin/curl
@@ -17,7 +18,7 @@ KS_REGISTRY_HOST=example.org
 WRANGLER_LOG=$scratch/wrangler.log
 CURL_LOG=$scratch/curl.log
 TOOLS_LOG=$scratch/tools.log
-export REAL_GIT KS_WRANGLER KS_CURL KS_REGISTRY_TOOLS KS_REGISTRY_HOST WRANGLER_LOG CURL_LOG TOOLS_LOG
+export REAL_GIT REAL_DATE KS_WRANGLER KS_CURL KS_REGISTRY_TOOLS KS_REGISTRY_HOST WRANGLER_LOG CURL_LOG TOOLS_LOG
 HOME=$scratch/home
 PATH=$scratch/bin:$PATH
 export HOME PATH
@@ -26,12 +27,23 @@ unset KS_STAGING_PROVEN KS_REGISTRY_ROOT_KEYS KS_JQ
 cat > "$scratch/bin/git" <<'STUB'
 #!/bin/sh
 set -eu
-if [ "${1-}" = -C ]; then shift 2; fi
+if [ "${1-}" = -C ]; then
+    cd "$2"
+    shift 2
+fi
 case "$*" in
     'status --porcelain') printf '%s' "${DIRTY_TREE:-}" ;;
     'branch --show-current') printf '%s' "${TEST_BRANCH:-test-branch}" ;;
     'branch -r --contains HEAD') [ "${UNPUSHED:-0}" = 1 ] || echo origin/test-branch ;;
     'rev-parse HEAD') echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    'rev-parse --is-inside-work-tree')
+        if [ "$(pwd -P)" = "${BACKUP_TEST_DEST:-}" ]; then
+            # The suite must keep even successful backup fixtures inside scratch.
+            echo false
+        else
+            exec "$REAL_GIT" "$@"
+        fi
+        ;;
     *) exec "$REAL_GIT" "$@" ;;
 esac
 STUB
@@ -46,6 +58,14 @@ case "$*" in
         ;;
     'deploy --env '*) ;;
     'r2 object put '*) ;;
+    'r2 object get '*)
+        key=$4
+        if [ "${DO_BACKUP:-}" = previous ] && [ "${key##*/}" = "$(date -u +%Y-%m-%d).json" ]; then
+            exit 1
+        fi
+        while [ "$1" != --file ]; do shift; done
+        printf '%s\n' '{"holds":[],"pins":[]}' > "$2"
+        ;;
     'secret put KILL_SWITCH '*) test "$(cat)" = 1 ;;
     'secret delete KILL_SWITCH '*) ;;
     'r2 bucket create '*)
@@ -101,8 +121,17 @@ case "$1" in
             initial) [ -z "$format" ] || printf '404'; exit 22 ;;
             unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
             broken) [ -z "$format" ] || printf '503'; exit 22 ;;
+            file) body=$(cat "$PUBLIC_FILES/v1/keys.json") ;;
             *) body=$LIVE_KEYS ;;
         esac
+        ;;
+    https://example.org/v1/*)
+        key=${1#https://example.org/}
+        if [ "${CORRUPT_FILE:-}" = "$key" ]; then
+            body=corrupted
+        else
+            body=$(cat "$PUBLIC_FILES/$key")
+        fi
         ;;
     *) exit 99 ;;
 esac
@@ -125,7 +154,15 @@ case "${VERIFY_KEYS_EXIT:-0}" in
     *) exit 99 ;;
 esac
 STUB
-chmod +x "$scratch/bin/git" "$KS_WRANGLER" "$KS_CURL" "$KS_REGISTRY_TOOLS"
+cat > "$scratch/bin/date" <<'STUB'
+#!/bin/sh
+set -eu
+case "$*" in
+    '-u +%Y%m%dT%H%M%SZ') echo 20261221T121500Z ;;
+    *) exec "$REAL_DATE" "$@" ;;
+esac
+STUB
+chmod +x "$scratch/bin/git" "$scratch/bin/date" "$KS_WRANGLER" "$KS_CURL" "$KS_REGISTRY_TOOLS"
 
 cd "$scratch"
 clear_logs() {
@@ -293,3 +330,56 @@ kill_switch_cases() {
 }
 
 kill_switch_cases
+
+backup_cases() {
+    backup=$scripts/registry/backup.sh
+    PUBLIC_FILES=$scratch/public
+    BACKUP_TEST_DEST="$scratch/backup destination"
+    export PUBLIC_FILES BACKUP_TEST_DEST
+    mkdir -p "$PUBLIC_FILES/v1/p/owner" "$PUBLIC_FILES/v1/s" "$BACKUP_TEST_DEST"
+    pkg=v1/p/owner/package.jsonl
+    hint=v1/s/package.json
+    printf '%s\n' '{"package":"owner/package"}' > "$PUBLIC_FILES/$pkg"
+    printf '%s\n' '{"short":"package"}' > "$PUBLIC_FILES/$hint"
+    printf '%s\n' '{"serial":2}' > "$PUBLIC_FILES/v1/keys.json"
+    make_snapshot() {
+        pkg_hash=$(shasum -a 256 < "$PUBLIC_FILES/$pkg" | cut -d ' ' -f 1)
+        hint_hash=$(shasum -a 256 < "$PUBLIC_FILES/$hint" | cut -d ' ' -f 1)
+        pkg_len=$(wc -c < "$PUBLIC_FILES/$pkg" | tr -d ' ')
+        hint_len=$(wc -c < "$PUBLIC_FILES/$hint" | tr -d ' ')
+        printf '{"v":1,"files":{"%s":{"sha256":"%s","len":%s},"%s":{"sha256":"%s","len":%s}}}\n'             "$1" "$pkg_hash" "$pkg_len" "$hint" "$hint_hash" "$hint_len" > "$PUBLIC_FILES/v1/snapshot.json"
+        snapshot_hash=$(shasum -a 256 < "$PUBLIC_FILES/v1/snapshot.json" | cut -d ' ' -f 1)
+        printf '{"snapshot_digest":"sha256:%s"}\n' "$snapshot_hash" > "$PUBLIC_FILES/v1/meta.json"
+    }
+    make_snapshot "$pkg"
+    clear_logs
+    reject 'inside a Git work tree' sh "$backup" staging "$scratch/inside-git"
+    test ! -e "$scratch/inside-git"
+    test ! -s "$CURL_LOG"
+
+    output=$BACKUP_TEST_DEST/staging-20261221T121500Z
+    LIVE_KEYS='file' CORRUPT_FILE=$pkg reject 'SHA-256 mismatch'         sh "$backup" staging "$BACKUP_TEST_DEST" --date 2026-12-21
+    test ! -e "$output"
+    test ! -s "$WRANGLER_LOG"
+    make_snapshot 'v1/p/../../escaped'
+    LIVE_KEYS='file' reject 'invalid snapshot entries' sh "$backup" staging "$BACKUP_TEST_DEST"
+    test ! -e "$output"
+    test ! -s "$WRANGLER_LOG"
+
+    make_snapshot "$pkg"
+    LIVE_KEYS='file' sh "$backup" staging "$BACKUP_TEST_DEST" --date 2026-12-21 > result
+    for key in "$pkg" "$hint" v1/meta.json v1/snapshot.json v1/keys.json; do
+        diff -u "$PUBLIC_FILES/$key" "$output/$key"
+    done
+    test -f "$output/_state/2026-12-21.json"
+    grep -F 'r2 object get knacksack-registry-staging/_state/2026-12-21.json --remote' "$WRANGLER_LOG"
+    reject 'Backup destination exists' sh "$backup" staging "$BACKUP_TEST_DEST"
+
+    clear_logs
+    LIVE_KEYS='file' DO_BACKUP=previous sh "$backup" production "$BACKUP_TEST_DEST" > result
+    test "$(wc -l < "$WRANGLER_LOG" | tr -d ' ')" -eq 2
+    grep -F 'r2 object get knacksack-registry-production/_state/' "$WRANGLER_LOG"
+    reject 'date must be YYYY-MM-DD' sh "$backup" staging "$BACKUP_TEST_DEST" --date '../2026-12-21'
+}
+
+backup_cases
