@@ -32,4 +32,5 @@
 # Background
 
 - [How knacksack works](concepts.md)
+- [How knacksack sandboxes plugin commands](sandbox.md)
 - [Dependency resolution](resolution.md)

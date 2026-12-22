@@ -226,3 +226,11 @@ table css: ok
 html: ok
 layout: ok
 ```
+
+## Sandbox explanation page
+
+The headless Chrome layout check passed at 390 and 820 px. Visual inspection
+of the sandbox page at 390, 820 and 1280 px in the dark theme confirmed that
+the introductory text wraps inside the content area. The site shows the
+sidebar entry under Background on desktop and collapses the sidebar at phone
+and tablet widths. The docs script tests passed all 50 cases.

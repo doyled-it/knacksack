@@ -326,8 +326,10 @@ with `Not declared.` If only some parts have declarations, the review shows
 those declarations beside their capability rows and lists the missing ones
 under **What the code does**. An empty declaration says `declares nothing`,
 as it does in `ks info` and `ks why`.
-For declared powers, each statement starts with `The publisher says` and
-ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
+For declared powers, the review attributes each statement to the publisher.
+It follows the declarations with the limits knacksack can apply for each part
+on this computer. Use `-v` to list the declared entries. See
+[platform restrictions](sandbox.md#what-each-platform-enforces).
 The review says `ks cannot verify this code.` and shows any findings from the available package code with file and line references, then summarizes places `ks` could not follow.
 
 When sync or add needs only local confirmation, it shows a compact review if
@@ -425,6 +427,7 @@ includes `approved` and these fields.
 | --- | --- |
 | `history.changed.reason` | `changed`, `definition_changed`, `code_changed`, `code_and_definition_changed`, `powers_changed`, or `older_digest_format`. |
 | `history.changed.powers_changed` | Boolean that reports a change to declared powers, including alongside an executable change. |
+| `sandbox` | Platform and launcher status for the executable part. See [sandbox JSON](sandbox.md#reading-json). |
 
 Use `ks sync --trust` to accept all listed parts in an unattended run.
 `--trust` never skips parts.
