@@ -192,7 +192,7 @@ fn reads_through_const_path_joins_report_findings() {
 }
 
 #[test]
-fn python_stdio_handlers_and_read_only_hooks_yield_no_findings() {
+fn python_stdio_handlers_and_read_only_hooks_list_only_the_launcher() {
     for (source, is_server) in [
         (
             r#"from mcp.server.fastmcp import FastMCP
@@ -315,7 +315,12 @@ print(json.dumps({"title": title}, indent=2 if options.pretty else None))
         ),
     ] {
         let got = python_part(source, is_server);
-        common::assert_no_findings(&got);
+        let definition = if is_server {
+            ".mcp.json"
+        } else {
+            "hooks/hooks.json"
+        };
+        common::assert_only_launcher(&got, "python3", definition, 1);
     }
 }
 

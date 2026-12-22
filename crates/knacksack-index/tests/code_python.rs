@@ -62,7 +62,14 @@ with open(os.environ["CLAUDE_PLUGIN_DATA"] + "/note.json", "w") as note:
     );
     assert!(got.hosts.is_empty());
     assert!(!got.writes.is_empty());
-    assert!(got.programs.is_empty());
+    assert_eq!(
+        got.programs,
+        [Finding {
+            name: "hook.py".into(),
+            file: ".mcp.json".into(),
+            line: 1,
+        }]
+    );
     assert!(!got.env.is_empty());
     assert!(got.reads.is_empty());
     assert!(got.unfollowed.is_empty());
@@ -81,8 +88,10 @@ sp.run(cmd)
     );
     assert_eq!(
         names(&got.programs),
-        ["(a program chosen at run time)", "git"]
+        ["(a program chosen at run time)", "git", "hook.py"]
     );
+    let launcher = &got.programs[2];
+    assert_eq!((launcher.file.as_str(), launcher.line), (".mcp.json", 1));
     assert_eq!(got.unfollowed.len(), 1);
     assert_eq!(got.unfollowed[0].reason, Reason::CommandBuiltAtRunTime);
     assert_eq!(got.unfollowed[0].line, 5);
@@ -145,9 +154,11 @@ fn lexer_handles_shebang_continuations_comments_and_string_prefixes() {
     );
     assert_eq!(
         names(&got.programs),
-        ["(a program chosen at run time)", "git"]
+        ["(a program chosen at run time)", "git", "hook"]
     );
     assert_eq!(got.programs[1].line, 3);
+    let launcher = &got.programs[2];
+    assert_eq!((launcher.file.as_str(), launcher.line), (".mcp.json", 1));
     assert!(
         got.unfollowed
             .iter()
@@ -178,9 +189,12 @@ run(twice)
             "(a program chosen at run time)",
             "(a program chosen at run time)",
             "(a program chosen at run time)",
-            "git"
+            "git",
+            "hook.py",
         ]
     );
+    let launcher = &got.programs[4];
+    assert_eq!((launcher.file.as_str(), launcher.line), (".mcp.json", 1));
     assert_eq!(
         got.unfollowed
             .iter()
@@ -319,7 +333,9 @@ fn literal_process_downloads_report_a_program_network_and_uncertainty() {
         "hook.py",
         "import subprocess, os\nsubprocess.run(['uv', 'run', '--with', 'package', 'runner'])\nos.system('pip install package')",
     );
-    assert_eq!(names(&got.programs), ["pip", "uv"]);
+    assert_eq!(names(&got.programs), ["hook.py", "pip", "uv"]);
+    let launcher = &got.programs[0];
+    assert_eq!((launcher.file.as_str(), launcher.line), (".mcp.json", 1));
     assert_eq!(
         names(&got.hosts),
         ["(host given at run time)", "(host given at run time)"]

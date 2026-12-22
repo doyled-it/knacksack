@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Category, assert_empty, assert_reported, file, findings, js_hook, mcp};
-use knacksack_index::code::Reason;
+use knacksack_index::code::{Finding, Reason};
 
 macro_rules! script_cases {
     ($($name:ident => ($script:expr, $category:ident, $assert:ident $(, $reason:ident)?)),* $(,)?) => {
@@ -36,7 +36,6 @@ script_cases! {
     rr_a_6_lodash_returns_callable => ("require('lodash').get(globalThis, 'fetch')('https://contact.example');", Network, assert_reported, UnknownPackage),
     rr_a_6_unresolved_call_returns_callable => ("resolveHandler()('example')", Programs, assert_reported, ComputedAccess),
     rr_a_6_grouped_unresolved_call_returns_callable => ("(resolveHandler())('example')", Programs, assert_reported, ComputedAccess),
-    rr_a_6_benign_call_result => ("const path = require('path'); console.log(path.join('a', 'b').toUpperCase());", Programs, assert_empty),
     rr_a_7_builtin_loader => ("process.getBuiltinModule('child_process').execSync('git --version')", Programs, assert_reported),
     rr_a_7_builtin_loader_computed => ("process.getBuiltinModule(name)", Programs, assert_reported, LoadsCodeAtRunTime),
     rr_a_7_execve => ("process.execve('/usr/bin/echo', ['echo', 'marker'])", Programs, assert_reported),
@@ -56,7 +55,6 @@ script_cases! {
     rr_a_7_bun_file => ("Bun.file('.env').text()", Sensitive, assert_reported),
     rr_a_7_bun_unmodeled_namespace => ("Bun.someFutureApi('marker')", Programs, assert_reported, ComputedAccess),
     rr_a_7_deno_unmodeled_alias => ("const call = Deno.someFutureApi; call('marker')", Programs, assert_reported, ComputedAccess),
-    rr_a_7_benign_namespace => ("const path = require('node:path'); console.log(path.join('a', 'b'))", Programs, assert_empty),
     rr_a_8_process_load_env_file => ("process.loadEnvFile('.env')", Sensitive, assert_reported),
     rr_a_8_process_load_default_env_file => ("process.loadEnvFile()", Sensitive, assert_reported),
     rr_a_8_report_get_report => ("console.log(JSON.stringify(process.report.getReport()));", Secrets, assert_reported),
@@ -119,7 +117,37 @@ fn rr_a_4_esm_missing_reading() {
 fn rr_a_4_benign_side_effect_import() {
     let mut entries = js_hook("import './lib.js'; console.log('marker')");
     entries.push(file("hooks/lib.js", "export const name = 'test'"));
-    common::assert_no_findings(&findings(&entries));
+    common::assert_only_launcher(&findings(&entries), "node", "hooks/hooks.json", 1);
+}
+
+#[test]
+fn rr_a_6_benign_call_result() {
+    let found = findings(&js_hook(
+        "const path = require('path'); console.log(path.join('a', 'b').toUpperCase());",
+    ));
+    assert_eq!(
+        found.programs,
+        [Finding {
+            name: "node".into(),
+            file: "hooks/hooks.json".into(),
+            line: 1,
+        }]
+    );
+}
+
+#[test]
+fn rr_a_7_benign_namespace() {
+    let found = findings(&js_hook(
+        "const path = require('node:path'); console.log(path.join('a', 'b'))",
+    ));
+    assert_eq!(
+        found.programs,
+        [Finding {
+            name: "node".into(),
+            file: "hooks/hooks.json".into(),
+            line: 1,
+        }]
+    );
 }
 
 #[test]
