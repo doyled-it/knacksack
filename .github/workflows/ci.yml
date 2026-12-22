@@ -175,7 +175,7 @@ jobs:
         run: |
           actionlint
           actionlint docs/registry-mirror/.github/workflows/mirror.yml
-          shellcheck scripts/*.sh scripts/registry/mirror-check.sh
+          shellcheck -x scripts/*.sh scripts/registry/*.sh
       - name: Test the registry mirror workflow template
         run: ruby scripts/test-registry-mirror-workflow.rb
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
