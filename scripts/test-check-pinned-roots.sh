@@ -129,3 +129,26 @@ reject 'expected one ordered BEGIN PINNED and END PINNED marker pair'
 accept
 
 printf 'Verified %s pinned root fixtures\n' "$cases"
+
+cat > "$scratch/cargo" <<'MOCK'
+#!/bin/sh
+test "$KS_REQUIRE_RELEASE_PINS" = 1 || exit 2
+printf '%s\n' "$CARGO_TEST_SUMMARY"
+exit "${CARGO_TEST_STATUS:-0}"
+MOCK
+chmod +x "$scratch/cargo"
+
+one_test='test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'
+zero_tests='test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'
+
+PATH="$scratch:$PATH" CARGO_TEST_SUMMARY="$one_test" sh scripts/check-compiled-registry-pins.sh > /dev/null
+if output=$(PATH="$scratch:$PATH" CARGO_TEST_SUMMARY="$zero_tests" sh scripts/check-compiled-registry-pins.sh 2>&1); then
+    printf 'accepted a release with no compiled-pin test result\n' >&2
+    exit 1
+fi
+printf '%s\n' "$output" | grep -Fqx 'error: expected exactly one passing compiled registry pin test'
+if PATH="$scratch:$PATH" CARGO_TEST_SUMMARY="$one_test" CARGO_TEST_STATUS=101 sh scripts/check-compiled-registry-pins.sh > /dev/null; then
+    printf 'accepted a failed compiled-pin test command\n' >&2
+    exit 1
+fi
+printf 'Verified 3 compiled-pin test runner fixtures\n'
