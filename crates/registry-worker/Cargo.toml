@@ -10,8 +10,10 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+[dependencies]
 registry-service = { path = "../registry-service" }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 worker.workspace = true
 
 [lints]

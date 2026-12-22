@@ -1,10 +1,13 @@
-#![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub mod store;
 
-use registry_service::config::ServiceConfig;
-use worker::{Context, Env, Error, Request, Response, Result, event};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod entry {
+    use registry_service::config::ServiceConfig;
+    use worker::{Context, Env, Error, Request, Response, Result, event};
 
-#[event(fetch)]
-async fn fetch(_request: Request, _env: Env, _context: Context) -> Result<Response> {
-    ServiceConfig::parse("").map_err(|error| Error::RustError(error.to_string()))?;
-    Response::ok("ok")
+    #[event(fetch)]
+    async fn fetch(_request: Request, _env: Env, _context: Context) -> Result<Response> {
+        ServiceConfig::parse("").map_err(|error| Error::RustError(error.to_string()))?;
+        Response::ok("ok")
+    }
 }

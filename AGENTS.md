@@ -69,6 +69,7 @@ cargo test --workspace --locked
 - Load GitHub OIDC keys from the trusted GitHub adapter. Keep raw tokens out of proofs and errors. Use the repository owner's immutable GitHub IDs for both authentication methods.
 - Recheck the recorded package IDs and pinned workflow during publishing. Assign the record timestamp at the actual index write, including after a hold. Keep executable selection aligned with the sandbox and registry client before deploying.
 - Run one index writer against a store. Use conditional writes and commit meta last. If a write partially succeeds, freeze the writer and repair the store before unfreezing it.
+- In `crates/registry-worker`, compile and test adapter logic natively with fake backends and keep platform calls gated to Wasm. Use unquoted R2 ETags for write preconditions and follow truncated list cursors.
 - Keep workflows, replay IDs, holds and counters in private state. Verify operator signatures before applying a mutation. Recheck the package identity and workflow when releasing a hold.
 - Pin OIDC workflows by repository and workflow file path across tag changes. Require device tokens issued to the registry OAuth app. Use the index writer's event serializer to enforce the package line limit.
 - Open the registry writer with the service configuration to check consistency at startup. Bind operator signatures to the deployment, require the transfer threshold for redaction, and keep quota refunds in the original counter window.
