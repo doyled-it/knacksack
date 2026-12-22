@@ -2,7 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, Read, Write},
     net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -356,29 +356,45 @@ fn record_denial(dir: &Path, part: &str, host: &str, port: u16) -> io::Result<()
         return Ok(());
     }
 
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(dir.join("denials.lock"))?;
+    let lock = open_denial_file(&dir.join("denials.lock"))?;
     lock.lock()?;
     let path = dir.join("denials.jsonl");
-    let open = || {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&path)
-    };
-    let mut log = open()?;
+    let mut log = open_denial_file(&path)?;
     if log.metadata()?.len() + line.len() as u64 > LOG_LIMIT {
         fs::rename(&path, dir.join("denials.jsonl.1"))?;
-        log = open()?;
+        log = open_denial_file(&path)?;
     }
     // One append under a lock shared by every supervisor using this state directory.
     if log.write(line.as_bytes())? != line.len() {
         return Err(io::ErrorKind::WriteZero.into());
     }
     Ok(())
+}
+
+fn open_denial_file(path: &Path) -> io::Result<File> {
+    let invalid = || io::Error::other("denial log files must be regular files with mode 0600");
+    let mut options = OpenOptions::new();
+    options.append(true).mode(0o600);
+    let (file, existing) = match options.clone().create_new(true).open(path) {
+        Ok(file) => (file, None),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(path)?;
+            if !metadata.is_file() || metadata.mode() & 0o7777 != 0o600 {
+                return Err(invalid());
+            }
+            (options.open(path)?, Some(metadata))
+        }
+        Err(error) => return Err(error),
+    };
+    let opened = file.metadata()?;
+    let current = fs::symlink_metadata(path)?;
+    if !opened.is_file()
+        || !current.is_file()
+        || (current.dev(), current.ino()) != (opened.dev(), opened.ino())
+        || opened.mode() & 0o7777 != 0o600
+        || existing.is_some_and(|prior| (prior.dev(), prior.ino()) != (opened.dev(), opened.ino()))
+    {
+        return Err(invalid());
+    }
+    Ok(file)
 }

@@ -107,6 +107,7 @@ fn rotates_the_log_at_its_size_limit() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("denials.jsonl");
     fs::write(&log, vec![b'x'; LOG_LIMIT as usize]).unwrap();
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
     record_denial(dir.path(), "part", "example.org", 443).unwrap();
     assert_eq!(
         fs::metadata(dir.path().join("denials.jsonl.1"))
@@ -285,5 +286,58 @@ fn reserves_the_same_port_on_ipv6_loopback() {
     assert_eq!(
         TcpListener::bind(address).unwrap_err().kind(),
         io::ErrorKind::AddrInUse,
+    );
+}
+
+#[test]
+fn denial_log_rejects_symlinks_and_insecure_modes() {
+    use std::os::unix::fs::symlink;
+
+    for name in ["denials.jsonl", "denials.lock"] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("untouched");
+        symlink(&target, dir.path().join(name)).unwrap();
+        assert!(
+            record_denial(dir.path(), "part", "example.org", 80).is_err(),
+            "{name}"
+        );
+        assert!(!target.exists(), "{name}");
+    }
+    for name in ["denials.jsonl", "denials.lock"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        fs::write(&path, "original").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(
+            record_denial(dir.path(), "part", "example.org", 80).is_err(),
+            "{name}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        if name == "denials.lock" {
+            assert!(!dir.path().join("denials.jsonl").exists());
+        }
+    }
+}
+
+#[test]
+fn concurrent_first_denials_are_all_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let start = std::sync::Barrier::new(16);
+    thread::scope(|scope| {
+        for _ in 0..16 {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                record_denial(path, "fixture", "example.org", 80).unwrap();
+            });
+        }
+    });
+    assert_eq!(
+        fs::read_to_string(path.join("denials.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        16
     );
 }
