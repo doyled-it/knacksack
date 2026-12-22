@@ -220,8 +220,10 @@ When the package tree verifies, `ks why` shows findings below the executable
 parts and their declared powers. Parts with matching findings share a block.
 Use `-v` to see every finding and each location the reader could not follow.
 With `--json`, `executables` lists `{kind, id, path, code}` entries for the
-queried package. `code` uses the [local info format](#ks-info). The
-`executables` field is omitted when the command only has the lock.
+parts a targeted agent loads in the queried package. `code` uses the
+[local info format](#ks-info). JSON omits `executables` when only the lock
+is available or a loader cannot be read. Text output warns when a loader
+cannot be read.
 
 For a folder marketplace outside the project, the `marketplace folder:` line shows the declared path and its resolved absolute path. With `--json`, the `marketplace_folder` object contains `declared` and `resolved`.
 
@@ -339,7 +341,7 @@ for each part.
 | `path` | Definition file path, or null when only the lock is available. |
 | `agents` | Names of the targeted agents that can run the part. |
 | `ignored_reason` | Reason the targeted agents do not run the part, or null. |
-| `code` | Full code findings for a runnable part, or null when the part is ignored or only the lock is available. |
+| `code` | Full code findings for a runnable part. Null for a lock-only entry or when no targeted agent loads the part, including a hook event that Codex does not load when Codex is the only target. |
 
 The `code` object has `hosts`, `programs`, `writes`, `env`, and `reads`
 lists of `{name, file, line}` observations, and `unfollowed` entries of

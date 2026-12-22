@@ -3883,6 +3883,22 @@ fn local_info_explains_a_hook_event_that_the_targeted_agent_ignores() {
             "  hook: post_tool_use_failure (hooks/hooks.json): not run; Codex does not load this",
         ))
         .stdout(contains("What it can do").not());
+    let output = command(root)
+        .args(["info", "--local", "demo", "--json"])
+        .assert()
+        .success();
+    let document: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let part = &document["package"]["executables"][0];
+    assert_eq!(part["agents"], serde_json::json!(["codex"]));
+    assert_eq!(part.get("ignored_reason"), Some(&serde_json::Value::Null));
+    assert_eq!(part.get("code"), Some(&serde_json::Value::Null));
+
+    let output = command(root)
+        .args(["why", "demo", "--json"])
+        .assert()
+        .success();
+    let document: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(document["executables"], serde_json::json!([]));
 }
 
 #[test]
@@ -4462,6 +4478,13 @@ fn queries_report_invalid_executable_loaders() {
     let root = dir.path();
     review_fixture(root, &[(".lsp.json", "{", "", "")]);
     assert_query_discovery_error(root, ".lsp.json", "EOF while parsing an object");
+    let output = command(root)
+        .args(["why", "demo", "--json"])
+        .assert()
+        .success()
+        .stderr("");
+    let document: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert!(document.get("executables").is_none());
 }
 
 #[cfg(unix)]

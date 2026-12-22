@@ -705,12 +705,13 @@ pub(crate) fn review_sections(
     sections
 }
 
-/// Describe a verified tree using the locked targets, independently of local installs.
+/// Whether an agent loads this part, including support for its hook event.
 pub(crate) fn locked_part_runs_on(part: &ExecPart, agent: Agent) -> bool {
     crate::executable::runs(agent, part.source) == crate::executable::Runs::Yes
         && (agent != Agent::Codex || unsupported_codex_hook_event(part).is_none())
 }
 
+/// Describe a verified tree using the locked targets, independently of local installs.
 pub(crate) fn locked_review_sections(
     theme: &Theme,
     package: &LockedPackage,
