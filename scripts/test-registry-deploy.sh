@@ -46,6 +46,8 @@ case "$*" in
         ;;
     'deploy --env '*) ;;
     'r2 object put '*) ;;
+    'secret put KILL_SWITCH '*) test "$(cat)" = 1 ;;
+    'secret delete KILL_SWITCH '*) ;;
     'r2 bucket create '*)
         case "${BUCKET_RESULT:-created}" in
             exists) echo 'The bucket already exists. [code: 10004]' >&2; exit 1 ;;
@@ -70,6 +72,7 @@ out=
 format=
 while [ "$#" -gt 1 ]; do
     case "$1" in
+        -f*) fail_http=true ;;
         -o) out=$2; shift ;;
         -w) format=$2; shift ;;
     esac
@@ -77,9 +80,11 @@ while [ "$#" -gt 1 ]; do
 done
 case "$1" in
     https://example.org/v1/health)
+        code=200
         case "${HEALTH:-healthy}" in
             unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
             http-error) [ -z "$format" ] || printf '503'; exit 22 ;;
+            frozen-http) code=503; body='{"frozen":true,"kill_switch":true}' ;;
             frozen) body='{"frozen":true,"kill_switch":true,"last_cron_failure_at":null}' ;;
             recent)
                 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -102,7 +107,8 @@ case "$1" in
     *) exit 99 ;;
 esac
 if [ -n "$out" ]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
-[ -z "$format" ] || printf '200'
+[ -z "$format" ] || printf '%s' "${code:-200}"
+[ "${code:-200}" -lt 400 ] || [ "${fail_http:-false}" = false ] || exit 22
 STUB
 cat > "$KS_REGISTRY_TOOLS" <<'STUB'
 #!/bin/sh
@@ -266,3 +272,24 @@ publish_keys_cases() {
 }
 
 publish_keys_cases
+
+kill_switch_cases() {
+    kill_switch=$scripts/registry/kill-switch.sh
+    clear_logs
+    sh "$kill_switch" status staging > result
+    grep -F 'Publishes are enabled.' result
+    HEALTH=frozen-http sh "$kill_switch" status staging > result
+    grep -F 'Publishes are paused.' result
+    HEALTH=unreachable reject 'could not read registry health' sh "$kill_switch" status staging
+    test ! -s "$WRANGLER_LOG"
+
+    printf 'production\n' | reject 'type staging to continue' sh "$kill_switch" on staging
+    reject 'type staging to continue' sh "$kill_switch" off staging < /dev/null
+    test ! -s "$WRANGLER_LOG"
+    printf 'staging\n' | sh "$kill_switch" on staging > result
+    printf 'production\n' | sh "$kill_switch" off production > result
+    printf '%s\n' 'secret put KILL_SWITCH --env staging' 'secret delete KILL_SWITCH --env production' > expected
+    diff -u expected "$WRANGLER_LOG"
+}
+
+kill_switch_cases

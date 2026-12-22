@@ -10,14 +10,14 @@
       "workers_dev": false,
       "preview_urls": false,
       // Enable the custom domain only at launch.
-      // "routes": [{"pattern": "registry-staging.knacksack.doyled-it.com", "custom_domain": true}],
+      // "routes": [{"pattern": "registry-staging.example.org", "custom_domain": true}],
       "r2_buckets": [{"binding": "INDEX", "bucket_name": "knacksack-registry-staging"}],
       "durable_objects": {"bindings": [{"name": "WRITER", "class_name": "Writer"}]},
       "migrations": [{"tag": "v1", "new_sqlite_classes": ["Writer"]}],
       "triggers": {"crons": ["0 4 * * *", "17 * * * *"]},
       // Alerts depend on the mirror job. Keep maintenance logs without request invocation logs.
       "observability": {"enabled": true, "head_sampling_rate": 1, "logs": {"enabled": true, "invocation_logs": false}},
-      // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put.
+      // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put. KILL_SWITCH is an optional secret.
       "vars": {
         "ENVIRONMENT": "staging",
         "ONLINE_KEY_ID": "UNSET",
@@ -34,14 +34,14 @@
       "workers_dev": false,
       "preview_urls": false,
       // Enable the custom domain only at launch.
-      // "routes": [{"pattern": "registry.knacksack.doyled-it.com", "custom_domain": true}],
+      // "routes": [{"pattern": "registry.example.org", "custom_domain": true}],
       "r2_buckets": [{"binding": "INDEX", "bucket_name": "knacksack-registry-production"}],
       "durable_objects": {"bindings": [{"name": "WRITER", "class_name": "Writer"}]},
       "migrations": [{"tag": "v1", "new_sqlite_classes": ["Writer"]}],
       "triggers": {"crons": ["0 4 * * *", "17 * * * *"]},
       // Alerts depend on the mirror job. Keep maintenance logs without request invocation logs.
       "observability": {"enabled": true, "head_sampling_rate": 1, "logs": {"enabled": true, "invocation_logs": false}},
-      // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put.
+      // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put. KILL_SWITCH is an optional secret.
       "vars": {
         "ENVIRONMENT": "production",
         "ONLINE_KEY_ID": "UNSET",

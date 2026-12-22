@@ -24,7 +24,7 @@ use crate::{
     config::{ConfigError, load_hosted},
     github::{FetchGitHub, WorkerHttp},
     http_response::{bounded_publish_body, error, method_not_allowed, not_found, service_response},
-    maintenance::{BACKUP_PREFIX, CronRuns, old_backups, resign_due},
+    maintenance::{BACKUP_PREFIX, CronFailure, CronRuns, old_backups, resign_due, writer_health},
     pages::configured_contact_domain,
     router::{Route, forward_method, route},
     signer::SecretSigner,
@@ -41,6 +41,7 @@ type Registry = Service<
     FetchGitHub<WorkerHttp>,
     DoState<Storage, JsClock>,
 >;
+const LAST_CRON_FAILURE: &str = "last_cron_failure";
 const HOURLY_RUNNING: &str = "hourly_running";
 const DAILY_RUNNING: &str = "daily_running";
 
@@ -95,6 +96,7 @@ impl DurableObject for Writer {
             });
         }
         match route(&method, &path) {
+            Route::Forward if path == "/v1/health" => runtime.health().await,
             Route::Forward => serve(&runtime.service, request, method, path).await,
             Route::MethodNotAllowed => {
                 method_not_allowed(forward_method(&path).unwrap_or("GET, HEAD"))
@@ -199,11 +201,14 @@ impl Runtime {
             .with_api_token(api_token)
             .with_oauth_app(oauth_id, oauth_secret);
 
+        if let Ok(Some(kind)) = cron_storage.get::<String>(LAST_CRON_FAILURE).await {
+            // Older deployments stored a kind without a time. Treat it as recent once.
+            let _ = store_cron_failure(&cron_storage, &kind).await;
+        }
         for key in [HOURLY_RUNNING, DAILY_RUNNING] {
             if cron_storage.get::<bool>(key).await.ok().flatten() == Some(true) {
                 console_log!("cron failure_kind=cron_interrupted");
-                if cron_storage
-                    .put("last_cron_failure", "cron_interrupted")
+                if store_cron_failure(&cron_storage, "cron_interrupted")
                     .await
                     .is_ok()
                 {
@@ -238,6 +243,18 @@ impl Runtime {
         result.map_err(|error| error.kind)
     }
 
+    async fn health(&self) -> Result<Response> {
+        let failure = self.cron_storage.get(LAST_CRON_FAILURE).await?;
+        let writer = self.service.writer();
+        let (status, body) = writer_health(
+            writer.is_frozen(),
+            writer.last_consistency(),
+            self.paused,
+            failure.as_ref(),
+        );
+        Ok(Response::from_json(&body)?.with_status(status))
+    }
+
     async fn status(&self) -> Result<Response> {
         let writer = self.service.writer();
         Response::from_json(&WriterStatus {
@@ -267,21 +284,17 @@ impl Runtime {
                 .flatten(),
             last_cron_failure: self
                 .cron_storage
-                .get("last_cron_failure")
+                .get::<CronFailure>(LAST_CRON_FAILURE)
                 .await
                 .ok()
-                .flatten(),
+                .flatten()
+                .map(|failure| failure.kind),
         })
     }
 
     async fn record_failure(&self, kind: &'static str) {
         console_log!("cron failure_kind={}", kind);
-        if self
-            .cron_storage
-            .put("last_cron_failure", kind)
-            .await
-            .is_err()
-        {
+        if store_cron_failure(&self.cron_storage, kind).await.is_err() {
             console_log!("cron failure_kind=status_write_failed");
         }
     }
@@ -460,6 +473,18 @@ impl Runtime {
         }
         Ok((old.len(), bytes.skipped_pins, bytes.skipped_holds))
     }
+}
+
+async fn store_cron_failure(storage: &Storage, kind: &str) -> Result<()> {
+    storage
+        .put(
+            LAST_CRON_FAILURE,
+            CronFailure {
+                kind: kind.into(),
+                at: JsClock.now(),
+            },
+        )
+        .await
 }
 
 async fn serve(

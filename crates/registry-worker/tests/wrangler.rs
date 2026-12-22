@@ -65,7 +65,12 @@ fn wrangler_declares_the_same_bindings_and_cron_jobs_in_both_environments() {
             serde_json::json!(expected_crons)
         );
         let vars = config["vars"].as_object().unwrap();
-        for key in ["ONLINE_KEY_SEED", "GITHUB_API_TOKEN", "OAUTH_CLIENT_SECRET"] {
+        for key in [
+            "ONLINE_KEY_SEED",
+            "GITHUB_API_TOKEN",
+            "OAUTH_CLIENT_SECRET",
+            "KILL_SWITCH",
+        ] {
             assert!(!vars.contains_key(key));
         }
         let overlay = vars["SERVICE_CONFIG_OVERLAY"].as_str().unwrap();

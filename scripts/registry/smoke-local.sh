@@ -221,6 +221,8 @@ grep -q 'keys_unavailable' "$run/body" || fail 'status is missing the persisted 
 stop
 printf 'KILL_SWITCH=invalid-smoke-value\n' >> "$run/.dev.vars.staging"
 start paused 2
+request GET /v1/health 200
+jq -e '.kill_switch == true and (.last_cron_failure_at | type) == "string"'     "$run/body" >/dev/null || fail 'health is missing the kill switch or cron failure time'
 for action in publish yank unyank; do
     request POST "/v1/$action" 503 --header 'Content-Type: application/json' \
         --header 'Authorization: Bearer unverified' --data "$publish"
