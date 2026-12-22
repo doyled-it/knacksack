@@ -184,16 +184,6 @@ impl Policy {
             validate_rooted_path(&path)?;
             exec.push(path);
         }
-        if os == Os::Macos
-            && (std::iter::once(original_program)
-                .chain(table.exec.iter().map(String::as_str))
-                .any(|program| matches!(program, "sh" | "bash" | "/bin/sh" | "/bin/bash"))
-                || exec
-                    .iter()
-                    .any(|path| path == Path::new("/bin/sh") || path == Path::new("/bin/bash")))
-        {
-            exec.extend(["/bin/sh", "/bin/bash"].map(PathBuf::from));
-        }
         for path in &exec {
             if let Some(prefix) = install_prefix(path, &home, &canonical_home)
                 && prefix.parent().is_some()
@@ -217,6 +207,15 @@ impl Policy {
                 exec.extend(tools.exec);
                 read.extend(tools.read);
                 read_files.extend(tools.read_files);
+            }
+            if std::iter::once(original_program)
+                .chain(table.exec.iter().map(String::as_str))
+                .any(|program| matches!(program, "sh" | "bash" | "/bin/sh" | "/bin/bash"))
+                || exec
+                    .iter()
+                    .any(|path| path == Path::new("/bin/sh") || path == Path::new("/bin/bash"))
+            {
+                exec.extend(["/bin/sh", "/bin/bash"].map(PathBuf::from));
             }
             if developer_dir
                 .as_deref()

@@ -635,6 +635,7 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     assert!(resolved.exec.contains(&PathBuf::from(GIT)));
     assert!(resolved.exec.contains(&PathBuf::from(BUILD)));
     assert!(resolved.exec.contains(&PathBuf::from("/bin/sh")));
+    assert!(resolved.exec.contains(&PathBuf::from("/bin/bash")));
     assert!(resolved.read.contains(&PathBuf::from(SHARED)));
     assert!(resolved.read.contains(&PathBuf::from(SYSTEM)));
     assert!(resolved.read.contains(&PathBuf::from(PLUGINS)));
