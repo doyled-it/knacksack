@@ -3171,10 +3171,9 @@ mod tests {
             ),
             "{review}"
         );
-        assert!(!review.contains("download and run hooks/hooks.json:"));
         let verbose_review = review_lines(&parts, true).join("\n");
         assert!(
-            verbose_review.contains("download and run hooks/hooks.json:"),
+            !verbose_review.contains("download and run hooks/hooks.json:"),
             "{verbose_review}"
         );
         let json = serde_json::to_value(&parts).unwrap();

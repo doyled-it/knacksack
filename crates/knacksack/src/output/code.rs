@@ -96,6 +96,7 @@ fn reason_label(reason: Reason) -> (&'static str, &'static str) {
 
 const ITEM_LIMIT: usize = 5;
 const FIELD_LIMIT: usize = 48;
+const DOWNLOAD_FIELD_LIMIT: usize = 2_000;
 
 #[derive(Clone, Debug)]
 pub(crate) struct PartFindings {
@@ -162,8 +163,8 @@ fn downloaded_package(part: &ExecPart, findings: &CodeFindings) -> Option<Downlo
 }
 
 impl PartFindings {
-    /// Parts share one block when they print the same text. Launch evidence and
-    /// mentions are never printed, so they do not split a group.
+    /// Parts share one block when they agree apart from their definition locations.
+    /// Launch evidence and mentions do not split a group.
     fn same_group(&self, other: &Self) -> bool {
         self.shown() == other.shown()
     }
@@ -223,8 +224,7 @@ impl PartFindings {
 
 struct Group<'a> {
     names: Vec<&'a str>,
-    part: Option<&'a PartFindings>,
-    downloads: BTreeSet<Option<&'a Download>>,
+    parts: Vec<&'a PartFindings>,
 }
 
 pub(crate) fn write_prompt<'a>(
@@ -236,10 +236,9 @@ pub(crate) fn write_prompt<'a>(
 ) -> io::Result<()> {
     let mut groups: Vec<Group<'_>> = Vec::new();
     for (name, findings) in parts {
-        let download = findings.and_then(|part| part.downloaded_package.as_ref());
         let group = groups
             .iter_mut()
-            .find(|group| match (group.part, findings) {
+            .find(|group| match (group.parts.first(), findings) {
                 (Some(previous), Some(findings)) => previous.same_group(findings),
                 (None, None) => true,
                 _ => false,
@@ -248,12 +247,11 @@ pub(crate) fn write_prompt<'a>(
             if !group.names.contains(&name) {
                 group.names.push(name);
             }
-            group.downloads.insert(download);
+            group.parts.extend(findings);
         } else {
             groups.push(Group {
                 names: vec![name],
-                part: findings,
-                downloads: BTreeSet::from([download]),
+                parts: findings.into_iter().collect(),
             });
         }
     }
@@ -286,31 +284,38 @@ fn write_group(
     indent: &str,
     continuation: &str,
 ) -> io::Result<()> {
-    let Some(part) = group.part else {
+    let Some(part) = group.parts.first() else {
         return Ok(());
     };
-    let findings = &part.findings;
+    let findings = || group.parts.iter().map(|part| &part.findings);
     let topics = [
-        (CONTACTS, &findings.hosts),
-        (STARTS, &findings.programs),
-        (WRITES, &findings.writes),
-        (VARIABLES, &findings.env),
-        (SENSITIVE, &findings.reads),
+        (CONTACTS, distinct(findings().flat_map(|item| &item.hosts))),
+        (STARTS, distinct(findings().flat_map(|item| &item.programs))),
+        (WRITES, distinct(findings().flat_map(|item| &item.writes))),
+        (VARIABLES, distinct(findings().flat_map(|item| &item.env))),
+        (SENSITIVE, distinct(findings().flat_map(|item| &item.reads))),
     ];
     let no_items = topics.iter().all(|(_, items)| items.is_empty());
+    let findings = &part.findings;
+    let downloads: BTreeSet<_> = group
+        .parts
+        .iter()
+        .filter_map(|part| part.downloaded_package.as_ref())
+        .collect();
+    let gaps = distinct(group.parts.iter().flat_map(|part| {
+        part.findings.unfollowed.iter().filter(|gap| {
+            part.downloaded_package.is_none() || gap.reason != Reason::DownloadsAndRuns
+        })
+    }));
     let unread = no_items
         && findings.files.read.is_empty()
         && (!findings.files.skipped.is_empty() || findings.files.package_limit_reached)
-        && findings
-            .unfollowed
+        && gaps
             .iter()
             .all(|gap| matches!(gap.reason, Reason::FileNotRead | Reason::LimitReached));
     if unread {
         write_line(out, theme, UNREAD, indent, continuation)?;
-    } else if no_items
-        && findings.unfollowed.is_empty()
-        && group.downloads.iter().all(Option::is_none)
-    {
+    } else if no_items && gaps.is_empty() && downloads.is_empty() {
         return write_line(out, theme, EMPTY, indent, continuation);
     }
     for (label, items) in topics {
@@ -338,20 +343,24 @@ fn write_group(
             continuation,
         )?;
     }
-    for download in group.downloads.iter().flatten() {
-        let spec = sanitize::entry(&download.spec);
-        let source = sanitize::entry(&download.source);
-        let mut line = format!(
-            "It downloads `{spec}` from {source} each time it starts, and ks cannot see its code."
-        );
+    for download in downloads {
+        let spec = download_field(&download.spec, verbose);
+        let source = download_field(&download.source, verbose);
+        let timing = if download.every_start {
+            "each time it starts"
+        } else {
+            "when it starts"
+        };
+        let mut line =
+            format!("It downloads `{spec}` from {source} {timing}, and ks cannot see its code.");
         if !download.exact {
             line.push_str(MUTABLE_DOWNLOAD);
         }
         write_line(out, theme, &line, indent, continuation)?;
     }
-    if (verbose || group.downloads.contains(&None)) && !findings.unfollowed.is_empty() {
+    if !gaps.is_empty() {
         let mut counts = BTreeMap::new();
-        for gap in &findings.unfollowed {
+        for gap in &gaps {
             *counts.entry(gap.reason).or_insert(0) += 1;
         }
         let counts = counts
@@ -363,7 +372,7 @@ fn write_group(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let total = findings.unfollowed.len();
+        let total = gaps.len();
         let suffix = if total == 1 {
             UNFOLLOWED_SUFFIX_ONE
         } else {
@@ -372,7 +381,7 @@ fn write_group(
         let line = format!("{UNFOLLOWED_PREFIX} {total} {suffix} {counts}");
         write_line(out, theme, &line, indent, continuation)?;
         if verbose {
-            for gap in &findings.unfollowed {
+            for gap in gaps {
                 let (reason, _) = reason_label(gap.reason);
                 let file = sanitize::entry(&gap.file);
                 let line = format!("{reason} {file}:{}", gap.line);
@@ -381,6 +390,27 @@ fn write_group(
         }
     }
     Ok(())
+}
+
+fn distinct<'a, T: Ord + 'a>(items: impl Iterator<Item = &'a T>) -> Vec<&'a T> {
+    let mut seen = BTreeSet::new();
+    items.filter(|item| seen.insert(*item)).collect()
+}
+
+fn download_field(raw: &str, verbose: bool) -> String {
+    let clean = sanitize::entry(raw);
+    if verbose || clean.chars().count() <= DOWNLOAD_FIELD_LIMIT {
+        return clean;
+    }
+    let kept = DOWNLOAD_FIELD_LIMIT - TRUNCATED.len();
+    let head = clean.char_indices().nth(kept / 2).unwrap().0;
+    let tail = clean
+        .char_indices()
+        .rev()
+        .nth(kept - kept / 2 - 1)
+        .unwrap()
+        .0;
+    format!("{}{TRUNCATED}{}", &clean[..head], &clean[tail..])
 }
 
 fn format_finding(item: &Finding, theme: &Theme, host: bool, verbose: bool) -> String {

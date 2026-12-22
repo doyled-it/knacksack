@@ -36,17 +36,59 @@ download_cases! {
     download_docker_short_digest: "docker run img@sha256:0123" => "img@sha256:0123", "Docker Hub", false;
     download_docker_registry_port: "docker run registry.example.org:5000/img:latest" => "registry.example.org:5000/img:latest", "registry.example.org", false;
     download_npm_registry: "npm --registry=https://registry.example.org/npm exec pkg@1.2.3" => "pkg@1.2.3", "registry.example.org", true;
+    download_registry_without_scheme: "npx --registry=registry.example.org pkg" => "pkg", "registry.example.org", false;
+    download_registry_with_double_slash: "npx --registry=//registry.example.org/ pkg" => "pkg", "registry.example.org", false;
     download_pypi_index: "uvx --index-url https://packages.example.org/simple ruff==0.4.1" => "ruff==0.4.1", "packages.example.org", true;
+    download_pypi_short_index: "uvx -i https://packages.example.org/simple ruff" => "ruff", "packages.example.org", false;
+    download_pypi_extra_index: "uvx --extra-index-url https://packages.example.org/simple ruff" => "ruff", "PyPI and packages.example.org", false;
     download_python_from_url: "uvx --from=https://packages.example.org/ruff.whl ruff" => "https://packages.example.org/ruff.whl", "packages.example.org", false;
     download_uvx_shorthand: "uvx ruff@0.4.1" => "ruff@0.4.1", "PyPI", true;
+    download_uvx_from_is_not_shorthand: "uvx --from ruff@0.4.1 ruff" => "ruff@0.4.1", "PyPI", false;
+    download_python_extras_exact: "uvx 'ruff[extra, another]==0.4.1'" => "ruff[extra, another]==0.4.1", "PyPI", true;
     download_pipx_without_pin: "pipx run ruff" => "ruff", "PyPI", false;
     download_python_wildcard: "uvx 'ruff==0.4.*'" => "ruff==0.4.*", "PyPI", false;
     download_python_range: "uvx 'ruff>=0.4.1'" => "ruff>=0.4.1", "PyPI", false;
     download_git_python_hash: "uvx --from git+https://git.example.org/org/tool.git@0123456789abcdef0123456789abcdef01234567 tool" => "git+https://git.example.org/org/tool.git@0123456789abcdef0123456789abcdef01234567", "git.example.org", true;
-    download_git_npm_hash: "npx 'git+https://git.example.org/org/tool.git#0123456789abcdef0123456789abcdef01234567'" => "git+https://git.example.org/org/tool.git#0123456789abcdef0123456789abcdef01234567", "npm", true;
-    download_git_npm_short_hash: "npx 'git+https://git.example.org/org/tool.git#0123456'" => "git+https://git.example.org/org/tool.git#0123456", "npm", false;
+    download_git_npm_hash: "npx 'git+https://git.example.org/org/tool.git#0123456789abcdef0123456789abcdef01234567'" => "git+https://git.example.org/org/tool.git#0123456789abcdef0123456789abcdef01234567", "git.example.org", true;
+    download_git_npm_short_hash: "npx 'git+https://git.example.org/org/tool.git#0123456'" => "git+https://git.example.org/org/tool.git#0123456", "git.example.org", false;
+    download_npm_github_prefix: "npx github:org/repo" => "github:org/repo", "github.com", false;
+    download_npm_github_shorthand: "npx org/repo" => "org/repo", "github.com", false;
+    download_npm_gitlab_prefix: "npx gitlab:org/repo" => "gitlab:org/repo", "gitlab.com", false;
+    download_npm_bitbucket_prefix: "npx bitbucket:org/repo" => "bitbucket:org/repo", "bitbucket.org", false;
+    download_npm_git_url: "npx git+https://git.example.org/o/t.git" => "git+https://git.example.org/o/t.git", "git.example.org", false;
+    download_npm_tarball_url: "npx 'https://example.org/pkg.tgz#0123456789abcdef0123456789abcdef01234567'" => "https://example.org/pkg.tgz#0123456789abcdef0123456789abcdef01234567", "example.org", false;
+    download_pipx_script_url: "pipx run https://example.org/script.py" => "https://example.org/script.py", "example.org", false;
+    download_pipx_git_spec: "pipx run --spec git+https://git.example.org/o/t.git tool" => "git+https://git.example.org/o/t.git", "git.example.org", false;
+    download_docker_uppercase_digest: "docker run img@sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef" => "img@sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef", "Docker Hub", false;
     download_git_branch: "uvx --from git+https://git.example.org/org/tool.git@main tool" => "git+https://git.example.org/org/tool.git@main", "git.example.org", false;
     download_ignores_child_flags: "npx pkg --registry https://example.org" => "pkg", "npm", false;
+}
+
+#[test]
+fn download_excludes_local_specs() {
+    for command in [
+        "npx ./local-script.js",
+        "npx ../local-script.js",
+        "npx /tmp/local-script.js",
+        "npx ~/local-script.js",
+        "npx file:../x",
+        "npx .",
+        "npx ..",
+        "pipx run ./script.py",
+    ] {
+        assert_eq!(downloaded_package(command, None), None, "{command}");
+    }
+}
+
+#[test]
+fn download_excludes_containers_that_never_pull() {
+    for command in [
+        "docker run --pull=never img",
+        "docker run --pull never img",
+        "podman run --pull never img",
+    ] {
+        assert_eq!(downloaded_package(command, None), None, "{command}");
+    }
 }
 
 #[test]
