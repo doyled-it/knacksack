@@ -1,4 +1,4 @@
-use registry_worker::config::{BASE, load};
+use registry_worker::config::load_hosted;
 use serde_json::Value;
 
 #[test]
@@ -23,7 +23,9 @@ fn wrangler_declares_the_same_bindings_and_cron_jobs_in_both_environments() {
         "worker-build --release --no-opt --out-dir ../../docs/superpowers/registry-live/build -- --locked"
     );
     let expected_crons: Vec<_> = CRONS.into_iter().map(|(cron, _)| cron).collect();
-    let mut deployments = Vec::new();
+    let mut audiences = Vec::new();
+    let mut names = Vec::new();
+    assert_eq!(expected_crons, ["0 4 * * *", "17 * * * *"]);
     assert!(config.get("routes").is_none());
     for (env, worker, bucket) in [
         (
@@ -42,7 +44,10 @@ fn wrangler_declares_the_same_bindings_and_cron_jobs_in_both_environments() {
         assert!(config.get("routes").is_none());
         assert!(config.get("route").is_none());
         assert_eq!(config["workers_dev"], false);
-        assert_eq!(config["observability"]["enabled"], false);
+        assert_eq!(config["preview_urls"], false);
+        assert_eq!(config["observability"]["enabled"], true);
+        assert_eq!(config["observability"]["logs"]["invocation_logs"], false);
+        assert_eq!(config["observability"]["head_sampling_rate"], 1);
         assert_eq!(
             config["r2_buckets"],
             serde_json::json!([{"binding": "INDEX", "bucket_name": bucket}])
@@ -64,10 +69,19 @@ fn wrangler_declares_the_same_bindings_and_cron_jobs_in_both_environments() {
             assert!(!vars.contains_key(key));
         }
         let overlay = vars["SERVICE_CONFIG_OVERLAY"].as_str().unwrap();
-        assert_eq!(overlay, format!("deployment_id = '{env}'"));
-        deployments.push(load(BASE, Some(overlay), None).unwrap().deployment_id);
+        names.push(vars.keys().cloned().collect::<Vec<_>>());
+        audiences.push(
+            load_hosted(env, overlay, None)
+                .unwrap()
+                .service
+                .oidc_audience,
+        );
     }
-    assert_eq!(deployments, ["staging", "production"]);
+    assert_eq!(
+        audiences,
+        ["knacksack-registry-staging", "knacksack-registry"]
+    );
+    assert_eq!(names[0], names[1]);
 }
 
 fn secret_free(value: &Value) -> bool {

@@ -4,7 +4,7 @@ use knacksack_index::registry::Timestamp;
 
 pub(crate) const BACKUP_PREFIX: &str = "_state/";
 
-// The hourly and daily schedules coincide at 04:00 UTC.
+// A scheduled run may overlap a retry or another maintenance job.
 #[derive(Default)]
 pub(crate) struct CronRuns {
     hourly: Cell<bool>,
@@ -39,6 +39,10 @@ impl Drop for CronGuard<'_> {
     }
 }
 
+pub(crate) fn resign_due(now: Timestamp, generated_at: Option<Timestamp>) -> bool {
+    generated_at.is_none_or(|time| now.unix_seconds() - time.unix_seconds() > 86_400)
+}
+
 pub(crate) fn old_backups(mut keys: Vec<String>) -> Vec<String> {
     keys.retain(|key| {
         key.strip_prefix(BACKUP_PREFIX)
@@ -56,7 +60,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn daily_and_hourly_can_run_at_four_utc() {
+    fn daily_and_hourly_guard_independent_runs() {
         let runs = CronRuns::default();
         let _hourly = runs.hourly().unwrap();
         assert!(runs.hourly().is_none());
@@ -87,4 +91,19 @@ mod tests {
             ["_state/2026-12-01.json", "_state/2026-12-02.json"]
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn hourly_resign_retries_missing_and_old_metadata_only() {
+    let now = "2026-12-22T00:00:00Z".parse().unwrap();
+    assert!(resign_due(now, None));
+    assert!(!resign_due(
+        now,
+        Some("2026-12-21T00:00:00Z".parse().unwrap())
+    ));
+    assert!(resign_due(
+        now,
+        Some("2026-12-20T23:59:59Z".parse().unwrap())
+    ));
 }

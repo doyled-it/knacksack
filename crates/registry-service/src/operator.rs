@@ -45,7 +45,7 @@ impl OperatorRequest {
     }
 }
 
-pub(crate) fn supported_action(action: &str) -> bool {
+pub fn supported_action(action: &str) -> bool {
     matches!(
         action,
         "malware-yank"

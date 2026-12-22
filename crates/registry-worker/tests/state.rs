@@ -7,7 +7,7 @@ use registry_service::{
     traits::Clock,
     verify::Verified,
 };
-use registry_worker::state::{DoState, KvError};
+use registry_worker::state::DoState;
 
 mod support;
 use support::run;
@@ -275,7 +275,7 @@ fn backup_contains_only_typed_pins_and_holds_without_replay_identifiers() {
         state.incr("private-counter", 60).await;
 
         let backup = state.export_backup().await.unwrap();
-        let text = String::from_utf8(backup).unwrap();
+        let text = String::from_utf8(backup.bytes).unwrap();
         for omitted in [
             "private-replay-id",
             "private-token-id",
@@ -285,7 +285,9 @@ fn backup_contains_only_typed_pins_and_holds_without_replay_identifiers() {
             assert!(!text.contains(omitted));
         }
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 3);
+        assert_eq!(json.as_object().unwrap().len(), 5);
+        assert_eq!(json["skipped_pins"], 0);
+        assert_eq!(json["skipped_holds"], 0);
         assert_eq!(json["v"], 1);
         assert_eq!(json["pins"].as_object().unwrap().len(), 1);
         assert_eq!(json["holds"]["backup"]["id"], "backup");
@@ -297,7 +299,12 @@ fn backup_contains_only_typed_pins_and_holds_without_replay_identifiers() {
             .records
             .borrow_mut()
             .insert("hold/bad".into(), "unreadable".into());
-        assert_eq!(state.export_backup().await, Err(KvError::InvalidRecord));
+        let backup = state.export_backup().await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&backup.bytes).unwrap();
+        assert_eq!(json["skipped_pins"], 0);
+        assert_eq!(json["skipped_holds"], 1);
+        assert_eq!(json["holds"]["backup"]["id"], "backup");
+        assert!(json["holds"].get("bad").is_none());
         assert_eq!(state.corrupt_records().await, Ok(1));
         assert_eq!(
             backend.records.borrow_mut().remove("hold/bad").as_deref(),
@@ -312,7 +319,12 @@ fn backup_contains_only_typed_pins_and_holds_without_replay_identifiers() {
             .records
             .borrow_mut()
             .insert(pin_key.clone(), unknown.clone());
-        assert_eq!(state.export_backup().await, Err(KvError::InvalidRecord));
+        let backup = state.export_backup().await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&backup.bytes).unwrap();
+        assert_eq!(json["skipped_pins"], 1);
+        assert_eq!(json["skipped_holds"], 0);
+        assert_eq!(json["holds"]["backup"]["id"], "backup");
+        assert!(json["pins"].as_object().unwrap().is_empty());
         assert_eq!(state.corrupt_records().await, Ok(1));
         assert_eq!(backend.records.borrow()[&pin_key], unknown);
     });

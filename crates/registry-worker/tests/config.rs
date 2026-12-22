@@ -40,7 +40,7 @@ fn overlay_merges_tables_and_rejects_unknown_or_invalid_fields() {
 }
 
 #[test]
-fn kill_switch_only_accepts_explicit_enable_values() {
+fn kill_switch_treats_invalid_values_as_enabled_and_accepts_explicit_off() {
     for value in ["1", "TRUE", "true", "oN", "on"] {
         assert!(
             load(BASE, Some("kill_switch=false"), Some(value))
@@ -48,8 +48,17 @@ fn kill_switch_only_accepts_explicit_enable_values() {
                 .kill_switch
         );
     }
-    for value in ["0", "false", "off", "yes", " true ", " "] {
-        assert_eq!(load(BASE, None, Some(value)), Err(ConfigError::KillSwitch));
+    for value in ["0", "FALSE", "off"] {
+        assert!(
+            !load(BASE, Some("kill_switch=true"), Some(value))
+                .unwrap()
+                .kill_switch
+        );
+    }
+    for value in ["yes", " true ", " "] {
+        assert!(load(BASE, None, Some(value)).unwrap().kill_switch);
+        let loaded = registry_worker::config::load_hosted("production", "", Some(value)).unwrap();
+        assert!(loaded.invalid_kill_switch);
     }
     for value in [None, Some("")] {
         assert!(
@@ -59,4 +68,67 @@ fn kill_switch_only_accepts_explicit_enable_values() {
         );
         assert!(!load(BASE, None, value).unwrap().kill_switch);
     }
+}
+
+#[test]
+fn production_refuses_weaker_overlay_limits_than_staging() {
+    use registry_worker::config::load_hosted;
+    for overlay in [
+        "hold_hours=23",
+        "min_account_age_days=13",
+        "meta_ttl_hours=49",
+        "publishes_per_owner_per_day=21",
+        "publishes_per_new_owner_per_day=6",
+        "owner_actions_per_day=51",
+        "global_daily_publishes=501",
+        "[limits]\nmax_tarball_bytes=8388609",
+        "[limits]\nmax_inflated_bytes=25165825",
+        "[limits]\nmax_entries=2001",
+        "[limits]\nmax_name_bytes=256",
+        "[limits]\nmax_depth=17",
+    ] {
+        assert_eq!(
+            load_hosted("production", overlay, None).unwrap_err(),
+            ConfigError::Overlay
+        );
+        let staging = format!(
+            "deployment_id='staging'\noidc_audience='knacksack-registry-staging'\n{overlay}"
+        );
+        assert!(load_hosted("staging", &staging, None).is_ok(), "{overlay}");
+    }
+    assert!(
+        load_hosted(
+            "production",
+            "hold_hours=25\n[limits]\nmax_entries=1999",
+            None
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn hosted_config_binds_the_deployment_and_separates_staging_audience() {
+    use registry_worker::config::load_hosted;
+    for (env, overlay) in [
+        ("production", "deployment_id='staging'"),
+        (
+            "staging",
+            "deployment_id='production'\noidc_audience='knacksack-registry-staging'",
+        ),
+        ("staging", "deployment_id='staging'"),
+        ("production", "oidc_audience=' '"),
+    ] {
+        assert_eq!(
+            load_hosted(env, overlay, None).unwrap_err(),
+            ConfigError::Overlay
+        );
+    }
+    assert!(
+        load_hosted(
+            "staging",
+            "deployment_id='staging'\noidc_audience='knacksack-registry-staging'",
+            None
+        )
+        .is_ok()
+    );
 }

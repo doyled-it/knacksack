@@ -106,6 +106,9 @@ pub trait HttpBackend {
     ) -> Result<HttpResponse<Self::Body>, TransportError>;
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct EndpointError(pub &'static str);
+
 pub struct FetchGitHub<H> {
     http: H,
     api_base: String,
@@ -113,7 +116,24 @@ pub struct FetchGitHub<H> {
     archive_origin: String,
     api_token: Option<String>,
     oauth_app: Option<OAuthApp>,
-    jwks: RefCell<Option<Jwks>>,
+    jwks: RefCell<Option<(Timestamp, Jwks)>>,
+    now: Box<dyn Fn() -> Timestamp>,
+}
+
+fn wall_time() -> Timestamp {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        registry_service::traits::Clock::now(&crate::clock::JsClock)
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        let seconds = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_secs();
+        Timestamp::from_unix_seconds(seconds as i64)
+            .expect("system clock is outside the supported range")
+    }
 }
 
 struct OAuthApp {
@@ -133,7 +153,7 @@ impl<H> FetchGitHub<H> {
         api_base: &str,
         jwks_url: &str,
         archive_origin: &str,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, EndpointError> {
         Self::with_endpoint_scheme(http, api_base, jwks_url, archive_origin, "https://")
     }
 
@@ -143,7 +163,7 @@ impl<H> FetchGitHub<H> {
         api_base: &str,
         jwks_url: &str,
         archive_origin: &str,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, EndpointError> {
         Self::with_endpoint_scheme(http, api_base, jwks_url, archive_origin, "http://")
     }
 
@@ -153,17 +173,16 @@ impl<H> FetchGitHub<H> {
         jwks_url: &str,
         archive_origin: &str,
         scheme: &str,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, EndpointError> {
         let archive_origin = archive_origin.trim_end_matches('/');
-        if !valid_endpoint(api_base, scheme, false)
-            || !valid_endpoint(jwks_url, scheme, false)
-            || !valid_endpoint(archive_origin, "https://", true)
-        {
-            return Err(ServiceError::new(
-                "github_invalid_endpoint",
-                Status::BadRequest,
-                "Invalid GitHub endpoint configuration",
-            ));
+        for (endpoint, scheme, origin_only, binding) in [
+            (api_base, scheme, false, "GITHUB_API_BASE"),
+            (jwks_url, scheme, false, "GITHUB_JWKS_URL"),
+            (archive_origin, "https://", true, "GITHUB_ARCHIVE_ORIGIN"),
+        ] {
+            if !valid_endpoint(endpoint, scheme, origin_only) {
+                return Err(EndpointError(binding));
+            }
         }
         Ok(Self {
             http,
@@ -173,7 +192,24 @@ impl<H> FetchGitHub<H> {
             api_token: None,
             oauth_app: None,
             jwks: RefCell::new(None),
+            now: Box::new(wall_time),
         })
+    }
+
+    pub fn with_time_source(mut self, now: impl Fn() -> Timestamp + 'static) -> Self {
+        self.now = Box::new(now);
+        self
+    }
+
+    pub fn jwks_age_secs(&self) -> Option<u64> {
+        let cache = self.jwks.borrow();
+        let (refreshed, _) = cache.as_ref()?;
+        Some(
+            (self.now)()
+                .unix_seconds()
+                .saturating_sub(refreshed.unix_seconds())
+                .max(0) as u64,
+        )
     }
 
     pub fn with_api_token(mut self, token: impl Into<String>) -> Self {
@@ -203,7 +239,7 @@ impl<H: HttpBackend> FetchGitHub<H> {
         if keys.keys.is_empty() {
             return Err(unavailable());
         }
-        self.jwks.replace(Some(keys));
+        self.jwks.replace(Some(((self.now)(), keys)));
         Ok(())
     }
 
@@ -334,10 +370,13 @@ struct TokenApp {
 
 impl<H: HttpBackend> GitHub for FetchGitHub<H> {
     fn jwks(&self) -> Result<Cow<'_, Jwks>, ServiceError> {
+        if self.jwks_age_secs().is_none_or(|age| age > 24 * 60 * 60) {
+            return Err(unavailable());
+        }
         self.jwks
             .borrow()
-            .clone()
-            .map(Cow::Owned)
+            .as_ref()
+            .map(|(_, keys)| Cow::Owned(keys.clone()))
             .ok_or_else(unavailable)
     }
 

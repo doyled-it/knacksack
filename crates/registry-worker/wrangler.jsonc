@@ -14,15 +14,16 @@
       "r2_buckets": [{"binding": "INDEX", "bucket_name": "knacksack-registry-staging"}],
       "durable_objects": {"bindings": [{"name": "WRITER", "class_name": "Writer"}]},
       "migrations": [{"tag": "v1", "new_sqlite_classes": ["Writer"]}],
-      "triggers": {"crons": ["0 4 * * *", "0 * * * *"]},
-      "observability": {"enabled": false},
+      "triggers": {"crons": ["0 4 * * *", "17 * * * *"]},
+      // Alerts depend on the mirror job. Keep maintenance logs without request invocation logs.
+      "observability": {"enabled": true, "head_sampling_rate": 1, "logs": {"enabled": true, "invocation_logs": false}},
       // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put.
       "vars": {
         "ENVIRONMENT": "staging",
         "ONLINE_KEY_ID": "UNSET",
         "OAUTH_CLIENT_ID": "UNSET",
         "CONTACT_DOMAIN": "example.org",
-        "SERVICE_CONFIG_OVERLAY": "deployment_id = 'staging'",
+        "SERVICE_CONFIG_OVERLAY": "deployment_id = 'staging'\noidc_audience = 'knacksack-registry-staging'",
         "GITHUB_API_BASE": "https://api.github.com",
         "GITHUB_JWKS_URL": "https://token.actions.githubusercontent.com/.well-known/jwks",
         "GITHUB_ARCHIVE_ORIGIN": "https://codeload.github.com"
@@ -37,15 +38,16 @@
       "r2_buckets": [{"binding": "INDEX", "bucket_name": "knacksack-registry-production"}],
       "durable_objects": {"bindings": [{"name": "WRITER", "class_name": "Writer"}]},
       "migrations": [{"tag": "v1", "new_sqlite_classes": ["Writer"]}],
-      "triggers": {"crons": ["0 4 * * *", "0 * * * *"]},
-      "observability": {"enabled": false},
+      "triggers": {"crons": ["0 4 * * *", "17 * * * *"]},
+      // Alerts depend on the mirror job. Keep maintenance logs without request invocation logs.
+      "observability": {"enabled": true, "head_sampling_rate": 1, "logs": {"enabled": true, "invocation_logs": false}},
       // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put.
       "vars": {
         "ENVIRONMENT": "production",
         "ONLINE_KEY_ID": "UNSET",
         "OAUTH_CLIENT_ID": "UNSET",
         "CONTACT_DOMAIN": "example.org",
-        "SERVICE_CONFIG_OVERLAY": "deployment_id = 'production'",
+        "SERVICE_CONFIG_OVERLAY": "deployment_id = 'production'\noidc_audience = 'knacksack-registry'",
         "GITHUB_API_BASE": "https://api.github.com",
         "GITHUB_JWKS_URL": "https://token.actions.githubusercontent.com/.well-known/jwks",
         "GITHUB_ARCHIVE_ORIGIN": "https://codeload.github.com"

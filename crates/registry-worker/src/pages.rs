@@ -14,6 +14,15 @@ pub const PAGE_HEADERS: [(&str, &str); 4] = [
     ("cache-control", "public, max-age=60"),
 ];
 
+#[derive(Default, PartialEq, Eq)]
+pub enum IndexStatus {
+    #[default]
+    Unknown,
+    Empty,
+    Available,
+    Unavailable,
+}
+
 #[derive(Default)]
 pub struct StatusData {
     pub serial: Option<u64>,
@@ -25,6 +34,13 @@ pub struct StatusData {
     pub last_consistency: Option<String>,
     pub corrupt_records: Option<usize>,
     pub jwks_age_secs: Option<u64>,
+    pub kill_switch: Option<bool>,
+    pub invalid_kill_switch: bool,
+    pub index_status: IndexStatus,
+    pub last_resign_ok_at: Option<Timestamp>,
+    pub last_backup_ok_at: Option<Timestamp>,
+    pub last_hourly_ok_at: Option<Timestamp>,
+    pub last_cron_failure: Option<String>,
 }
 
 pub struct PageResponse {
@@ -37,10 +53,23 @@ pub struct PageResponse {
 use crate::router::Page;
 
 pub fn render(page: Page, contact_domain: &str, now: Timestamp, data: &StatusData) -> PageResponse {
+    render_at_origin(page, contact_domain, "https://example.org", now, data)
+}
+
+pub fn render_at_origin(
+    page: Page,
+    contact_domain: &str,
+    origin: &str,
+    now: Timestamp,
+    data: &StatusData,
+) -> PageResponse {
     let (content_type, body) = match page {
         Page::Home => ("text/html; charset=utf-8", home(contact_domain)),
         Page::Status => ("text/html; charset=utf-8", status(data, now)),
-        Page::Security => ("text/plain; charset=utf-8", security(contact_domain, now)),
+        Page::Security => (
+            "text/plain; charset=utf-8",
+            security(contact_domain, origin, now),
+        ),
         Page::Robots => (
             "text/plain; charset=utf-8",
             "User-agent: *\nDisallow: /v1/\n".into(),
@@ -66,6 +95,11 @@ pub(crate) fn valid_contact_domain(domain: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
+}
+
+pub fn configured_contact_domain(domain: &str, environment: &str) -> bool {
+    valid_contact_domain(domain)
+        && !(environment == "production" && domain.eq_ignore_ascii_case("example.org"))
 }
 
 fn home(domain: &str) -> String {
@@ -104,7 +138,58 @@ fn status(data: &StatusData, now: Timestamp) -> String {
             }
         }
     });
+    let resign = data.last_resign_ok_at.map(|time| {
+        let age = (now.unix_seconds() - time.unix_seconds()).max(0) / 3600;
+        let overdue = if now.unix_seconds() - time.unix_seconds() > 26 * 3600 {
+            ", overdue"
+        } else {
+            ""
+        };
+        format!("{time} ({age} h ago{overdue})")
+    });
+    let paused = data
+        .kill_switch
+        .map(|paused| match (paused, data.invalid_kill_switch) {
+            (true, true) => "on (invalid value)",
+            (true, false) => "on",
+            (false, _) => "off",
+        });
+    let health = if data.frozen == Some(true)
+        || data.index_status == IndexStatus::Unavailable
+        || data.last_cron_failure.is_some()
+        || data.corrupt_records.is_some_and(|count| count > 0)
+        || data.expires_at.is_some_and(|expiry| now >= expiry)
+    {
+        "Needs attention"
+    } else {
+        match data.index_status {
+            IndexStatus::Empty => "Index empty",
+            IndexStatus::Available if data.frozen == Some(false) => "Healthy",
+            _ => "Status unknown",
+        }
+    };
     let rows = [
+        (
+            "Index",
+            match data.index_status {
+                IndexStatus::Unknown => "unknown",
+                IndexStatus::Empty => "empty",
+                IndexStatus::Available => "available",
+                IndexStatus::Unavailable => "unavailable",
+            }
+            .into(),
+        ),
+        ("Kill switch", display(paused)),
+        ("Last successful resign", display(resign)),
+        ("Last successful backup", display(data.last_backup_ok_at)),
+        (
+            "Last successful hourly run",
+            display(data.last_hourly_ok_at),
+        ),
+        (
+            "Last cron failure",
+            display(data.last_cron_failure.as_deref()),
+        ),
         ("Serial", display(data.serial)),
         ("Generated at", display(data.generated_at)),
         ("Expires at", display(data.expires_at)),
@@ -124,7 +209,7 @@ fn status(data: &StatusData, now: Timestamp) -> String {
             display(data.jwks_age_secs.map(|age| format!("{age} seconds"))),
         ),
     ];
-    let mut body = String::from("<dl>");
+    let mut body = format!("<p><strong>{health}</strong></p><dl>");
     for (label, value) in rows {
         let value = escape(&value);
         let _ = write!(body, "<div><dt>{label}</dt><dd>{value}</dd></div>");
@@ -137,16 +222,21 @@ fn display(value: Option<impl std::fmt::Display>) -> String {
     value.map_or_else(|| "unknown".into(), |value| value.to_string())
 }
 
-fn security(domain: &str, now: Timestamp) -> String {
+fn security(domain: &str, origin: &str, now: Timestamp) -> String {
     // Keep unvalidated input out of the line-oriented format.
     let domain = if valid_contact_domain(domain) {
         domain
     } else {
         "example.org"
     };
+    let origin = if crate::github::valid_endpoint(origin, "https://", true) {
+        origin
+    } else {
+        "https://example.org"
+    };
     let expiry = now.checked_add_seconds(180 * DAY).unwrap_or(now);
     format!(
-        "Contact: mailto:security@{domain}\nContact: mailto:abuse@{domain}\nExpires: {expiry}\nPolicy: https://{domain}/\nPreferred-Languages: en\n# We acknowledge reports within 24 hours.\n# We yank malware within 24 hours of a credible report.\n"
+        "Contact: mailto:security@{domain}\nContact: mailto:abuse@{domain}\nExpires: {expiry}\nPolicy: {origin}/status\nCanonical: {origin}/.well-known/security.txt\nPreferred-Languages: en\n# We acknowledge reports within 24 hours.\n# We yank malware within 24 hours of a credible report.\n"
     )
 }
 
@@ -218,6 +308,17 @@ footer { color:var(--muted); border-block-start:1px solid var(--muted); }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_refuses_the_placeholder_contact() {
+        assert!(!configured_contact_domain("EXAMPLE.org", "production"));
+        assert!(configured_contact_domain("example.org", "staging"));
+        assert!(!configured_contact_domain("example.org/bad", "staging"));
+        assert!(configured_contact_domain(
+            "registry.example.org",
+            "production"
+        ));
+    }
 
     #[test]
     fn every_theme_pair_passes_wcag_aa() {

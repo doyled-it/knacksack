@@ -39,6 +39,13 @@ pub fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
     if path.len() > MAX_PATH_BYTES || !suffix.split('/').all(valid_segment) {
         return Route::NotFound;
     }
+    if suffix
+        .strip_prefix("operator/")
+        .is_some_and(|action| !registry_service::operator::supported_action(action))
+    {
+        return Route::NotFound;
+    }
+    // The public signing key list is served from R2 alongside meta and snapshot.
     match forward_method(path) {
         Some(allowed) if allowed == method => Route::Forward,
         Some(_) => Route::MethodNotAllowed,
@@ -63,4 +70,4 @@ fn valid_segment(segment: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
-pub const CRONS: [(&str, &str); 2] = [("0 4 * * *", "daily"), ("0 * * * *", "hourly")];
+pub const CRONS: [(&str, &str); 2] = [("0 4 * * *", "daily"), ("17 * * * *", "hourly")];

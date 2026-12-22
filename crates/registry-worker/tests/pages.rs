@@ -50,3 +50,47 @@ fn pages_have_security_headers_and_escape_dynamic_html() {
     assert!(security.contains("Expires: 2027-06-20T00:00:00Z\n"));
     assert!(security.contains("Contact: mailto:security@example.org\n"));
 }
+
+#[test]
+fn status_displays_paused_configuration_and_overdue_maintenance() {
+    use registry_worker::pages::{IndexStatus, render_at_origin};
+    let now = "2026-12-22T06:00:01Z".parse().unwrap();
+    let data = StatusData {
+        kill_switch: Some(true),
+        invalid_kill_switch: true,
+        index_status: IndexStatus::Unavailable,
+        last_resign_ok_at: Some("2026-12-21T04:00:00Z".parse().unwrap()),
+        last_backup_ok_at: Some("2026-12-22T04:00:00Z".parse().unwrap()),
+        last_hourly_ok_at: Some("2026-12-22T05:17:00Z".parse().unwrap()),
+        last_cron_failure: Some("index_busy".into()),
+        ..Default::default()
+    };
+    let status = render_at_origin(
+        Page::Status,
+        "example.org",
+        "https://status.example.org",
+        now,
+        &data,
+    )
+    .body;
+    for text in [
+        "on (invalid value)",
+        "overdue",
+        "index_busy",
+        "unavailable",
+        "2026-12-22T04:00:00Z",
+        "2026-12-22T05:17:00Z",
+    ] {
+        assert!(status.contains(text), "{text}");
+    }
+    let text = render_at_origin(
+        Page::Security,
+        "example.org",
+        "https://status.example.org",
+        now,
+        &data,
+    )
+    .body;
+    assert!(text.contains("Policy: https://status.example.org/status\n"));
+    assert!(text.contains("Canonical: https://status.example.org/.well-known/security.txt\n"));
+}

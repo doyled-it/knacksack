@@ -32,3 +32,43 @@ pub(crate) fn method_not_allowed(allow: &str) -> Result<Response> {
     response.headers().set("allow", allow)?;
     Ok(response)
 }
+
+const MAX_BODY: usize = 64 * 1024;
+
+pub(crate) async fn bounded_publish_body(request: &worker::Request) -> Result<Vec<u8>, Response> {
+    use crate::github::{BodyError, bounded_request_body};
+
+    if request
+        .headers()
+        .get("content-length")
+        .ok()
+        .flatten()
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_BODY as u64)
+    {
+        if let Some(body) = request.inner().body() {
+            let _ = worker::wasm_bindgen_futures::JsFuture::from(body.cancel()).await;
+        }
+        return Err(body_limit());
+    }
+    bounded_request_body(request, MAX_BODY)
+        .await
+        .map_err(|error_kind| match error_kind {
+            BodyError::LimitExceeded => body_limit(),
+            BodyError::Unavailable => error(
+                400,
+                "invalid_request_body",
+                "Could not read registry request body",
+            )
+            .unwrap_or_else(|_| Response::builder().with_status(400).empty()),
+        })
+}
+
+fn body_limit() -> Response {
+    error(
+        413,
+        "request_body_limit",
+        "Registry request body exceeds 64 KiB",
+    )
+    .unwrap_or_else(|_| Response::builder().with_status(413).empty())
+}

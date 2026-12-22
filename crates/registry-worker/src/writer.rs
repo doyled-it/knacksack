@@ -21,11 +21,11 @@ use worker::{
 
 use crate::{
     clock::JsClock,
-    config::{BASE, ConfigError, load},
-    github::{BodyError, FetchGitHub, WorkerHttp, bounded_request_body, valid_endpoint},
-    http_response::{error, method_not_allowed, not_found, service_response},
-    maintenance::{BACKUP_PREFIX, CronRuns, old_backups},
-    pages::valid_contact_domain,
+    config::{ConfigError, load_hosted},
+    github::{FetchGitHub, WorkerHttp},
+    http_response::{bounded_publish_body, error, method_not_allowed, not_found, service_response},
+    maintenance::{BACKUP_PREFIX, CronRuns, old_backups, resign_due},
+    pages::configured_contact_domain,
     router::{Route, forward_method, route},
     signer::SecretSigner,
     state::DoState,
@@ -33,7 +33,6 @@ use crate::{
 };
 
 pub(crate) const INTERNAL_ORIGIN: &str = "https://writer.internal";
-const MAX_BODY: usize = 64 * 1024;
 
 type Registry = Service<
     R2Store<Bucket>,
@@ -42,6 +41,9 @@ type Registry = Service<
     FetchGitHub<WorkerHttp>,
     DoState<Storage, JsClock>,
 >;
+const HOURLY_RUNNING: &str = "hourly_running";
+const DAILY_RUNNING: &str = "daily_running";
+
 type Initialization = std::result::Result<Rc<Runtime>, &'static str>;
 
 #[durable_object]
@@ -86,6 +88,12 @@ impl DurableObject for Writer {
                 _ => method_not_allowed("POST"),
             };
         }
+        if !runtime.paused && !runtime.initial_refresh_started.replace(true) {
+            let runtime = runtime.clone();
+            self.state.wait_until(async move {
+                let _ = runtime.refresh_jwks().await;
+            });
+        }
         match route(&method, &path) {
             Route::Forward => serve(&runtime.service, request, method, path).await,
             Route::MethodNotAllowed => {
@@ -104,13 +112,16 @@ impl Writer {
         let env = self.env.clone();
         let storage = self.state.storage();
         let diagnostics = self.state.storage();
+        let cron_storage = self.state.storage();
         let slot = self.runtime.clone();
         self.state
             .block_concurrency_while(async move {
                 if let Some(ready) = slot.get() {
                     return Ok(ready.clone());
                 }
-                let ready = Runtime::open(&env, storage, diagnostics).await.map(Rc::new);
+                let ready = Runtime::open(&env, storage, diagnostics, cron_storage)
+                    .await
+                    .map(Rc::new);
                 let _ = slot.set(ready.clone());
                 Ok(ready)
             })
@@ -124,6 +135,12 @@ pub(crate) struct WriterStatus {
     pub last_consistency: String,
     pub corrupt_records: Option<usize>,
     pub jwks_age_secs: Option<u64>,
+    pub kill_switch: bool,
+    pub invalid_kill_switch: bool,
+    pub last_resign_ok_at: Option<Timestamp>,
+    pub last_backup_ok_at: Option<Timestamp>,
+    pub last_hourly_ok_at: Option<Timestamp>,
+    pub last_cron_failure: Option<String>,
 }
 
 struct Runtime {
@@ -131,7 +148,11 @@ struct Runtime {
     state: DoState<Storage, JsClock>,
     bucket: Bucket,
     hold_max_age_secs: u64,
-    last_jwks: Cell<Option<Timestamp>>,
+    paused: bool,
+    invalid_kill_switch: bool,
+    initial_refresh_started: Cell<bool>,
+    refreshing: Cell<bool>,
+    cron_storage: Storage,
     cron: CronRuns,
 }
 
@@ -140,6 +161,7 @@ impl Runtime {
         env: &Env,
         storage: Storage,
         diagnostics: Storage,
+        cron_storage: Storage,
     ) -> std::result::Result<Self, &'static str> {
         let bucket = env.bucket("INDEX").map_err(|_| "INDEX")?;
         let environment = required_var(env, "ENVIRONMENT")?;
@@ -147,20 +169,19 @@ impl Runtime {
             return Err("ENVIRONMENT");
         }
         let domain = required_var(env, "CONTACT_DOMAIN")?;
-        if !valid_contact_domain(&domain) {
+        if !configured_contact_domain(&domain, &environment) {
             return Err("CONTACT_DOMAIN");
         }
 
         let overlay = required_var(env, "SERVICE_CONFIG_OVERLAY")?;
-        let kill_switch = variable(env, "KILL_SWITCH")?;
-        let config =
-            load(BASE, Some(&overlay), kill_switch.as_deref()).map_err(|error| match error {
-                ConfigError::Base | ConfigError::Overlay => "SERVICE_CONFIG_OVERLAY",
-                ConfigError::KillSwitch => "KILL_SWITCH",
-            })?;
-        if config.deployment_id.trim().is_empty() || config.oidc_audience.trim().is_empty() {
-            return Err("SERVICE_CONFIG_OVERLAY");
-        }
+        let kill_switch = variable(env, "KILL_SWITCH").unwrap_or_else(|_| Some("invalid".into()));
+        let hosted = load_hosted(&environment, &overlay, kill_switch.as_deref()).map_err(
+            |error| match error {
+                ConfigError::Base => "embedded service configuration",
+                ConfigError::Overlay => "SERVICE_CONFIG_OVERLAY",
+            },
+        )?;
+        let config = hosted.service;
         let hold_max_age_secs = config.hold_max_age_days.saturating_mul(86_400);
 
         let online_key_id = identifier(env, "ONLINE_KEY_ID")?;
@@ -170,101 +191,241 @@ impl Runtime {
         let api_token = secret(env, "GITHUB_API_TOKEN")?;
         let oauth_id = identifier(env, "OAUTH_CLIENT_ID")?;
         let oauth_secret = secret(env, "OAUTH_CLIENT_SECRET")?;
-        let api = endpoint(env, "GITHUB_API_BASE", false)?;
-        let jwks = endpoint(env, "GITHUB_JWKS_URL", false)?;
-        let archives = endpoint(env, "GITHUB_ARCHIVE_ORIGIN", true)?;
+        let api = required_var(env, "GITHUB_API_BASE")?;
+        let jwks = required_var(env, "GITHUB_JWKS_URL")?;
+        let archives = required_var(env, "GITHUB_ARCHIVE_ORIGIN")?;
         let github = FetchGitHub::new(WorkerHttp, &api, &jwks, &archives)
-            .map_err(|_| "GITHUB_API_BASE")?
+            .map_err(|error| error.0)?
             .with_api_token(api_token)
             .with_oauth_app(oauth_id, oauth_secret);
+
+        for key in [HOURLY_RUNNING, DAILY_RUNNING] {
+            if cron_storage.get::<bool>(key).await.ok().flatten() == Some(true) {
+                console_log!("cron failure_kind=cron_interrupted");
+                if cron_storage
+                    .put("last_cron_failure", "cron_interrupted")
+                    .await
+                    .is_ok()
+                {
+                    let _ = cron_storage.delete(key).await;
+                }
+            }
+        }
 
         let clock = JsClock;
         let writer = IndexWriter::open(R2Store::new(bucket.clone()), signer, clock, &config).await;
         let paused = config.kill_switch;
-        let runtime = Self {
+        Ok(Self {
             service: Service::new(github, writer, DoState::new(storage, clock), config),
             state: DoState::new(diagnostics, clock),
             bucket,
             hold_max_age_secs,
-            last_jwks: Cell::new(None),
+            paused,
+            invalid_kill_switch: hosted.invalid_kill_switch,
+            initial_refresh_started: Cell::new(false),
+            refreshing: Cell::new(false),
+            cron_storage,
             cron: CronRuns::default(),
-        };
-        if !paused {
-            runtime.refresh_jwks().await;
-        }
-        Ok(runtime)
+        })
     }
 
-    async fn refresh_jwks(&self) -> bool {
-        let valid = self.service.github().refresh_jwks().await.is_ok();
-        if valid {
-            self.last_jwks.set(Some(JsClock.now()));
+    async fn refresh_jwks(&self) -> std::result::Result<(), &'static str> {
+        if self.refreshing.replace(true) {
+            return Err("jwks_refresh_busy");
         }
-        valid
+        let result = self.service.github().refresh_jwks().await;
+        self.refreshing.set(false);
+        result.map_err(|error| error.kind)
     }
 
     async fn status(&self) -> Result<Response> {
         let writer = self.service.writer();
-        let jwks_age_secs = self.last_jwks.get().map(|last| {
-            JsClock
-                .now()
-                .unix_seconds()
-                .saturating_sub(last.unix_seconds())
-                .max(0) as u64
-        });
         Response::from_json(&WriterStatus {
             frozen: writer.is_frozen(),
             last_consistency: writer.last_consistency().into(),
             corrupt_records: self.state.corrupt_records().await.ok(),
-            jwks_age_secs,
+            jwks_age_secs: self.service.github().jwks_age_secs(),
+            kill_switch: self.paused,
+            invalid_kill_switch: self.invalid_kill_switch,
+            last_resign_ok_at: self
+                .cron_storage
+                .get("last_resign_ok_at")
+                .await
+                .ok()
+                .flatten(),
+            last_backup_ok_at: self
+                .cron_storage
+                .get("last_backup_ok_at")
+                .await
+                .ok()
+                .flatten(),
+            last_hourly_ok_at: self
+                .cron_storage
+                .get("last_hourly_ok_at")
+                .await
+                .ok()
+                .flatten(),
+            last_cron_failure: self
+                .cron_storage
+                .get("last_cron_failure")
+                .await
+                .ok()
+                .flatten(),
         })
+    }
+
+    async fn record_failure(&self, kind: &'static str) {
+        console_log!("cron failure_kind={}", kind);
+        if self
+            .cron_storage
+            .put("last_cron_failure", kind)
+            .await
+            .is_err()
+        {
+            console_log!("cron failure_kind=status_write_failed");
+        }
+    }
+
+    async fn record_success(&self, key: &'static str) {
+        if self.cron_storage.put(key, JsClock.now()).await.is_err() {
+            self.record_failure("status_write_failed").await;
+        }
+    }
+
+    async fn mark_cron(&self, key: &'static str, running: bool) {
+        let result = if running {
+            self.cron_storage.put(key, true).await
+        } else {
+            self.cron_storage.delete(key).await.map(|_| ())
+        };
+        if result.is_err() {
+            self.record_failure("status_write_failed").await;
+        }
+    }
+
+    async fn resign(&self) -> bool {
+        match self.service.writer().resign().await {
+            Ok(()) => {
+                self.record_success("last_resign_ok_at").await;
+                true
+            }
+            Err(error) => {
+                self.record_failure(error.kind).await;
+                false
+            }
+        }
+    }
+
+    async fn needs_resign(&self) -> Result<bool> {
+        use knacksack_index::registry::Meta;
+        let generated = crate::entry::status_file(&self.bucket, "v1/meta.json")
+            .await?
+            .map(|text| Meta::parse(&text).map(|meta| meta.generated_at))
+            .transpose()
+            .map_err(|_| "Invalid meta")?;
+        Ok(resign_due(JsClock.now(), generated))
     }
 
     async fn hourly(&self) -> Result<Response> {
         let Some(_guard) = self.cron.hourly() else {
+            self.record_failure("cron_busy").await;
             return error(503, "cron_busy", "Registry maintenance is already running");
         };
-        let outcomes = self.service.release_due_holds().await;
-        let (released, failed) = match outcomes {
+        self.mark_cron(HOURLY_RUNNING, true).await;
+        let mut released = 0;
+        let mut failed = 0;
+        match self.service.release_due_holds().await {
             Ok(outcomes) => {
-                let released = outcomes.iter().filter(|(_, result)| result.is_ok()).count();
-                (released, outcomes.len() - released)
+                for (_, result) in outcomes {
+                    match result {
+                        Ok(()) => released += 1,
+                        Err(error) => {
+                            self.record_failure(error.kind).await;
+                            failed += 1;
+                        }
+                    }
+                }
             }
-            Err(_) => (0, 1),
-        };
-        let refreshed = usize::from(self.refresh_jwks().await);
+            Err(error) if error.kind == "publish_disabled" => {
+                console_log!("hourly release_paused=1");
+            }
+            Err(error) => {
+                self.record_failure(error.kind).await;
+                failed += 1;
+            }
+        }
+        let mut refreshed = false;
+        if !self.paused {
+            self.initial_refresh_started.set(true);
+            match self.refresh_jwks().await {
+                Ok(()) => refreshed = true,
+                Err(kind) => {
+                    self.record_failure(kind).await;
+                    failed += 1;
+                }
+            }
+        }
         self.state
             .sweep_expired_with_hold_max_age(JsClock.now(), self.hold_max_age_secs)
             .await;
+        match self.needs_resign().await {
+            Ok(true) => failed += usize::from(!self.resign().await),
+            Ok(false) => {}
+            Err(_) => {
+                self.record_failure("meta_read_failed").await;
+                failed += 1;
+            }
+        }
+        if failed == 0 {
+            self.record_success("last_hourly_ok_at").await;
+        }
+        self.mark_cron(HOURLY_RUNNING, false).await;
         console_log!(
-            "hourly released={} release_failures={} jwks_refreshed={}",
+            "hourly released={} failures={} jwks_refreshed={}",
             released,
             failed,
-            refreshed
+            usize::from(refreshed)
         );
         Ok(Response::builder().with_status(204).empty())
     }
 
     async fn daily(&self) -> Result<Response> {
         let Some(_guard) = self.cron.daily() else {
+            self.record_failure("cron_busy").await;
             return error(503, "cron_busy", "Registry maintenance is already running");
         };
-        let writer = self.service.writer();
-        let resigned = usize::from(writer.resign().await.is_ok());
-        let consistent = usize::from(writer.check_consistency().await.is_ok());
-        let backup = self.backup(JsClock.now()).await;
-        let deleted = backup.as_ref().copied().unwrap_or(0);
+        self.mark_cron(DAILY_RUNNING, true).await;
+        let resigned = self.resign().await;
+        let consistent = match self.service.writer().check_consistency().await {
+            Ok(()) => true,
+            Err(error) => {
+                self.record_failure(error.kind).await;
+                false
+            }
+        };
+        let result = self.backup(JsClock.now()).await;
+        let completed = result.is_ok();
+        let (deleted, skipped_pins, skipped_holds) = match result {
+            Ok(counts) => counts,
+            Err(_) => {
+                self.record_failure("backup_failed").await;
+                (0, 0, 0)
+            }
+        };
+        self.mark_cron(DAILY_RUNNING, false).await;
         console_log!(
-            "daily resigned={} consistent={} backup_completed={} backups_deleted={}",
-            resigned,
-            consistent,
-            usize::from(backup.is_ok()),
-            deleted
+            "daily resigned={} consistent={} backup_completed={} backups_deleted={} skipped_pins={} skipped_holds={}",
+            usize::from(resigned),
+            usize::from(consistent),
+            usize::from(completed),
+            deleted,
+            skipped_pins,
+            skipped_holds
         );
         Ok(Response::builder().with_status(204).empty())
     }
 
-    async fn backup(&self, now: Timestamp) -> Result<usize> {
+    async fn backup(&self, now: Timestamp) -> Result<(usize, usize, usize)> {
         let date = now.to_string();
         let key = format!("{BACKUP_PREFIX}{}.json", &date[..10]);
         let bytes = self
@@ -272,9 +433,11 @@ impl Runtime {
             .export_backup()
             .await
             .map_err(|_| "State backup read failed")?;
-        if self.bucket.put(key, bytes).execute().await?.is_none() {
+        if self.bucket.put(key, bytes.bytes).execute().await?.is_none() {
             return Err("State backup was not written".into());
         }
+
+        self.record_success("last_backup_ok_at").await;
 
         let mut keys = Vec::new();
         let mut cursor = None;
@@ -295,7 +458,7 @@ impl Runtime {
         for batch in old.chunks(1000) {
             self.bucket.delete_multiple(batch.to_vec()).await?;
         }
-        Ok(old.len())
+        Ok((old.len(), bytes.skipped_pins, bytes.skipped_holds))
     }
 }
 
@@ -305,25 +468,10 @@ async fn serve(
     method: String,
     path: String,
 ) -> Result<Response> {
-    if request
-        .headers()
-        .get("content-length")?
-        .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|length| length > MAX_BODY as u64)
-    {
-        return body_limit();
-    }
     let body = if method == Method::Post.as_ref() {
-        match bounded_request_body(&request, MAX_BODY).await {
+        match bounded_publish_body(&request).await {
             Ok(bytes) => bytes,
-            Err(BodyError::LimitExceeded) => return body_limit(),
-            Err(BodyError::Unavailable) => {
-                return error(
-                    400,
-                    "invalid_request_body",
-                    "Could not read registry request body",
-                );
-            }
+            Err(response) => return Ok(response),
         }
     } else {
         Vec::new()
@@ -343,14 +491,6 @@ async fn serve(
                 body,
             })
             .await,
-    )
-}
-
-fn body_limit() -> Result<Response> {
-    error(
-        413,
-        "request_body_limit",
-        "Registry request body exceeds 64 KiB",
     )
 }
 
@@ -390,17 +530,4 @@ fn secret(env: &Env, name: &'static str) -> std::result::Result<String, &'static
         return Err(name);
     }
     Ok(value.to_owned())
-}
-
-fn endpoint(
-    env: &Env,
-    name: &'static str,
-    origin_only: bool,
-) -> std::result::Result<String, &'static str> {
-    let value = required_var(env, name)?;
-    if valid_endpoint(value.trim_end_matches('/'), "https://", origin_only) {
-        Ok(value)
-    } else {
-        Err(name)
-    }
 }
