@@ -45,11 +45,61 @@ impl ObjectBackend for MemoryObjects {
         let keys: Vec<_> = matching.by_ref().take(2).cloned().collect();
         let truncated = matching.next().is_some();
         ObjectPage {
-            cursor: keys.last().cloned(),
+            cursor: keys.last().filter(|_| truncated).cloned(),
             keys,
             truncated,
         }
     }
+}
+
+struct StalledBackend;
+
+impl ObjectBackend for StalledBackend {
+    async fn get(&self, _: &str) -> Option<(Vec<u8>, Etag)> {
+        panic!("unexpected backend read")
+    }
+
+    async fn put(&self, key: &str, _: &[u8], condition: Option<Precondition<'_>>) -> Option<Etag> {
+        assert!(!key.is_empty(), "empty key reached the backend");
+        assert!(
+            condition.is_none(),
+            "unconditional put passed a precondition"
+        );
+        None
+    }
+
+    async fn list_page(&self, _: &str, _: Option<&str>) -> ObjectPage {
+        ObjectPage {
+            keys: vec!["p/x".into()],
+            cursor: Some("same".into()),
+            truncated: true,
+        }
+    }
+}
+
+#[test]
+fn empty_object_keys_are_rejected_before_the_backend() {
+    run(async {
+        let store = R2Store::new(StalledBackend);
+        assert_eq!(store.get("").await, None);
+        assert_eq!(
+            store.put("", b"data", Expect::Any).await,
+            Err(StoreError::InvalidKey)
+        );
+    });
+}
+
+#[test]
+#[should_panic(expected = "R2 listing cursor did not advance")]
+fn a_non_advancing_cursor_fails_closed() {
+    run(R2Store::new(StalledBackend).list("p/"));
+}
+
+#[test]
+#[should_panic(expected = "R2 returned no object for an unconditional put")]
+fn an_unconditional_put_without_a_result_is_not_a_conflict() {
+    let store = R2Store::new(StalledBackend);
+    let _ = run(store.put("p/x", b"data", Expect::Any));
 }
 
 fn run<F: Future>(future: F) -> F::Output {

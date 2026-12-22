@@ -37,10 +37,16 @@ impl<B: ObjectBackend> R2Store<B> {
 
 impl<B: ObjectBackend> Store for R2Store<B> {
     async fn get(&self, path: &str) -> Option<(Vec<u8>, Etag)> {
+        if path.is_empty() {
+            return None;
+        }
         self.backend.get(path).await
     }
 
     async fn put(&self, path: &str, bytes: &[u8], expect: Expect) -> Result<Etag, StoreError> {
+        if path.is_empty() {
+            return Err(StoreError::InvalidKey);
+        }
         let condition = match &expect {
             Expect::Absent => Some(Precondition::Absent),
             Expect::Etag(etag) => Some(Precondition::Match(&etag.0)),
