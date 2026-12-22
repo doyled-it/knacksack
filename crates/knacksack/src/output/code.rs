@@ -13,6 +13,7 @@ use crate::executable::{ExecPart, PartKind};
 
 use super::{
     capabilities::{self, Download},
+    diagnostic::Diagnostic,
     sanitize,
     theme::Theme,
     width::wrap,
@@ -276,6 +277,79 @@ pub(crate) fn write_prompt<'a>(
     verbose: bool,
     indent: &str,
 ) -> io::Result<()> {
+    let groups = group_parts(parts);
+    if groups.is_empty() {
+        return Ok(());
+    }
+    write_line(out, theme, UNVERIFIED, indent, indent)?;
+    let body_indent = format!("{indent}  ");
+    let continuation = format!("{indent}    ");
+    let label_groups = groups.len() > 1;
+    for group in groups {
+        if label_groups {
+            let names = group
+                .names
+                .iter()
+                .map(|name| format!("`{}`", field(name, theme, verbose).0));
+            let names = names.collect::<Vec<_>>().join(", ");
+            write_line(out, theme, &names, indent, &body_indent)?;
+        }
+        let text = group_text(theme, group, verbose);
+        for line in text.topics {
+            write_line(out, theme, &line, &body_indent, &continuation)?;
+        }
+        for line in text.details {
+            write_line(out, theme, &line, &continuation, &continuation)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_note<'a>(
+    theme: &Theme,
+    folder: &str,
+    parts: impl IntoIterator<Item = (PartKind, &'a PartFindings)>,
+    verbose: bool,
+) -> Diagnostic {
+    let mut counts = BTreeMap::new();
+    let groups = group_parts(parts.into_iter().map(|(kind, findings)| {
+        *counts.entry(kind).or_insert(0) += 1;
+        ("", Some(findings))
+    }));
+    let counts = counts
+        .into_iter()
+        .map(|(kind, count)| {
+            let noun = match kind {
+                PartKind::Hook => "hook",
+                PartKind::Mcp => "MCP server",
+                PartKind::Lsp => "language server",
+                PartKind::Monitor => "monitor",
+                PartKind::Module => "module",
+                PartKind::Setting => "status line",
+            };
+            let plural = if count == 1 { "" } else { "s" };
+            format!("{count} {noun}{plural}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let folder = sanitize::entry(folder);
+    let mut note = Diagnostic::note(format!("what ks finds in the code of {folder} ({counts})"));
+    let mut capped = false;
+    for group in groups {
+        let text = group_text(theme, group, verbose);
+        capped |= text.capped;
+        note.causes.extend(text.topics);
+        note.causes.extend(text.details);
+    }
+    if capped {
+        note = note.help("run `ks check -v` to list every item");
+    }
+    note
+}
+
+fn group_parts<'a>(
+    parts: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
+) -> Vec<Group<'a>> {
     let mut groups: Vec<Group<'_>> = Vec::new();
     for (name, findings) in parts {
         let download = findings.and_then(|part| part.downloaded_package.as_ref());
@@ -299,37 +373,20 @@ pub(crate) fn write_prompt<'a>(
             });
         }
     }
-    if groups.is_empty() {
-        return Ok(());
-    }
-    write_line(out, theme, UNVERIFIED, indent, indent)?;
-    let body_indent = format!("{indent}  ");
-    let continuation = format!("{indent}    ");
-    let label_groups = groups.len() > 1;
-    for group in groups {
-        if label_groups {
-            let names = group
-                .names
-                .iter()
-                .map(|name| format!("`{}`", field(name, theme, verbose)));
-            let names = names.collect::<Vec<_>>().join(", ");
-            write_line(out, theme, &names, indent, &body_indent)?;
-        }
-        write_group(out, theme, group, verbose, &body_indent, &continuation)?;
-    }
-    Ok(())
+    groups
 }
 
-fn write_group(
-    out: &mut impl Write,
-    theme: &Theme,
-    group: Group<'_>,
-    verbose: bool,
-    indent: &str,
-    continuation: &str,
-) -> io::Result<()> {
+#[derive(Default)]
+struct GroupText {
+    topics: Vec<String>,
+    details: Vec<String>,
+    capped: bool,
+}
+
+fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
+    let mut text = GroupText::default();
     let Some(part) = group.part else {
-        return Ok(());
+        return text;
     };
     let findings = &part.findings;
     let topics = [
@@ -348,12 +405,13 @@ fn write_group(
             .iter()
             .all(|gap| matches!(gap.reason, Reason::FileNotRead | Reason::LimitReached));
     if unread {
-        write_line(out, theme, UNREAD, indent, continuation)?;
+        text.topics.push(UNREAD.into());
     } else if no_items
         && findings.unfollowed.is_empty()
         && group.downloads.iter().all(Option::is_none)
     {
-        return write_line(out, theme, EMPTY, indent, continuation);
+        text.topics.push(EMPTY.into());
+        return text;
     }
     for (label, items) in topics {
         if items.is_empty() {
@@ -366,19 +424,18 @@ fn write_group(
         };
         let mut entries: Vec<_> = shown
             .iter()
-            .map(|item| format_finding(item, theme, label == CONTACTS, verbose))
+            .map(|item| {
+                let (entry, capped) = format_finding(item, theme, label == CONTACTS, verbose);
+                text.capped |= capped;
+                entry
+            })
             .collect();
         let more = items.len() - shown.len();
         if more > 0 {
             entries.push(format!("{MORE_PREFIX} {more} {MORE_SUFFIX}"));
+            text.capped = true;
         }
-        write_line(
-            out,
-            theme,
-            &format!("{label} {}", entries.join(", ")),
-            indent,
-            continuation,
-        )?;
+        text.topics.push(format!("{label} {}", entries.join(", ")));
     }
     for download in group.downloads.iter().flatten() {
         let spec = sanitize::entry(&download.spec);
@@ -389,7 +446,7 @@ fn write_group(
         if !download.exact {
             line.push_str(MUTABLE_DOWNLOAD);
         }
-        write_line(out, theme, &line, indent, continuation)?;
+        text.topics.push(line);
     }
     if (verbose || group.downloads.contains(&None)) && !findings.unfollowed.is_empty() {
         let mut counts = BTreeMap::new();
@@ -412,42 +469,47 @@ fn write_group(
             UNFOLLOWED_SUFFIX_MANY
         };
         let line = format!("{UNFOLLOWED_PREFIX} {total} {suffix} {counts}");
-        write_line(out, theme, &line, indent, continuation)?;
+        text.topics.push(line);
         if verbose {
             for gap in &findings.unfollowed {
                 let (reason, _) = reason_label(gap.reason);
                 let file = sanitize::entry(&gap.file);
                 let line = format!("{reason} {file}:{}", gap.line);
-                write_line(out, theme, &line, continuation, continuation)?;
+                text.details.push(line);
             }
         }
     }
-    Ok(())
+    text
 }
 
-fn format_finding(item: &Finding, theme: &Theme, host: bool, verbose: bool) -> String {
-    let name = if host && matches!(item.name.as_str(), RUNTIME_HOST | LISTENS) {
-        item.name.clone()
+fn format_finding(item: &Finding, theme: &Theme, host: bool, verbose: bool) -> (String, bool) {
+    let (name, name_capped) = if host && matches!(item.name.as_str(), RUNTIME_HOST | LISTENS) {
+        (item.name.clone(), false)
     } else {
-        format!("`{}`", field(&item.name, theme, verbose))
+        let (name, capped) = field(&item.name, theme, verbose);
+        (format!("`{name}`"), capped)
     };
-    format!("{name} {}:{}", field(&item.file, theme, verbose), item.line)
+    let (file, file_capped) = field(&item.file, theme, verbose);
+    (
+        format!("{name} {file}:{}", item.line),
+        name_capped || file_capped,
+    )
 }
 
-fn field(raw: &str, theme: &Theme, verbose: bool) -> String {
+fn field(raw: &str, theme: &Theme, verbose: bool) -> (String, bool) {
     let clean = sanitize::entry(raw);
     if verbose {
-        return clean;
+        return (clean, false);
     }
     let limit = FIELD_LIMIT.min(theme.width.saturating_sub(10));
     let mut columns = 0;
     for (count, (end, ch)) in clean.char_indices().enumerate() {
         columns += ch.width().unwrap_or(0);
         if count == limit || columns > limit {
-            return format!("{}{TRUNCATED}", &clean[..end]);
+            return (format!("{}{TRUNCATED}", &clean[..end]), true);
         }
     }
-    clean
+    (clean, false)
 }
 
 fn write_line(

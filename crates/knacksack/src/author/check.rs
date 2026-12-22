@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use knacksack_index::code::read_parts;
 use serde_json::Value;
 
 use crate::{
@@ -20,14 +21,19 @@ use crate::{
     },
     checksum::entries_from_dir,
     executable::{
-        EntryFiles, ExecutableError, ExecutableParts, MANIFESTS, Runs, executable_parts, runs,
+        EntryFiles, ExecPart, ExecutableError, ExecutableParts, MANIFESTS, PartKind, Runs,
+        executable_parts, runs,
     },
     lock::Lock,
     manifest::{
         self, Agent, Dependency, Manifest, Marketplace, MarketplaceLocation, MarketplacePlugin,
         MarketplaceRemote, Package, Powers, absolute_marketplace_path,
     },
-    output::{diagnostic::Diagnostic, sanitize},
+    output::{
+        code::{PartFindings, part_findings},
+        diagnostic::Diagnostic,
+        sanitize,
+    },
     source::public_url,
     store::{Store, StoreEnv, cache_dir},
 };
@@ -44,6 +50,19 @@ pub(crate) struct Findings {
     pub(crate) warnings: Vec<Finding>,
     pub(crate) plugins: usize,
     pub(crate) remote_plugins: usize,
+    pub(crate) code: Option<Vec<PackageCode>>,
+}
+
+pub(crate) struct PackageCode {
+    pub(crate) folder: String,
+    pub(crate) parts: Vec<PartCode>,
+}
+
+pub(crate) struct PartCode {
+    pub(crate) kind: PartKind,
+    pub(crate) id: String,
+    pub(crate) path: String,
+    pub(crate) findings: PartFindings,
 }
 
 pub(crate) struct Finding {
@@ -510,6 +529,37 @@ fn check_executable_powers(
             findings,
         );
     }
+    if let Some(code) = &mut findings.code {
+        let requested: Vec<_> = selection
+            .parts
+            .iter()
+            .filter(|part| part_runs_on_targets(part, &targets))
+            .collect();
+        if !requested.is_empty() {
+            let parts = requested
+                .iter()
+                .zip(read_parts(&entries, &selection, &requested))
+                .map(|(part, findings)| PartCode {
+                    kind: part.kind,
+                    id: part.id.clone(),
+                    path: part.definition_path.clone(),
+                    findings: part_findings(part, findings),
+                })
+                .collect();
+            let folder = if root == report_root {
+                ".".into()
+            } else {
+                build::relative_path(report_root, root)
+            };
+            code.push(PackageCode { folder, parts });
+        }
+    }
+}
+
+fn part_runs_on_targets(part: &ExecPart, targets: &[Agent]) -> bool {
+    targets
+        .iter()
+        .any(|&agent| runs(agent, part.source) == Runs::Yes)
 }
 
 fn check_powers(
@@ -534,12 +584,7 @@ fn check_powers(
     let mut detected: Vec<_> = selection
         .parts
         .iter()
-        .filter(|part| {
-            matches_kind(part)
-                && targets
-                    .iter()
-                    .any(|&agent| runs(agent, part.source) == Runs::Yes)
-        })
+        .filter(|part| matches_kind(part) && part_runs_on_targets(part, targets))
         .map(|part| part.id.as_str())
         .collect();
     detected.sort_unstable();
@@ -720,7 +765,10 @@ fn check_marketplace(
         findings.problems.push(finding);
     }
     for (path, manifest) in plan.plugins {
-        let mut plugin = Findings::default();
+        let mut plugin = Findings {
+            code: findings.code.as_ref().map(|_| Vec::new()),
+            ..Findings::default()
+        };
         let directory = root.join(&path);
         let package = manifest
             .package
@@ -750,6 +798,9 @@ fn check_marketplace(
                 .into_iter()
                 .map(|entry| entry.for_plugin(&path)),
         );
+        if let (Some(code), Some(plugin_code)) = (&mut findings.code, plugin.code) {
+            code.extend(plugin_code);
+        }
     }
 }
 
