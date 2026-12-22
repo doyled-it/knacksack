@@ -121,6 +121,8 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the `deplo
 
 ## Operator checklist
 
+Use the [key custody and ceremony reference](registry-keys.md) for key setup and rotation.
+
 These steps need a person with accounts and authority. None is done in this repository.
 
 - [ ] Choose the hosting platform and open the account. Plan: Cloudflare Workers Paid, about 5 US dollars a month, with R2 and one Durable Object. Set a spending alert and know where the kill switch is.

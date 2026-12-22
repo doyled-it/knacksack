@@ -3,61 +3,38 @@ set -eu
 
 scripts=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 scratch=$1
-REGISTRY_TOOLS_REAL=$2
-FIXTURES=$scratch
+KS_REGISTRY_TOOLS=$2
+KS_JQ=$(command -v jq)
 WRANGLER_LOG=$scratch/wrangler.log
 KS_REGISTRY_KEYS_DIR="$scratch/keys with spaces"
-export REGISTRY_TOOLS_REAL FIXTURES WRANGLER_LOG KS_REGISTRY_KEYS_DIR
-mkdir "$scratch/bin"
+KS_WRANGLER="$scratch/wrangler stub"
+export KS_REGISTRY_TOOLS KS_JQ KS_WRANGLER WRANGLER_LOG KS_REGISTRY_KEYS_DIR
 
-cat > "$scratch/bin/registry-tools" <<'STUB'
-#!/bin/sh
-set -eu
-case $1 in
-    check-key-dir)
-        # Exercise the real guard except for the fixture path in target/.
-        case $3 in
-            "$FIXTURES/keys with spaces"|"$FIXTURES/keys with spaces/staging"|"$FIXTURES/keys with spaces/production") exit 0 ;;
-        esac
-        ;;
-    gen-key)
-        test "$2" = --kind
-        test "$4" = --id
-        test "$6" = --out
-        umask 077
-        cp "$FIXTURES/$5.seed" "$7/$5.seed"
-        cp "$FIXTURES/$5.pub" "$7/$5.pub"
-        exit 0
-        ;;
-esac
-exec "$REGISTRY_TOOLS_REAL" "$@"
-STUB
-
-cat > "$scratch/bin/wrangler" <<'STUB'
+cat > "$KS_WRANGLER" <<'STUB'
 #!/bin/sh
 set -eu
 {
     printf '%s\n' "$@"
     shasum -a 256 | cut -d ' ' -f 1
 } > "$WRANGLER_LOG"
+[ "${WRANGLER_FAIL:-0}" -eq 0 ]
 STUB
-
-chmod +x "$scratch/bin/registry-tools" "$scratch/bin/wrangler"
-PATH=$scratch/bin:$PATH
-export PATH
+chmod +x "$KS_WRANGLER"
 cd "$scratch"
 ceremony=$scripts/registry/ceremony.sh
 
-# A declined ceremony cannot write key files or pass credentials to Wrangler.
+# The real guard permits an outside directory, but refusal still writes nothing.
 if printf 'production\n' | sh "$ceremony" init staging --run-wrangler > refusal.out 2>&1; then
     echo 'Expected confirmation to fail' >&2
     exit 1
 fi
+grep -F "registry-tools: $KS_REGISTRY_TOOLS" refusal.out
+grep -F "jq: $KS_JQ" refusal.out
+grep -F "wrangler: $KS_WRANGLER" refusal.out
 grep -F 'type staging to continue' refusal.out
 test ! -e "$KS_REGISTRY_KEYS_DIR"
 test ! -e "$WRANGLER_LOG"
 
-# This path is checked by the real binary, with a Git marker inside the fixture.
 mkdir -p "$scratch/repo/.git"
 if printf 'staging\n' | KS_REGISTRY_KEYS_DIR="$scratch/repo/private" sh "$ceremony" init staging > git.out 2>&1; then
     echo 'Expected the Git work tree to be rejected' >&2
@@ -71,14 +48,14 @@ directory="$KS_REGISTRY_KEYS_DIR/staging"
 expected_hash=$(shasum -a 256 < "$directory/staging-online-1.seed" | cut -d ' ' -f 1)
 printf '%s\n' secret put ONLINE_KEY_SEED --env staging "$expected_hash" > wrangler.expected
 diff -u wrangler.expected "$WRANGLER_LOG"
-grep -F 'wrangler secret put ONLINE_KEY_SEED --env staging' init.out
+grep -F 'secret put ONLINE_KEY_SEED --env staging <' init.out
 
 printf 'production\n' | sh "$ceremony" init production > production.out 2>&1
 diff -u wrangler.expected "$WRANGLER_LOG"
 test -f "$KS_REGISTRY_KEYS_DIR/production/production-online-1.seed"
 
 cp "$directory/staging-online-1.pub" original.pub
-cp staging-online-2.pub "$directory/staging-online-1.pub"
+cp "$directory/staging-root.pub" "$directory/staging-online-1.pub"
 if printf 'staging\n' | sh "$ceremony" rotate-online staging > changed.out 2>&1; then
     echo 'Expected a replaced public key file to be rejected' >&2
     exit 1
@@ -87,18 +64,73 @@ test ! -e "$directory/staging-online-2.seed"
 mv original.pub "$directory/staging-online-1.pub"
 
 printf 'staging\n' | sh "$ceremony" rotate-online staging > rotate.out 2>&1
-jq -e '.serial == 2 and [.keys[].key_id] == ["staging-online-1", "staging-online-2"]' "$directory/keys.json"
+"$KS_JQ" -e '.serial == 2 and [.keys[].key_id] == ["staging-online-1", "staging-online-2"]' "$directory/keys.json"
 printf 'staging\n' | sh "$ceremony" resign-keys staging > resign.out 2>&1
-jq -e '.serial == 3 and (.keys | length) == 2' "$directory/keys.json"
+"$KS_JQ" -e '.serial == 3 and (.keys | length) == 2' "$directory/keys.json"
 printf 'staging\n' | sh "$ceremony" revoke-online staging --key-id staging-online-2 > revoke.out 2>&1
-jq -e '.serial == 4 and [.keys[].key_id] == ["staging-online-1", "staging-online-4"]' "$directory/keys.json"
+"$KS_JQ" -e '.serial == 4 and [.keys[].key_id] == ["staging-online-1", "staging-online-4"]' "$directory/keys.json"
 sh "$ceremony" root-rotation > root-rotation.out 2>&1
 test ! -e "$directory/staging-root-2.seed"
 diff -u wrangler.expected "$WRANGLER_LOG"
-for seed_file in ./*.seed; do
+
+if printf 'production\n' | WRANGLER_FAIL=1 KS_REGISTRY_KEYS_DIR="$scratch/upload-failure" \
+    sh "$ceremony" init production --run-wrangler > upload-failure.out 2>&1; then
+    echo 'Expected the failed upload to fail the ceremony' >&2
+    exit 1
+fi
+grep -F 'Retry the upload manually' upload-failure.out
+grep -F 'secret put ONLINE_KEY_SEED --env production <' upload-failure.out
+test -f "$scratch/upload-failure/production/keys.json"
+if printf 'production\n' | KS_REGISTRY_KEYS_DIR="$scratch/upload-failure" \
+    sh "$ceremony" init production --run-wrangler > upload-retry.out 2>&1; then
+    echo 'Expected init to refuse an installed key list' >&2
+    exit 1
+fi
+
+epoch=$(date -u +%s)
+timestamp() {
+    seconds=$((epoch + $1 * 86400))
+    date -u -d "@$seconds" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
+        date -u -r "$seconds" +%Y-%m-%dT%H:%M:%SZ
+}
+fixture_list() {
+    base=$scratch/$1
+    id=$2
+    start=$3
+    online_end=$4
+    list_end=$5
+    dir=$base/staging
+    "$KS_REGISTRY_TOOLS" gen-key --id staging-root --out "$dir"
+    "$KS_REGISTRY_TOOLS" gen-key --id "$id" --out "$dir"
+    KS_REGISTRY_TOOLS_TEST_CLOCK=1 "$KS_REGISTRY_TOOLS" sign-keys --initial \
+        --root-seed "$dir/staging-root.seed" --root-id staging-root --serial 1 \
+        --now "$(timestamp "$start")" --expires-at "$(timestamp "$list_end")" \
+        --online "$id:$dir/$id.pub:$(timestamp "$start"):$(timestamp "$online_end")" \
+        --out "$dir/keys.json"
+}
+fixture_list reminder old-key -101 19 79 > reminder-setup.out
+printf 'staging\n' | KS_REGISTRY_KEYS_DIR="$scratch/reminder" sh "$ceremony" resign-keys staging > reminder.out 2>&1
+grep -F '90-day rotation is due' reminder.out
+if KS_REGISTRY_KEYS_DIR="$scratch/reminder" sh "$ceremony" revoke-online staging < /dev/null > no-default.out 2>&1; then
+    echo 'Expected missing default revocation candidate to fail' >&2
+    exit 1
+fi
+grep -F 'No online key to revoke' no-default.out
+
+fixture_list expired staging-online-1 -181 -61 -1 > expired-setup.out
+if printf 'staging\n' | KS_REGISTRY_KEYS_DIR="$scratch/expired" sh "$ceremony" resign-keys staging > expired-resign.out 2>&1; then
+    echo 'Expected an expired list with no active online keys to require rotation' >&2
+    exit 1
+fi
+grep -F 'No unexpired online keys remain' expired-resign.out
+printf 'staging\n' | KS_REGISTRY_KEYS_DIR="$scratch/expired" sh "$ceremony" rotate-online staging > expired-rotate.out 2>&1
+grep -F 'keys.json expired at' expired-rotate.out
+"$KS_JQ" -e '.serial == 2 and [.keys[].key_id] == ["staging-online-2"]' "$scratch/expired/staging/keys.json"
+
+for seed_file in ./*/*/*.seed; do
     if grep -qF -f "$seed_file" ./*.out "$WRANGLER_LOG"; then
         echo 'Seed text was disclosed' >&2
         exit 1
     fi
 done
-printf 'Verified confirmation, Git refusal, key list changes and Wrangler stdin\n'
+printf 'Verified confirmation, Git refusal, rotation, recovery and Wrangler stdin\n'

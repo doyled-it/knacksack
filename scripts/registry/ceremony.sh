@@ -1,6 +1,8 @@
 #!/bin/sh
 set +x
 set -eu
+# shellcheck disable=SC3045
+ulimit -c 0 2>/dev/null || :
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -37,8 +39,15 @@ case "$action:${1-}:$#" in
     *) usage ;;
 esac
 
+registry_tools=$(command -v "${KS_REGISTRY_TOOLS:-registry-tools}") || registry_tools=
+jq_bin=$(command -v "${KS_JQ:-jq}") || jq_bin=
+wrangler_bin=$(command -v "${KS_WRANGLER:-wrangler}") || wrangler_bin=
+printf 'registry-tools: %s\njq: %s\nwrangler: %s\n' \
+    "${registry_tools:-unavailable}" "${jq_bin:-unavailable}" "${wrangler_bin:-unavailable}"
+
+[ -n "$registry_tools" ] || fail 'registry-tools was not found.'
 [ -n "${KS_REGISTRY_KEYS_DIR:-}" ] || fail 'Set KS_REGISTRY_KEYS_DIR to a private directory outside Git.'
-registry-tools check-key-dir --out "$KS_REGISTRY_KEYS_DIR"
+"$registry_tools" check-key-dir --out "$KS_REGISTRY_KEYS_DIR"
 if [ "$action" = root-rotation ]; then
     printf '%s\n' \
         'Generate a new root offline for one environment and verify its backup.' \
@@ -49,13 +58,31 @@ if [ "$action" = root-rotation ]; then
     exit 0
 fi
 
+[ -n "$jq_bin" ] || fail 'jq was not found.'
+timestamp() {
+    seconds=$((epoch + $1 * 86400))
+    format=+%Y-%m-%dT%H:%M:%SZ
+    date -u -d "@$seconds" "$format" 2>/dev/null || date -u -r "$seconds" "$format"
+}
+public_key() {
+    value=$(cat "$1") || fail 'Could not read a public key file.'
+    case "$value" in
+        ed25519-public:*) printf '%s\n' "${value#ed25519-public:}" ;;
+        *) fail 'The public key file looks like a seed. Use a tagged ed25519-public file.' ;;
+    esac
+}
+upload_command() {
+    printf '"$%s" secret put ONLINE_KEY_SEED --env %s < "$%s/%s/%s.seed"\n' \
+        '{KS_WRANGLER:-wrangler}' "$environment" KS_REGISTRY_KEYS_DIR "$environment" "$online"
+}
+
 directory=$KS_REGISTRY_KEYS_DIR/$environment
 case "$directory" in /*) ;; *) directory=$(pwd -P)/$directory ;; esac
-registry-tools check-key-dir --out "$directory"
+"$registry_tools" check-key-dir --out "$directory"
 keys=$directory/keys.json
 root=$environment-root
 serial_number() {
-    jq -er '.serial | select(type == "number" and . >= 1 and . < 9007199254740991 and floor == .)' "$keys"
+    "$jq_bin" -er '.serial | select(type == "number" and . >= 1 and . <= 9007199254740991 and floor == .)' "$keys"
 }
 
 case "$action" in
@@ -65,21 +92,31 @@ case "$action" in
         printf 'Generate a root, an online key and three operator keys for %s. Sign the initial keys.json.\n' "$environment"
         if "$run_wrangler"; then
             printf 'After signing, upload the online seed to Wrangler for %s.\n' "$environment"
-            command -v wrangler >/dev/null || fail 'Wrangler is required with --run-wrangler.'
+            [ -n "$wrangler_bin" ] || fail 'Wrangler is required with --run-wrangler.'
         fi
         ;;
     *)
         [ -f "$keys" ] || fail 'This environment needs an existing keys.json.'
-        previous_serial=$(serial_number)
+        previous_serial=$(serial_number) || fail 'The current keys.json has an invalid serial.'
+        [ "$previous_serial" -lt 9007199254740991 ] || fail 'The current keys.json is already at the maximum serial.'
         serial=$((previous_serial + 1))
-        root=$(jq -er '.signature.key_id' "$keys")
+        root=$("$jq_bin" -er '.signature.key_id' "$keys")
         case "$root" in
             ''|*[!A-Za-z0-9_-]*) fail 'The current keys.json contains an invalid root key id.' ;;
         esac
-        pin=$(cat "$directory/$root.pub")
+        pin=$(public_key "$directory/$root.pub")
         status=0
-        registry-tools verify-keys --root "$root:$pin" --file "$keys" || status=$?
+        case "$action" in
+            resign-keys|rotate-online) set -- --allow-expired ;;
+            *) set -- ;;
+        esac
+        "$registry_tools" verify-keys --root "$root:$pin" --file "$keys" "$@" || status=$?
         [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || fail 'The current keys.json did not verify.'
+        epoch=$(date -u +%s)
+        # shellcheck disable=SC2016
+        "$jq_bin" -r --arg now "$(timestamp 0)" --arg cutoff "$(timestamp 30)" \
+            '.keys[] | select(.not_before <= $now and .not_after > $now and .not_after < $cutoff)
+            | "warning: online key \(.key_id) expires at \(.not_after). The 90-day rotation is due."' "$keys"
         case "$action" in
             rotate-online)
                 printf 'Generate a new online key for %s and sign keys.json with both the old and new online keys.\n' "$environment"
@@ -89,12 +126,15 @@ case "$action" in
                 ;;
             revoke-online)
                 if [ -z "$revoked" ]; then
-                    revoked=$(jq -er \
-                        '[.keys[] | select(.key_id | startswith($prefix))]
+                    # shellcheck disable=SC2016
+                    revoked=$("$jq_bin" -er \
+                        '[.keys[] | select(.key_id | startswith($prefix) and (split("-")[-1] | test("^[0-9]+$")))]
                         | max_by(.key_id | split("-")[-1] | tonumber).key_id // empty' \
-                        --arg prefix "$environment-online-" "$keys")
+                        --arg prefix "$environment-online-" "$keys") ||
+                        fail 'No online key to revoke. Pass --key-id.'
                 fi
-                jq -e --arg key "$revoked" 'any(.keys[]; .key_id == $key)' "$keys" >/dev/null ||
+                # shellcheck disable=SC2016
+                "$jq_bin" -e --arg key "$revoked" 'any(.keys[]; .key_id == $key)' "$keys" >/dev/null ||
                     fail 'The selected online key is absent from keys.json.'
                 printf 'Remove %s from the %s key list and generate a replacement online key.\n' "$revoked" "$environment"
                 ;;
@@ -108,7 +148,7 @@ IFS= read -r confirmation || fail 'Confirmation required.'
 
 umask 077
 mkdir -p "$directory"
-registry-tools check-key-dir --out "$directory"
+"$registry_tools" check-key-dir --out "$directory"
 lock=$directory/.ceremony.lock
 mkdir "$lock" || fail 'A ceremony is already in progress or left a lock after interruption.'
 stage=
@@ -130,11 +170,6 @@ else
 fi
 
 epoch=$(date -u +%s)
-timestamp() {
-    seconds=$((epoch + $1 * 86400))
-    format=+%Y-%m-%dT%H:%M:%SZ
-    date -u -d "@$seconds" "$format" 2>/dev/null || date -u -r "$seconds" "$format"
-}
 now=$(timestamp 0)
 expires=$(timestamp 180)
 online_end=$(timestamp 120)
@@ -142,7 +177,8 @@ online=$environment-online-$serial
 
 set --
 if [ "$action" != init ]; then
-    jq -r --arg now "$now" --arg revoked "$revoked" \
+    # shellcheck disable=SC2016
+    "$jq_bin" -r --arg now "$now" --arg revoked "$revoked" \
         '.keys[] | select(.key_id != $revoked and .not_after >= $now)
         | [.key_id, .not_before, .not_after, .public] | @tsv' "$keys" > "$stage/online.tsv"
     tab=$(printf '\t')
@@ -150,43 +186,48 @@ if [ "$action" != init ]; then
         case "$id" in
             ''|*[!A-Za-z0-9_-]*) fail 'The current keys.json contains an invalid online key id.' ;;
         esac
-        [ "$(cat "$directory/$id.pub")" = "$public" ] ||
+        stored_public=$(public_key "$directory/$id.pub")
+        [ "$stored_public" = "$public" ] ||
             fail "The public key file for $id differs from the signed key list."
         set -- "$@" --online "$id:$directory/$id.pub:$not_before:$not_after"
     done < "$stage/online.tsv"
 fi
 
 prepare_key() {
-    kind=$1
-    id=$2
+    id=$1
     if [ -f "$directory/$id.seed" ] && [ -f "$directory/$id.pub" ]; then
-        registry-tools check-key-pair --seed "$directory/$id.seed" --public "$directory/$id.pub"
+        "$registry_tools" check-key-pair --seed "$directory/$id.seed" --public "$directory/$id.pub"
     else
-        registry-tools gen-key --kind "$kind" --id "$id" --out "$directory"
+        "$registry_tools" gen-key --id "$id" --out "$directory"
     fi
 }
 
 if [ "$action" = init ]; then
-    prepare_key root "$root"
+    prepare_key "$root"
     for custodian in primary backup custodian; do
-        prepare_key operator "$environment-operator-$custodian"
+        prepare_key "$environment-operator-$custodian"
     done
 fi
 if [ "$action" != resign-keys ]; then
-    prepare_key online "$online"
+    prepare_key "$online"
     set -- "$@" --online "$online:$directory/$online.pub:$now:$online_end"
 fi
 [ "$#" -gt 0 ] || fail 'No unexpired online keys remain. Run rotate-online to generate one.'
 
-registry-tools sign-keys --root-seed "$directory/$root.seed" --root-id "$root" \
-    --serial "$serial" --expires-at "$expires" --now "$now" "$@" --out "$stage/keys.json"
-pin=$(cat "$directory/$root.pub")
-registry-tools verify-keys --root "$root:$pin" --file "$stage/keys.json" --now "$now"
+if [ "$action" = init ]; then
+    set -- --initial "$@"
+else
+    set -- --current "$keys" "$@"
+fi
+"$registry_tools" sign-keys --root-seed "$directory/$root.seed" --root-id "$root" \
+    --serial "$serial" --expires-at "$expires" "$@" --out "$stage/keys.json"
+pin=$(public_key "$directory/$root.pub")
+"$registry_tools" verify-keys --root "$root:$pin" --file "$stage/keys.json"
 mv -f "$stage/keys.json" "$keys"
 printf 'Verified local keys.json serial %s for %s. Publish it as v1/keys.json.\n' "$serial" "$environment"
 
 if [ "$action" = init ]; then
-    registry-tools config-fragment --env "$environment" --deployment-id "$environment" \
+    "$registry_tools" config-fragment --env "$environment" --deployment-id "$environment" \
         --root "$root:$directory/$root.pub" \
         --operator "$environment-operator-primary:$directory/$environment-operator-primary.pub" \
         --operator "$environment-operator-backup:$directory/$environment-operator-backup.pub" \
@@ -194,13 +235,14 @@ if [ "$action" = init ]; then
 fi
 
 if [ "$action" != resign-keys ]; then
-    printf 'cat "$%s/%s/%s.seed" | wrangler secret put ONLINE_KEY_SEED --env %s\n' \
-        KS_REGISTRY_KEYS_DIR "$environment" "$online" "$environment"
+    upload_command
     if "$run_wrangler"; then
-        # Open the seed before Wrangler starts and close the extra descriptor in Wrangler.
-        { cat <&3 | wrangler secret put ONLINE_KEY_SEED --env "$environment" 3<&-; } \
-            3< "$directory/$online.seed"
+        if ! "$wrangler_bin" secret put ONLINE_KEY_SEED --env "$environment" < "$directory/$online.seed"; then
+            printf '%s\n' 'Retry the upload manually. This environment already has keys.json.' >&2
+            upload_command >&2
+            exit 1
+        fi
     else
-        printf 'Wrangler was not run. Follow the deployment order before switching the online secret.\n'
+        printf 'Follow the deployment order before switching the online secret.\n'
     fi
 fi
