@@ -39,6 +39,7 @@ encode_powers() {
     /usr/bin/base64 | tr '+/' '-_' | tr -d '=\n'
 }
 empty_powers=$(printf '%s' '{"fs":{"read":[],"write":[]},"net":[],"env":[],"exec":[]}' | encode_powers)
+net_powers=$(printf '%s' '{"fs":{"read":[],"write":[]},"net":["example.org"],"env":[],"exec":[]}' | encode_powers)
 
 typeset -a isolated
 isolated=(/usr/bin/env -i "HOME=$scratch/home" "PATH=$PATH"
@@ -101,6 +102,7 @@ printf '%-12s %8s %8s %8s %8s %8s %8s %8s %8s %8s\n' \
 failed=0
 measure true "$empty_powers" /usr/bin/true || failed=1
 measure sh-hook "$empty_powers" /bin/sh ./hook.sh || failed=1
+measure sh-with-net "$net_powers" /bin/sh ./hook.sh || failed=1
 if python=$(whence -p python3); then
     measure python3 "$empty_powers" "$python" -c 'import sys; sys.stdin.buffer.read()' || failed=1
 else
