@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use knacksack_index::registry::{PackageKey, Timestamp};
 use registry_service::{
-    state::{Hold, State},
+    state::{Hold, HoldPresence, State},
     traits::Clock,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -143,11 +143,19 @@ impl<K: KvBackend, C: Clock> DoState<K, C> {
         }
     }
 
-    async fn any_hold(&self, matches: impl Fn(&Hold) -> bool) -> bool {
-        match self.list::<Hold>(HOLD).await {
-            Ok(mut holds) => holds.any(|(_, hold)| hold.as_ref().map_or(true, &matches)),
-            Err(_) => true,
+    async fn hold_presence(&self, matches: impl Fn(&Hold) -> bool) -> HoldPresence {
+        let Ok(holds) = self.list::<Hold>(HOLD).await else {
+            return HoldPresence::Unknown;
+        };
+        let mut presence = HoldPresence::No;
+        for (_, record) in holds {
+            match record {
+                Ok(hold) if matches(&hold) => return HoldPresence::Yes,
+                Ok(_) => {}
+                Err(_) => presence = HoldPresence::Unknown,
+            }
         }
+        presence
     }
 
     async fn sweep<T: DeserializeOwned>(&self, prefix: &str, expired: impl Fn(&str, T) -> bool) {
@@ -261,7 +269,7 @@ impl<K: KvBackend, C: Clock> State for DoState<K, C> {
     async fn clear_hold_workflow_if_idle(&self, key: &PackageKey) {
         let pin = format!("{PIN}{key}");
         if matches!(self.get::<Pin>(&pin).await, Ok(Some(pin)) if pin.provisional)
-            && !self.any_hold(|hold| hold.verified.key == *key).await
+            && self.hold_presence(|hold| hold.verified.key == *key).await == HoldPresence::No
         {
             let _ = self.backend.delete(&pin).await;
         }
@@ -302,8 +310,9 @@ impl<K: KvBackend, C: Clock> State for DoState<K, C> {
         Some(hold)
     }
 
-    async fn has_hold_for_owner(&self, owner: &str) -> bool {
-        self.any_hold(|hold| hold.verified.key.owner == owner).await
+    async fn has_hold_for_owner(&self, owner: &str) -> HoldPresence {
+        self.hold_presence(|hold| hold.verified.key.owner == owner)
+            .await
     }
 
     async fn discard_hold(&self, id: &str, reason: &str) -> Option<Hold> {

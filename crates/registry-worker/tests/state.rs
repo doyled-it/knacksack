@@ -1,54 +1,20 @@
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-};
+use std::cell::Cell;
 
 use knacksack_index::registry::Timestamp;
 use registry_service::{
     auth::Proof,
-    state::{Hold, State},
+    state::{Hold, HoldPresence, State},
     traits::Clock,
     verify::Verified,
 };
-use registry_worker::state::{DoState, KvBackend, KvError};
+use registry_worker::state::DoState;
 
 mod support;
 use support::run;
 
-#[derive(Default)]
-struct MemoryKv(RefCell<BTreeMap<String, String>>, Cell<usize>);
-
-impl KvBackend for &MemoryKv {
-    async fn get(&self, key: &str) -> Result<Option<String>, KvError> {
-        Ok(self.0.borrow().get(key).cloned())
-    }
-
-    async fn put(&self, key: &str, value: String) -> Result<(), KvError> {
-        self.0.borrow_mut().insert(key.into(), value);
-        Ok(())
-    }
-
-    async fn put_many(&self, values: BTreeMap<String, String>) -> Result<(), KvError> {
-        self.1.set(self.1.get() + 1);
-        self.0.borrow_mut().extend(values);
-        Ok(())
-    }
-
-    async fn delete(&self, key: &str) -> Result<(), KvError> {
-        self.0.borrow_mut().remove(key);
-        Ok(())
-    }
-
-    async fn list(&self, prefix: &str) -> Result<BTreeMap<String, String>, KvError> {
-        Ok(self
-            .0
-            .borrow()
-            .iter()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect())
-    }
-}
+#[path = "support/kv.rs"]
+mod kv;
+use kv::MemoryKv;
 
 struct TestClock(Cell<Timestamp>);
 
@@ -109,7 +75,7 @@ fn sweeping_removes_only_expired_entries_and_new_instances_see_the_rest() {
         clock.0.set(expired);
         state.sweep_expired(expired).await;
         let resumed = DoState::new(&backend, &clock);
-        assert_eq!(backend.0.borrow().len(), 4);
+        assert_eq!(backend.records.borrow().len(), 4);
         assert!(!resumed.record_jti("live", live).await);
         assert!(resumed.nonce_seen("live").await);
         assert!(!resumed.nonce_seen("expired").await);
@@ -156,14 +122,14 @@ fn reservation_commits_one_backend_batch() {
                 .await,
             Err(1)
         );
-        assert_eq!(backend.1.get(), 0);
-        assert!(backend.0.borrow().is_empty());
+        assert_eq!(backend.batches.get(), 0);
+        assert!(backend.records.borrow().is_empty());
         state
             .reserve_counters(&[("owner", 1), ("global", 1)], 10)
             .await
             .unwrap();
-        assert_eq!(backend.1.get(), 1);
-        assert_eq!(backend.0.borrow().len(), 2);
+        assert_eq!(backend.batches.get(), 1);
+        assert_eq!(backend.records.borrow().len(), 2);
     });
 }
 
@@ -181,10 +147,11 @@ fn malformed_and_unknown_version_records_remain_in_storage_and_fail_closed() {
         assert!(state.put_hold(valid.clone()).await);
         let unknown = serde_json::json!({"v": 2, "data": valid}).to_string();
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&backend.0.borrow()["hold/valid"]).unwrap()["v"],
+            serde_json::from_str::<serde_json::Value>(&backend.records.borrow()["hold/valid"])
+                .unwrap()["v"],
             1
         );
-        backend.0.borrow_mut().extend([
+        backend.records.borrow_mut().extend([
             ("hold/broken".into(), "not JSON".into()),
             ("hold/future".into(), unknown.clone()),
             ("ctr/1/broken".into(), "not JSON".into()),
@@ -193,11 +160,13 @@ fn malformed_and_unknown_version_records_remain_in_storage_and_fail_closed() {
             state.list_due(now()).await.as_slice(),
             std::slice::from_ref(&valid)
         );
+        assert_eq!(state.has_hold_for_owner("team").await, HoldPresence::Yes);
         assert_eq!(state.remove_hold("valid").await, Some(valid.clone()));
         assert_eq!(state.remove_hold("broken").await, None);
         assert_eq!(state.discard_hold("future", "rejected").await, None);
-        assert!(state.has_hold_for_owner("team").await);
-        assert!(state.has_hold_for_owner("other").await);
+        conformance::assert_hold_presence(&state, "team", HoldPresence::Unknown).await;
+        conformance::assert_hold_presence(&state, "other", HoldPresence::Unknown).await;
+        assert!(state.list_due(now()).await.is_empty());
         assert_eq!(state.reserve_counters(&[("broken", 3)], 1).await, Err(0));
         state.clear_hold_workflow_if_idle(key).await;
         assert!(state.pinned_workflow(key).await.is_some());
@@ -206,9 +175,31 @@ fn malformed_and_unknown_version_records_remain_in_storage_and_fail_closed() {
             .await;
         assert!(state.pinned_workflow(key).await.is_some());
         assert_eq!(state.corrupt_records().await, Ok(3));
-        assert_eq!(backend.0.borrow()["hold/broken"], "not JSON");
-        assert_eq!(backend.0.borrow()["hold/future"], unknown);
-        assert_eq!(backend.0.borrow()["ctr/1/broken"], "not JSON");
+        assert_eq!(backend.records.borrow()["hold/broken"], "not JSON");
+        assert_eq!(backend.records.borrow()["hold/future"], unknown);
+        assert_eq!(backend.records.borrow()["ctr/1/broken"], "not JSON");
+    });
+}
+
+#[test]
+fn unavailable_hold_list_is_unknown_and_protects_provisional_pins() {
+    run(async {
+        let backend = MemoryKv::default();
+        let clock = TestClock(Cell::new(now()));
+        let state = DoState::new(&backend, &clock);
+        let key = "team/demo".parse().unwrap();
+        state.set_hold_workflow(&key, "workflow").await;
+        backend.fail_hold_list.set(true);
+        conformance::assert_hold_presence(&state, "team", HoldPresence::Unknown).await;
+        assert!(state.list_due(now()).await.is_empty());
+        state.clear_hold_workflow_if_idle(&key).await;
+        state
+            .sweep_expired(now().checked_add_seconds(8 * 86400).unwrap())
+            .await;
+        assert_eq!(
+            state.pinned_workflow(&key).await.as_deref(),
+            Some("workflow")
+        );
     });
 }
 

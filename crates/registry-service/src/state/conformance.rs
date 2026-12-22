@@ -1,6 +1,6 @@
 use knacksack_index::registry::Timestamp;
 
-use super::State;
+use super::{HoldPresence, State};
 
 pub async fn replays_and_counters_expire(
     state: &impl State,
@@ -126,8 +126,8 @@ pub async fn hold_lifecycle(state: &impl State, now: Timestamp) {
         assert!(state.put_hold(sample.clone()).await);
     }
     assert!(!state.put_hold(hold_at("first", future.release_at)).await);
-    assert!(state.has_hold_for_owner("team").await);
-    assert!(!state.has_hold_for_owner("other").await);
+    assert_hold_presence(state, "team", HoldPresence::Yes).await;
+    assert_hold_presence(state, "other", HoldPresence::No).await;
     assert_eq!(
         state.list_due(now).await,
         [past.clone(), first.clone(), second.clone()]
@@ -149,7 +149,7 @@ pub async fn hold_lifecycle(state: &impl State, now: Timestamp) {
     assert_eq!(state.remove_hold("second").await, Some(second));
     assert_eq!(state.remove_hold("later").await, Some(future));
     assert_eq!(state.remove_hold("yesterday").await, Some(past));
-    assert!(!state.has_hold_for_owner("team").await);
+    assert_hold_presence(state, "team", HoldPresence::No).await;
     state.clear_hold_workflow_if_idle(key).await;
     assert_eq!(state.pinned_workflow(key).await, None);
     state.set_pinned_workflow(key, Some(workflow)).await;
@@ -157,6 +157,10 @@ pub async fn hold_lifecycle(state: &impl State, now: Timestamp) {
     assert_eq!(state.pinned_workflow(key).await.as_deref(), Some(workflow));
     state.set_pinned_workflow(key, None).await;
     assert_eq!(state.pinned_workflow(key).await, None);
+}
+
+pub async fn assert_hold_presence(state: &impl State, owner: &str, expected: HoldPresence) {
+    assert_eq!(state.has_hold_for_owner(owner).await, expected);
 }
 
 pub async fn duplicate_keys_zero_caps_and_excess_refunds(state: &impl State) {

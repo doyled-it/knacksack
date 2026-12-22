@@ -13,6 +13,14 @@ pub struct Hold {
     pub proof: Proof,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HoldPresence {
+    Yes,
+    No,
+    /// Unreadable state may contain a matching hold.
+    Unknown,
+}
+
 /// Private service data. The HTTP service only exposes individual hold receipts.
 #[allow(async_fn_in_trait)]
 pub trait State {
@@ -26,12 +34,13 @@ pub trait State {
     async fn put_hold(&self, hold: Hold) -> bool;
     async fn list_due(&self, now: Timestamp) -> Vec<Hold>;
     async fn remove_hold(&self, id: &str) -> Option<Hold>;
-    async fn has_hold_for_owner(&self, owner: &str) -> bool;
+    async fn has_hold_for_owner(&self, owner: &str) -> HoldPresence;
     async fn discard_hold(&self, id: &str, reason: &str) -> Option<Hold>;
     async fn hold_failure(&self, id: &str) -> Option<String>;
     async fn counter(&self, key: &str, window_secs: u64) -> u64;
     async fn incr(&self, key: &str, window_secs: u64) -> u64;
     /// Reserve all requested counters in one operation or return the index of the exhausted counter.
+    /// After checking caps, increment the counter once per occurrence of each key.
     async fn reserve_counters(
         &self,
         counters: &[(&str, u64)],
@@ -164,13 +173,19 @@ impl<C: Clock> State for MemoryState<C> {
             .remove(id)
     }
 
-    async fn has_hold_for_owner(&self, owner: &str) -> bool {
-        self.inner
+    async fn has_hold_for_owner(&self, owner: &str) -> HoldPresence {
+        if self
+            .inner
             .lock()
             .expect("memory state lock")
             .holds
             .values()
             .any(|hold| hold.verified.key.owner == owner)
+        {
+            HoldPresence::Yes
+        } else {
+            HoldPresence::No
+        }
     }
 
     async fn discard_hold(&self, id: &str, reason: &str) -> Option<Hold> {

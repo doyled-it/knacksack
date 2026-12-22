@@ -10,6 +10,8 @@ use registry_worker::github::{
 
 mod support;
 use support::run;
+#[path = "support/kv.rs"]
+mod kv;
 
 const API: &str = "https://example.org/api";
 const JWKS: &str = "https://example.org/.well-known/jwks";
@@ -89,6 +91,99 @@ fn github(http: &FakeHttp) -> FetchGitHub<&FakeHttp> {
         .unwrap()
         .with_api_token("fixture-api-token")
         .with_oauth_app("test.client", "fixture-oauth-secret")
+}
+
+#[test]
+fn corrupt_hold_does_not_raise_a_new_owners_publish_quota() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use knacksack_index::registry::Timestamp;
+    use registry_service::{
+        config::ServiceConfig,
+        handlers::{Request, Service},
+        index::IndexWriter,
+        state::State,
+        store::MemoryStore,
+        traits::Ed25519Signer,
+    };
+    use registry_worker::{clock::FixedClock, state::DoState};
+    use serde_json::{Value, json};
+
+    run(async {
+        let backend = kv::MemoryKv::default();
+        backend
+            .records
+            .borrow_mut()
+            .insert("hold/broken".into(), "invalid JSON".into());
+        let clock = FixedClock::new("2026-06-01T00:00:00Z".parse::<Timestamp>().unwrap());
+        let state = DoState::new(&backend, clock);
+        let cfg = ServiceConfig {
+            publishes_per_new_owner_per_day: 1,
+            publishes_per_owner_per_day: 2,
+            ..ServiceConfig::default()
+        };
+        let writer = IndexWriter::open(
+            MemoryStore::default(),
+            Ed25519Signer::new("test", &[7; 32]),
+            clock,
+            &cfg,
+        )
+        .await;
+        let http = FakeHttp::default();
+        let repo = json!({"id":22,"owner":{"login":"team","id":11},"default_branch":"main","permissions":{"admin":true}});
+        let owner = json!({"id":11,"login":"team","created_at":"2023-01-01T00:00:00Z"});
+        // A gzip tarball containing the quota-demo manifest and one command hook.
+        let archive = STANDARD.decode(concat!(
+            "H4sIAAAAAAAC/+3TzWoCMRSG4VnPVZSzbseMTBUGvIcudCUugob+jJljk1haxHtvtGDBfafQvk8g5+NssghfUE2jLlZJ/bb4ISabNM15ZtfTmPvmO5/2",
+            "tRk3dXFjigHsY7IhP1/8T8udXXf20a3K3no3k9e9Jnu3cV6lfHMhPms/k7oylZGywJ8TTv1/Uu3i1129RO0H7n9tplf9H5vJlP4P4SDnb5f2IA/BzVW3i",
+            "+ikXV72OaWPXV7JWr23/UZuL6mVdzmu8jlSJAAAAAAAAAAAAAAAgF/yCdh/n0sAKAAA",
+        )).unwrap();
+        for _ in 0..2 {
+            http.json(json!({"app":{"client_id":"test.client"}}));
+            http.json(repo.clone());
+            http.json(owner.clone());
+            http.json(owner.clone());
+            http.json(repo.clone());
+            http.json(owner.clone());
+            http.json(json!({"object":{"type":"commit","sha":SHA}}));
+            http.json(json!({"status":"identical"}));
+            http.reply(200, &[], &[&archive]);
+        }
+        let service = Service::new(github(&http), writer, state, cfg);
+        let publish = || Request {
+            method: "POST".into(),
+            path: "/v1/publish".into(),
+            headers: [("X-GitHub-Token".into(), "fixture-device-token".into())].into(),
+            body: serde_json::to_vec(&json!({"repo":"team/repo","tag":"v1.0.0","commit":SHA}))
+                .unwrap(),
+        };
+        let result = service.handle(publish()).await;
+        assert_eq!(
+            result.status,
+            202,
+            "{}",
+            String::from_utf8_lossy(&result.body)
+        );
+        let held: Value = serde_json::from_slice(&result.body).unwrap();
+        let state = DoState::new(&backend, clock);
+        state
+            .remove_hold(held["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert!(service.writer().package_keys().await.unwrap().is_empty());
+        assert_eq!(state.counter("publish:owner:team", 86_400).await, 1);
+
+        let result = service.handle(publish()).await;
+        assert_eq!(
+            result.status,
+            429,
+            "{}",
+            String::from_utf8_lossy(&result.body)
+        );
+        let denial: Value = serde_json::from_slice(&result.body).unwrap();
+        assert_eq!(denial["error"]["kind"], "owner_publish_limit");
+        assert_eq!(state.counter("publish:owner:team", 86_400).await, 1);
+        assert_eq!(http.requests.borrow().len(), 9);
+    });
 }
 
 #[test]
