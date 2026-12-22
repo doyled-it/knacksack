@@ -977,7 +977,7 @@ fn write_code_body(
         .iter()
         .zip(parts)
         .map(|(name, part)| (name.as_str(), part.findings.as_ref()));
-    write_findings_slot(out, theme, findings)
+    write_findings_slot(out, theme, findings, verbose)
 }
 
 fn write_mixed_declarations(
@@ -1817,8 +1817,9 @@ fn write_findings_slot<'a>(
     out: &mut impl Write,
     theme: &Theme,
     findings: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
+    verbose: bool,
 ) -> io::Result<()> {
-    code::write_prompt(out, theme, findings, false, "")
+    code::write_prompt(out, theme, findings, verbose, "")
 }
 
 fn agent_label(name: &str) -> &str {
@@ -3169,6 +3170,12 @@ mod tests {
                 "It downloads `pkg@latest` from npm each time it starts, and ks cannot see its"
             ),
             "{review}"
+        );
+        assert!(!review.contains("download and run hooks/hooks.json:"));
+        let verbose_review = review_lines(&parts, true).join("\n");
+        assert!(
+            verbose_review.contains("download and run hooks/hooks.json:"),
+            "{verbose_review}"
         );
         let json = serde_json::to_value(&parts).unwrap();
         assert_eq!(

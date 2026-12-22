@@ -28,7 +28,7 @@ const SENSITIVE: &str = "reads sensitive places:";
 const RUNTIME_HOST: &str = "(host given at run time)";
 const LISTENS: &str = "(listens for connections)";
 const MORE_PREFIX: &str = "and";
-const MORE_SUFFIX: &str = "more, run ks info -v";
+const MORE_SUFFIX: &str = "more, run again with -v";
 const UNFOLLOWED_PREFIX: &str = "ks could not follow";
 const UNFOLLOWED_SUFFIX_ONE: &str = "place:";
 const UNFOLLOWED_SUFFIX_MANY: &str = "places:";
@@ -231,7 +231,7 @@ pub(crate) fn write_prompt<'a>(
     out: &mut impl Write,
     theme: &Theme,
     parts: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
-    _verbose: bool,
+    verbose: bool,
     indent: &str,
 ) -> io::Result<()> {
     let mut groups: Vec<Group<'_>> = Vec::new();
@@ -269,11 +269,11 @@ pub(crate) fn write_prompt<'a>(
             let names = group
                 .names
                 .iter()
-                .map(|name| format!("`{}`", field(name, theme)));
+                .map(|name| format!("`{}`", field(name, theme, verbose)));
             let names = names.collect::<Vec<_>>().join(", ");
             write_line(out, theme, &names, indent, &body_indent)?;
         }
-        write_group(out, theme, group, &body_indent, &continuation)?;
+        write_group(out, theme, group, verbose, &body_indent, &continuation)?;
     }
     Ok(())
 }
@@ -282,6 +282,7 @@ fn write_group(
     out: &mut impl Write,
     theme: &Theme,
     group: Group<'_>,
+    verbose: bool,
     indent: &str,
     continuation: &str,
 ) -> io::Result<()> {
@@ -316,13 +317,17 @@ fn write_group(
         if items.is_empty() {
             continue;
         }
-        let mut entries: Vec<_> = items
+        let shown = if verbose {
+            items.as_slice()
+        } else {
+            &items[..items.len().min(ITEM_LIMIT)]
+        };
+        let mut entries: Vec<_> = shown
             .iter()
-            .take(ITEM_LIMIT)
-            .map(|item| format_finding(item, theme, label == CONTACTS))
+            .map(|item| format_finding(item, theme, label == CONTACTS, verbose))
             .collect();
-        if items.len() > ITEM_LIMIT {
-            let more = items.len() - ITEM_LIMIT;
+        let more = items.len() - shown.len();
+        if more > 0 {
             entries.push(format!("{MORE_PREFIX} {more} {MORE_SUFFIX}"));
         }
         write_line(
@@ -344,7 +349,7 @@ fn write_group(
         }
         write_line(out, theme, &line, indent, continuation)?;
     }
-    if group.downloads.contains(&None) && !findings.unfollowed.is_empty() {
+    if (verbose || group.downloads.contains(&None)) && !findings.unfollowed.is_empty() {
         let mut counts = BTreeMap::new();
         for gap in &findings.unfollowed {
             *counts.entry(gap.reason).or_insert(0) += 1;
@@ -366,21 +371,32 @@ fn write_group(
         };
         let line = format!("{UNFOLLOWED_PREFIX} {total} {suffix} {counts}");
         write_line(out, theme, &line, indent, continuation)?;
+        if verbose {
+            for gap in &findings.unfollowed {
+                let (reason, _) = reason_label(gap.reason);
+                let file = sanitize::entry(&gap.file);
+                let line = format!("{reason} {file}:{}", gap.line);
+                write_line(out, theme, &line, continuation, continuation)?;
+            }
+        }
     }
     Ok(())
 }
 
-fn format_finding(item: &Finding, theme: &Theme, host: bool) -> String {
+fn format_finding(item: &Finding, theme: &Theme, host: bool, verbose: bool) -> String {
     let name = if host && matches!(item.name.as_str(), RUNTIME_HOST | LISTENS) {
         item.name.clone()
     } else {
-        format!("`{}`", field(&item.name, theme))
+        format!("`{}`", field(&item.name, theme, verbose))
     };
-    format!("{name} {}:{}", field(&item.file, theme), item.line)
+    format!("{name} {}:{}", field(&item.file, theme, verbose), item.line)
 }
 
-fn field(raw: &str, theme: &Theme) -> String {
+fn field(raw: &str, theme: &Theme, verbose: bool) -> String {
     let clean = sanitize::entry(raw);
+    if verbose {
+        return clean;
+    }
     let limit = FIELD_LIMIT.min(theme.width.saturating_sub(10));
     let mut columns = 0;
     for (count, (end, ch)) in clean.char_indices().enumerate() {

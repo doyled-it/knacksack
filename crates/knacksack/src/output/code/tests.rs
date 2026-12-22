@@ -26,12 +26,16 @@ fn part(findings: CodeFindings, definition: &str) -> PartFindings {
 }
 
 fn render(parts: &[(&str, Option<&PartFindings>)]) -> String {
+    render_with_verbosity(parts, false)
+}
+
+fn render_with_verbosity(parts: &[(&str, Option<&PartFindings>)], verbose: bool) -> String {
     let mut bytes = Vec::new();
     write_prompt(
         &mut bytes,
         &Theme::plain(100),
         parts.iter().copied(),
-        false,
+        verbose,
         "",
     )
     .unwrap();
@@ -91,13 +95,21 @@ fn lists_only_found_topics_in_order_with_evidence() {
 }
 
 #[test]
-fn caps_each_prompt_topic_at_five_items() {
+fn default_caps_topics_and_verbose_lists_every_item_and_place() {
     let scan = part(
         CodeFindings {
             hosts: (1..=7)
                 .map(|line| found("example.org", "run", line))
                 .collect(),
-            env: vec![found("HOME", "run", 9)],
+            env: vec![found(
+                "012345678901234567890123456789012345678901234567890123456789",
+                "run",
+                9,
+            )],
+            unfollowed: vec![
+                gap(Reason::CommandBuiltAtRunTime, 14),
+                gap(Reason::ComputedAccess, 9),
+            ],
             ..CodeFindings::default()
         },
         "hooks.json",
@@ -107,8 +119,21 @@ fn caps_each_prompt_topic_at_five_items() {
         concat!(
             "ks cannot verify this code.\n",
             "  contacts: `example.org` run:1, `example.org` run:2, `example.org` run:3, `example.org` run:4,\n",
-            "    `example.org` run:5, and 2 more, run ks info -v\n",
-            "  reads variables: `HOME` run:9\n",
+            "    `example.org` run:5, and 2 more, run again with -v\n",
+            "  reads variables: `012345678901234567890123456789012345678901234567...` run:9\n",
+            "  ks could not follow 2 places: 1 command built at run time, 1 access computed at run time\n",
+        )
+    );
+    assert_eq!(
+        render_with_verbosity(&[("hook", Some(&scan))], true),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  contacts: `example.org` run:1, `example.org` run:2, `example.org` run:3, `example.org` run:4,\n",
+            "    `example.org` run:5, `example.org` run:6, `example.org` run:7\n",
+            "  reads variables: `012345678901234567890123456789012345678901234567890123456789` run:9\n",
+            "  ks could not follow 2 places: 1 command built at run time, 1 access computed at run time\n",
+            "    command built at run time hooks/run.sh:14\n",
+            "    access computed at run time hooks/run.sh:9\n",
         )
     );
 }
