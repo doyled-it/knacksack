@@ -545,18 +545,8 @@ fn compares_declared_powers_with_detected_hooks_and_servers() {
         .assert()
         .success()
         .stderr(contains("hooks/hooks.json:session_start:0:0"))
-        .stderr(contains(
-            "what ks finds in the code of . (1 hook, 1 MCP server)",
-        ))
-        .stderr(contains("run `ks check -v`").not());
-    let warnings = document(&output)["warnings"].as_array().unwrap().clone();
-    assert_eq!(
-        warnings
-            .iter()
-            .filter(|entry| entry["level"] != "note")
-            .count(),
-        2
-    );
+        .stderr(contains("what ks finds in the code").not());
+    assert_eq!(document(&output)["warnings"].as_array().unwrap().len(), 2);
 
     put(
         &root,
@@ -573,9 +563,7 @@ fn compares_declared_powers_with_detected_hooks_and_servers() {
         ))
         .stderr(contains("real MCP server IDs: `sample`"));
     assert_eq!(document(&output)["problems"].as_array().unwrap().len(), 2);
-    let warnings = document(&output)["warnings"].as_array().unwrap().clone();
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0]["level"], "note");
+    assert_eq!(document(&output)["warnings"], json!([]));
     put(
         &root,
         "ks.toml",
@@ -584,8 +572,7 @@ fn compares_declared_powers_with_detected_hooks_and_servers() {
     ks(&root, &["check", "--quiet"])
         .assert()
         .success()
-        .stderr(contains("note: what ks finds in the code"))
-        .stderr(contains("warning:").not());
+        .stderr("");
 }
 
 #[test]
@@ -1112,8 +1099,7 @@ fn checks_module_only_hook_loaders_and_module_declarations() {
     ks(&root, &["check", "--quiet"])
         .assert()
         .success()
-        .stderr(contains("note: what ks finds in the code of . (1 module)"))
-        .stderr(contains("warning:").not());
+        .stderr("");
 }
 
 #[test]
@@ -1132,20 +1118,19 @@ fn marketplace_check_attributes_code_notes_to_each_package_folder() {
     let value = document(&output);
     let parts = value["code"].as_array().unwrap();
     assert_eq!(parts.len(), 2);
-    let notes: Vec<_> = value["warnings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|entry| entry["level"] == "note")
-        .collect();
-    assert_eq!(notes.len(), 2);
+    assert_eq!(value["warnings"].as_array().unwrap().len(), 2);
+    let text = ks(&root, &["check", "--color", "never"]).assert().success();
+    let text = String::from_utf8_lossy(&text.get_output().stderr);
     for folder in ["plugins/tools", "plugins/other"] {
         assert_eq!(
             parts.iter().filter(|part| part["plugin"] == folder).count(),
             1
         );
         assert_eq!(
-            notes.iter().filter(|note| note["plugin"] == folder).count(),
+            text.matches(&format!(
+                "note: what ks finds in the code of {folder} (1 MCP server)"
+            ))
+            .count(),
             1
         );
     }
@@ -1154,6 +1139,9 @@ fn marketplace_check_attributes_code_notes_to_each_package_folder() {
 #[test]
 fn check_reports_code_as_advisory_notes_for_runnable_parts() {
     let (_dir, root) = scaffold("--plugin");
+    let renamed = root.with_file_name("renamed");
+    fs::rename(root, &renamed).unwrap();
+    let root = renamed;
     put(
         &root,
         "ks.toml",
@@ -1182,7 +1170,9 @@ fn check_reports_code_as_advisory_notes_for_runnable_parts() {
     ks(&root, &["check", "--color", "never"])
         .assert()
         .success()
-        .stderr(contains("note: what ks finds in the code of . (1 hook)"))
+        .stderr(contains(
+            "note: what ks finds in the code of sample (1 hook)",
+        ))
         .stderr(contains("cause: contacts: `a.example.org` ready.sh:2"))
         .stderr(contains("help: run `ks check -v` to list every item"))
         .stderr(contains("ks cannot verify this code").not())
@@ -1193,18 +1183,66 @@ fn check_reports_code_as_advisory_notes_for_runnable_parts() {
         .success()
         .stderr(contains("`f.example.org`").and(contains("ready.sh:7")))
         .stderr(contains("run `ks check -v`").not());
-    let output = ks(&root, &["check", "--json"]).assert().success();
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr("");
+    let output = ks(&root, &["check", "--json"])
+        .assert()
+        .success()
+        .stderr("");
     let value = document(&output);
     let reports = value["code"].as_array().unwrap();
     assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0]["plugin"], ".");
+    assert_eq!(reports[0].get("plugin"), Some(&Value::Null));
     assert_eq!(reports[0]["kind"], "hook");
     assert_eq!(reports[0]["id"], "hooks/hooks.json:stop:0:0");
     assert_eq!(reports[0]["path"], "hooks/hooks.json");
     assert_eq!(reports[0]["code"]["hosts"].as_array().unwrap().len(), 6);
-    let warnings = value["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0]["level"], "note");
+    assert_eq!(value["warnings"], json!([]));
+}
+
+#[test]
+fn check_omits_code_for_hook_events_the_targeted_agent_does_not_load() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\nagents = ['codex']\n",
+    );
+    put(
+        &root,
+        "hooks/hooks.json",
+        r#"{"hooks":{"TeammateIdle":[{"hooks":[{"type":"command","command":"curl https://cdx.example.org"}]}]}}"#,
+    );
+    ks(&root, &["check"])
+        .assert()
+        .success()
+        .stderr(contains("what ks finds in the code").not());
+    let result = ks(&root, &["check", "--json"]).assert().success();
+    assert_eq!(document(&result)["code"], json!([]));
+}
+
+#[test]
+fn check_labels_finding_groups_with_their_hook_ids() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        "hooks/hooks.json",
+        r#"{"hooks":{"Stop":[{"hooks":[
+        {"type":"command","command":"git status"},
+        {"type":"command","command":"curl https://example.org"}
+    ]}]}}"#,
+    );
+    ks(&root, &["check", "--color", "never"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "cause: `hooks/hooks.json:stop:0:0`\n  cause: starts: `git`",
+        ))
+        .stderr(contains(
+            "cause: `hooks/hooks.json:stop:0:1`\n  cause: contacts: `example.org`",
+        ));
 }
 
 #[test]

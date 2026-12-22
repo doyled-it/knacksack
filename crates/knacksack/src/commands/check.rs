@@ -27,7 +27,7 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
     crate::progress::phase("Checking package files", None);
     let start = Instant::now();
     let mut findings = Findings {
-        code: Some(Vec::new()),
+        code: (globals.json || !globals.quiet).then(Vec::new),
         ..Findings::default()
     };
     let result = env::current_dir()
@@ -60,21 +60,23 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
     };
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     let code = findings.code.take().unwrap_or_default();
-    for package in &code {
-        let diagnostic = code::check_note(
-            &theme,
-            &package.folder,
-            package.parts.iter().map(|part| (part.kind, &part.findings)),
-            globals.verbose > 0,
-        );
-        findings.warnings.push(Finding {
-            diagnostic,
-            plugin: (package.folder != ".").then(|| package.folder.clone()),
-        });
-    }
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
     for finding in findings.problems.iter().chain(&findings.warnings) {
         let _ = finding.diagnostic.render(&mut stderr, &theme);
+    }
+    if !globals.json && !globals.quiet {
+        for package in &code {
+            let note = code::check_note(
+                &theme,
+                package.folder.as_deref().unwrap_or(&package.name),
+                package
+                    .parts
+                    .iter()
+                    .map(|part| (part.kind, part.id.as_str(), &part.findings)),
+                globals.verbose > 0,
+            );
+            let _ = note.render(&mut stderr, &theme);
+        }
     }
     if globals.json {
         let mut document = findings.problems.first().map_or_else(

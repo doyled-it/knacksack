@@ -270,6 +270,16 @@ struct Group<'a> {
     parts: Vec<&'a PartFindings>,
 }
 
+impl Group<'_> {
+    fn names_line(&self, theme: &Theme, verbose: bool) -> String {
+        self.names
+            .iter()
+            .map(|name| format!("`{}`", field(name, theme, verbose).0))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 pub(crate) fn write_prompt<'a>(
     out: &mut impl Write,
     theme: &Theme,
@@ -287,12 +297,13 @@ pub(crate) fn write_prompt<'a>(
     let label_groups = groups.len() > 1;
     for group in groups {
         if label_groups {
-            let names = group
-                .names
-                .iter()
-                .map(|name| format!("`{}`", field(name, theme, verbose).0));
-            let names = names.collect::<Vec<_>>().join(", ");
-            write_line(out, theme, &names, indent, &body_indent)?;
+            write_line(
+                out,
+                theme,
+                &group.names_line(theme, verbose),
+                indent,
+                &body_indent,
+            )?;
         }
         let text = group_text(theme, group, verbose);
         for line in text.topics {
@@ -308,13 +319,13 @@ pub(crate) fn write_prompt<'a>(
 pub(crate) fn check_note<'a>(
     theme: &Theme,
     folder: &str,
-    parts: impl IntoIterator<Item = (PartKind, &'a PartFindings)>,
+    parts: impl IntoIterator<Item = (PartKind, &'a str, &'a PartFindings)>,
     verbose: bool,
 ) -> Diagnostic {
     let mut counts = BTreeMap::new();
-    let groups = group_parts(parts.into_iter().map(|(kind, findings)| {
+    let groups = group_parts(parts.into_iter().map(|(kind, name, findings)| {
         *counts.entry(kind).or_insert(0) += 1;
-        ("", Some(findings))
+        (name, Some(findings))
     }));
     let counts = counts
         .into_iter()
@@ -335,7 +346,11 @@ pub(crate) fn check_note<'a>(
     let folder = sanitize::entry(folder);
     let mut note = Diagnostic::note(format!("what ks finds in the code of {folder} ({counts})"));
     let mut capped = false;
+    let label_groups = groups.len() > 1;
     for group in groups {
+        if label_groups {
+            note.causes.push(group.names_line(theme, verbose));
+        }
         let text = group_text(theme, group, verbose);
         capped |= text.capped;
         note.causes.extend(text.topics);

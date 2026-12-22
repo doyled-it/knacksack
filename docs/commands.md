@@ -393,12 +393,13 @@ A project check warns about absolute marketplace paths because they are machine 
 
 A plugin that contains agent definitions alongside other components gets a note when it targets Codex. A plugin with only agent definitions and packaging files gets a warning because Codex skips the plugin. In JSON, notes appear in the `warnings` array with `"level": "note"`. The status line counts warnings only.
 
-Each package folder with executable parts that its targeted agents can run
-gets one note with the code findings. Use `-v` to list every finding and
-location the reader could not follow. The note leaves the warning count and
-exit status unchanged. With `--json`, the top-level `code` array contains
-`{plugin, kind, id, path, code}` entries. `plugin` is the package folder
-relative to the checked folder, or `.` for the checked folder itself.
+In text mode, each package folder with executable parts that its targeted
+agents load gets one advisory note with the code findings. Use `-v` to list
+every finding and location the reader could not follow. `--quiet` suppresses
+these notes. With `--json`, findings appear only in the top-level `code`
+array, which contains `{plugin, kind, id, path, code}` entries. `plugin` is
+the package folder relative to the checked folder, or null for the checked
+folder itself.
 `path` is relative to the package folder. `code` uses the
 [local info format](#ks-info).
 

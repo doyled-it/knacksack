@@ -36,6 +36,7 @@ use crate::{
     },
     source::public_url,
     store::{Store, StoreEnv, cache_dir},
+    sync::trust::locked_part_runs_on,
 };
 
 use super::{
@@ -54,7 +55,8 @@ pub(crate) struct Findings {
 }
 
 pub(crate) struct PackageCode {
-    pub(crate) folder: String,
+    pub(crate) folder: Option<String>,
+    pub(crate) name: String,
     pub(crate) parts: Vec<PartCode>,
 }
 
@@ -533,7 +535,11 @@ fn check_executable_powers(
         let requested: Vec<_> = selection
             .parts
             .iter()
-            .filter(|part| part_runs_on_targets(part, &targets))
+            .filter(|part| {
+                targets
+                    .iter()
+                    .any(|&agent| locked_part_runs_on(part, agent))
+            })
             .collect();
         if !requested.is_empty() {
             let parts = requested
@@ -546,12 +552,21 @@ fn check_executable_powers(
                     findings: part_findings(part, findings),
                 })
                 .collect();
-            let folder = if root == report_root {
-                ".".into()
-            } else {
-                build::relative_path(report_root, root)
-            };
-            code.push(PackageCode { folder, parts });
+            let folder = (root != report_root).then(|| build::relative_path(report_root, root));
+            let name = manifest.package.as_ref().map_or_else(
+                || {
+                    root.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                },
+                |package| package.name.clone(),
+            );
+            code.push(PackageCode {
+                folder,
+                name,
+                parts,
+            });
         }
     }
 }
