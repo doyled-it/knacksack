@@ -243,6 +243,11 @@ pub(super) fn check_wrappers(
     };
     let scope = &selected.session.scope;
     let root = state::marketplace_dir(&doctor.env.state_dir, agent, scope, owner.generation);
+    let claude_copies = if agent == Agent::Claude {
+        claude::recorded_plugin_directories(doctor.env, scope, &root, &owner.packages)
+    } else {
+        BTreeMap::new()
+    };
     let supported = SandboxMode::select(false, &NotProbed) == SandboxMode::Enforced;
     for package in owner
         .packages
@@ -279,6 +284,47 @@ pub(super) fn check_wrappers(
         let Ok(actual) = commands(&root.join("plugins").join(&package.name)) else {
             continue;
         };
+        if let Some(copies) = claude_copies.get(&package.name) {
+            for copy in copies {
+                let Ok(native) = commands(copy) else { continue };
+                let changed: BTreeSet<_> = actual
+                    .keys()
+                    .chain(native.keys())
+                    .filter(|part| {
+                        matches!(
+                            part.kind,
+                            crate::lock::ApprovalKind::Hook | crate::lock::ApprovalKind::Mcp
+                        ) && actual.get(part) != native.get(part)
+                    })
+                    .map(|part| sanitize::entry(&part.id))
+                    .collect();
+                if !changed.is_empty() {
+                    result.claude_stale.insert(package.name.clone());
+                    let path = sanitize::entry(&copy.to_string_lossy());
+                    let mut diagnostic = Diagnostic::problem(format!(
+                        "Claude Code recorded a stale plugin copy for {}",
+                        package.name
+                    ))
+                    .cause(path);
+                    diagnostic.causes.extend(changed);
+                    if copy.starts_with(&doctor.env.state_dir)
+                        && locked.is_some()
+                        && doctor.env.has_executable(agent.as_str())
+                    {
+                        diagnostic =
+                            diagnostic.help(format!("run {}", ks(scope, "doctor", "--fix")));
+                        result.offer_repair(agent);
+                    }
+                    result.findings.push(Finding::new(
+                        "claude_stale_sandbox_copy",
+                        Severity::Problem,
+                        Some(agent),
+                        Some(scope),
+                        diagnostic,
+                    ));
+                }
+            }
+        }
         let Mismatches { stale, mut missing } =
             wrapper_mismatches(&expected, &actual, &launcher.link);
         if !missing.is_empty()
@@ -369,6 +415,9 @@ pub(super) fn summarize(doctor: &Doctor<'_>, selected: &Selected<'_>, result: &m
             .collect();
         let observations = read_parts(&entries, &executable, &parts);
         for (agent, installed) in installed {
+            if agent == Agent::Claude && result.claude_stale.contains(&package.name) {
+                continue;
+            }
             let owner = inspector
                 .owners
                 .iter()

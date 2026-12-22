@@ -37,81 +37,53 @@ pub(super) fn user_settings(env: &AgentEnv) -> PathBuf {
     env.claude_dir().join("settings.json")
 }
 
-/// Claude Code can start a hook from its recorded install path before it
-/// reconciles a changed marketplace path in settings.
-pub(super) fn repoint_installed(
+/// Read Claude Code's last registered directory without invoking its CLI.
+pub(super) fn registered_directory(
     env: &AgentEnv,
     scope: &ScopeId,
-    previous: &Owner,
-    attempted: u64,
-    next: &Owner,
-) -> Result<(), AdapterError> {
-    let installs = next
-        .packages
-        .iter()
-        .filter(|package| {
-            previous.packages.iter().any(|old| {
-                old.plugin_key == package.plugin_key
-                    && old.source == package.source
-                    && old.store_checksum == package.store_checksum
-                    && (old.sandbox != package.sandbox || attempted != previous.generation)
-            })
-        })
-        .collect::<Vec<_>>();
-    if installs.is_empty() {
-        return Ok(());
-    }
-    let path = env.claude_dir().join("plugins/installed_plugins.json");
+) -> Result<Option<PathBuf>, AdapterError> {
+    let path = env.claude_dir().join("plugins/known_marketplaces.json");
     let Some(snapshot) = Snapshot::read(&path)? else {
-        return Ok(());
+        return Ok(None);
     };
-    let mut registry = crate::executable::read_loader_json(snapshot.text.as_bytes())
+    let registry = crate::executable::read_loader_json(snapshot.text.as_bytes())
         .map_err(|error| settings::invalid(&path, error))?;
-    let Some(plugins) = registry.get_mut("plugins").and_then(Value::as_object_mut) else {
-        return Ok(());
+    let Some(entry) = registry.get(scope.marketplace_name()) else {
+        return Ok(None);
     };
-    let plugin_dir = |generation, name: &str| {
-        state::marketplace_dir(&env.state_dir, Agent::Claude, scope, generation)
-            .join("plugins")
-            .join(name)
-    };
-    let mut updated = false;
-    for package in installs {
-        let Some(rows) = plugins
-            .get_mut(&package.plugin_key)
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-        let former = [previous.generation, attempted].map(|id| plugin_dir(id, &package.name));
-        for row in rows {
-            let owned_scope = match scope.root() {
-                None => row["scope"].as_str() == Some("user"),
-                Some(root) => {
-                    matches!(row["scope"].as_str(), Some("local" | "project"))
-                        && row["projectPath"]
-                            .as_str()
-                            .is_some_and(|path| Path::new(path) == root)
-                }
-            };
-            if owned_scope
-                && let Some(install_path) = row.get_mut("installPath")
-                && install_path
-                    .as_str()
-                    .is_some_and(|value| former.iter().any(|dir| dir == Path::new(value)))
-            {
-                *install_path = json!(plugin_dir(next.generation, &package.name));
-                updated = true;
-            }
-        }
+    let location = entry["installLocation"]
+        .as_str()
+        .filter(|location| Path::new(location).is_absolute());
+    if let Some(location) = location
+        && entry["source"]["source"] == "directory"
+        && entry["source"]["path"] == location
+    {
+        return Ok(Some(PathBuf::from(location)));
     }
-    if updated {
-        let mut bytes = serde_json::to_vec_pretty(&registry)
-            .map_err(|error| settings::invalid(&path, error))?;
-        bytes.push(b'\n');
-        state::write_if_unchanged(&path, &snapshot.stamp, &bytes)?;
-    }
-    Ok(())
+    Err(AdapterError::Foreign {
+        file: path,
+        entry: scope.marketplace_name(),
+    })
+}
+
+pub(super) fn managed_generation(path: &Path, scope_dir: Option<&Path>) -> bool {
+    path.parent() == scope_dir
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("marketplace-"))
+            .is_some_and(|number| {
+                number
+                    .parse::<u64>()
+                    .is_ok_and(|id| id > 0 && id.to_string() == number)
+            })
+}
+
+pub(super) fn read_registry(path: &Path) -> Option<Vec<u8>> {
+    Snapshot::read(path)
+        .ok()
+        .flatten()
+        .map(|snapshot| snapshot.text.into_bytes())
 }
 
 fn project_settings(root: &Path) -> PathBuf {

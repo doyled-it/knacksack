@@ -126,6 +126,13 @@ and warns when only that review is pending. Repeat the same command with
 `--trust` to accept the grants without a prompt. Restart the affected agents
 after sync switches the generation.
 
+Claude Code uses the version in the generated plugin and marketplace manifests.
+Its generated version includes a fingerprint of the generated files, while
+the lock and `ks list` retain the source version. Sync refreshes an existing
+marketplace registration through Claude Code's CLI before it reports the
+switch. Doctor reports recorded Claude Code copies with stale hook or MCP
+commands.
+
 ## Reading JSON
 
 The `sandbox` field contains `mode`, `not_enforced` and `reason`.
