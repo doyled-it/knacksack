@@ -1,5 +1,6 @@
 pub mod clock;
 pub mod signer;
+pub mod state;
 pub mod store;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

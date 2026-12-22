@@ -1,10 +1,11 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use knacksack_index::registry::{PackageKey, Timestamp};
+use serde::{Deserialize, Serialize};
 
 use crate::{auth::Proof, traits::Clock, verify::Verified};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Hold {
     pub id: String,
     pub release_at: Timestamp,
@@ -297,57 +298,63 @@ fn record_once(
 }
 
 #[cfg(test)]
+mod conformance;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TestClock, block_on, now};
+    use crate::test_support::{TestClock, block_on, now, sample_publish};
 
     #[test]
     fn replays_and_counters_expire() {
-        block_on(async {
-            let clock = TestClock::default();
-            let state = MemoryState::new(clock.clone());
-            let expires_at = now().checked_add_seconds(1).unwrap();
-            assert!(state.record_jti("first", expires_at).await);
-            assert!(!state.record_jti("first", expires_at).await);
-            assert!(state.record_nonce("first", expires_at).await);
-            assert!(!state.record_nonce("first", expires_at).await);
-            assert_eq!(state.incr("counter", 1).await, 1);
-            assert_eq!(state.incr("counter", 1).await, 2);
-            clock.set(expires_at);
-            assert!(!state.nonce_seen("first").await);
-            assert_eq!(state.incr("counter", 1).await, 1);
-            let next = expires_at.checked_add_seconds(1).unwrap();
-            assert!(state.record_jti("first", next).await);
-            assert!(state.record_nonce("first", next).await);
-        });
+        let clock = TestClock::default();
+        let state = MemoryState::new(clock.clone());
+        block_on(conformance::replays_and_counters_expire(
+            &state,
+            now(),
+            |time| clock.set(time),
+        ));
     }
 
     #[test]
     fn reservation_is_atomic_and_refunds_only_its_original_window() {
-        block_on(async {
-            let clock = TestClock::default();
-            let state = MemoryState::new(clock.clone());
-            let reserved = state
-                .reserve_counters(&[("global", 1), ("owner", 1)], 10)
-                .await
-                .unwrap();
-            assert_eq!(
-                state
-                    .reserve_counters(&[("other", 1), ("global", 1)], 10)
-                    .await,
-                Err(1)
-            );
-            assert_eq!(state.counter("other", 10).await, 0);
-            clock.set(now().checked_add_seconds(10).unwrap());
-            state
-                .reserve_counters(&[("global", 1), ("owner", 1)], 10)
-                .await
-                .unwrap();
-            state
-                .refund_counters(&["global", "owner"], 10, reserved)
-                .await;
-            assert_eq!(state.counter("global", 10).await, 1);
-            assert_eq!(state.counter("owner", 10).await, 1);
+        let clock = TestClock::default();
+        let state = MemoryState::new(clock.clone());
+        block_on(
+            conformance::reservation_is_atomic_and_refunds_only_its_original_window(
+                &state,
+                now(),
+                |time| clock.set(time),
+            ),
+        );
+    }
+
+    #[test]
+    fn private_hold_round_trips_through_json() {
+        use knacksack_index::{
+            Agent,
+            registry::{DependencyRecord, Publisher},
+        };
+
+        let (mut verified, mut proof) = sample_publish();
+        verified.hold = true;
+        verified.workflow_to_pin = Some("team/repo/.github/workflows/publish.yml".into());
+        verified.record.agents.push(Agent::Claude);
+        verified.record.dependencies.push(DependencyRecord {
+            name: "another".into(),
+            req: "^1".parse().unwrap(),
+            source: "git+https://example.org/team/another".parse().unwrap(),
         });
+        proof.method = Publisher::Oidc;
+        proof.jti = Some("test-claim".into());
+        proof.expires_at = Some(now());
+        let hold = Hold {
+            id: "held".into(),
+            release_at: now().checked_add_seconds(30).unwrap(),
+            verified,
+            proof,
+        };
+        let decoded: Hold = serde_json::from_slice(&serde_json::to_vec(&hold).unwrap()).unwrap();
+        assert_eq!(decoded, hold);
     }
 }

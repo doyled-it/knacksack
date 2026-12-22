@@ -1340,6 +1340,9 @@ dependencies = [
  "base64 0.22.1",
  "knacksack-index",
  "registry-service",
+ "serde",
+ "serde_json",
+ "sha2",
  "worker",
 ]
 

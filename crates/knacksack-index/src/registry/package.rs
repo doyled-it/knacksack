@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use semver::{Version, VersionReq};
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
 use super::{PackageKey, RegistryError, Timestamp, key::registry_source_owner, strict};
@@ -32,7 +32,7 @@ pub struct VersionState {
     pub yank_reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PublishRecord {
     pub version: Version,
     #[serde(deserialize_with = "source_id")]
@@ -49,7 +49,7 @@ pub struct PublishRecord {
     pub published_at: Timestamp,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DependencyRecord {
     pub name: String,
     pub req: VersionReq,
@@ -57,7 +57,7 @@ pub struct DependencyRecord {
     pub source: SourceId,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ExecutableRecord {
     pub kind: ApprovalKind,
     pub id: String,
@@ -85,13 +85,13 @@ impl ExecutableRecord {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PublishChecks {
     pub manifest_valid: bool,
     pub flagged: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Publisher {
     Oidc,
