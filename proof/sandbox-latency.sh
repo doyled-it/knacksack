@@ -1,117 +1,115 @@
-#!/bin/zsh -f
-# macOS-only zsh harness. Measure child startup with identical inputs and a scratch home.
-set -euo pipefail
-zmodload zsh/datetime
+#!/bin/sh
+# Measure paired launches on macOS and Linux with the same release-binary harness.
+set -eu
+repo=$(cd "$(dirname "$0")/.." && pwd)
+exec python3 -I - "${1:-$repo/target/release/ks}" "${2:-100}" <<'PY'
+import base64
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
 
-if [[ $OSTYPE != darwin* ]]; then
-    print -u2 'This harness requires macOS and zsh.'
-    exit 2
-fi
+binary = str(Path(sys.argv[1]).resolve(strict=True))
+runs = int(sys.argv[2])
+if runs < 1:
+    raise SystemExit("launch count must be positive")
 
-repo=${0:A:h:h}
-binary=${1:-$repo/target/release/ks}
-runs=${2:-100}
-if [[ $runs != <1-> || ! -x $binary ]]; then
-    print -u2 "Usage: $0 [path-to-ks] [positive-launch-count]"
-    exit 2
-fi
-binary=${binary:A}
+def encode(hosts):
+    raw = json.dumps({"fs": {"read": [], "write": []}, "net": hosts, "env": [], "exec": []})
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
-scratch=$(mktemp -d /tmp/ks-sandbox-latency.XXXXXXXX)
-trap 'rm -rf -- "$scratch"' EXIT
-scratch=${scratch:A}
-print -r -- "HOME=$scratch/home"
-print -r -- 'macOS-only zsh sandbox latency harness'
-print -r -- "Source HEAD $(git -C "$repo" rev-parse --short HEAD)"
-case $binary in
-    */release/*) print -r -- 'Binary profile release' ;;
-    */debug/*) print -r -- 'Warning: benchmarking a debug binary; use release for latency comparisons.' ;;
-    *) print -r -- 'Warning: binary profile unknown; use release for latency comparisons.' ;;
-esac
-print -r -- "Logical cores $(/usr/sbin/sysctl -n hw.logicalcpu)"
-/usr/bin/uptime
-mkdir "$scratch/home" "$scratch/plugin"
-cd "$scratch/plugin"
-printf '%s\n' 'IFS= read -r line' 'printf "%s\n" "$line"' > hook.sh
-printf '%s\n' 'sandbox latency fixture' > stdin.txt
+def uptime():
+    print(subprocess.check_output(["uptime"], text=True).strip().split(" up ", 1)[-1])
+    load = os.getloadavg()[0]
+    if load > 4:
+        print(f"One-minute load exceeds 4 ({load:.2f}).")
+    return load
 
-encode_powers() {
-    /usr/bin/base64 | tr '+/' '-_' | tr -d '=\n'
-}
-empty_powers=$(printf '%s' '{"fs":{"read":[],"write":[]},"net":[],"env":[],"exec":[]}' | encode_powers)
-net_powers=$(printf '%s' '{"fs":{"read":[],"write":[]},"net":["example.org"],"env":[],"exec":[]}' | encode_powers)
+def wait_for_load():
+    print("Load before recording:", flush=True)
+    load = uptime()
+    for minute in range(1, 11):
+        if load <= 8:
+            break
+        print(f"One-minute load is above 8. Waiting one minute ({minute}/10).", flush=True)
+        time.sleep(60)
+        load = uptime()
+    if load > 8:
+        platform = "macOS" if sys.platform == "darwin" else "Linux"
+        print(f"Latency recording on {platform} started at a one-minute load of "
+              f"{load:.2f} after waiting ten minutes for a load of 8 or lower.")
 
-typeset -a isolated
-isolated=(/usr/bin/env -i "HOME=$scratch/home" "PATH=$PATH"
-    "KNACKSACK_STATE_DIR=$scratch/state" "KNACKSACK_CACHE_DIR=$scratch/cache"
-    "CLAUDE_PLUGIN_ROOT=$scratch/plugin")
+def launch(command):
+    start = time.monotonic_ns()
+    # Like the agent launch, give the child a pipe. A file outside the grants
+    # can fail a runtime's descriptor checks before the program starts.
+    subprocess.run(command, cwd=plugin, env=env, input=b'{}\n',
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True, timeout=30)
+    return (time.monotonic_ns() - start) / 1_000_000
 
-stats() {
-    sort -n | awk '
-        { time[NR] = $1 }
-        END {
-            low = int((NR + 1) / 2)
-            high = int((NR + 2) / 2)
-            p90 = int((9 * NR + 9) / 10)
-            printf "%.3f %.3f %.3f", (time[low] + time[high]) / 2, time[p90], time[NR]
-        }'
-}
+def measure(label, command, hosts):
+    wrapped = [binary, "exec", "--powers", encode(hosts), "--part", f"latency:{label}", "--", *command]
+    direct_times, wrapped_times, added = [], [], []
+    for index in range(runs):
+        try:
+            if index % 2 == 0:
+                direct, sandboxed = launch(command), launch(wrapped)
+            else:
+                sandboxed, direct = launch(wrapped), launch(command)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+            if getattr(error, "stderr", None):
+                print(error.stderr.decode(errors="replace").rstrip())
+            print(f"{label}: incomplete at pair {index + 1}/{runs}: {error}", flush=True)
+            return False
+        direct_times.append(direct)
+        wrapped_times.append(sandboxed)
+        added.append(sandboxed - direct)
+    median = statistics.median(added)
+    p90 = sorted(added)[math.ceil(runs * 0.9) - 1]
+    target = "pass" if median < 50 else "MISS"
+    print(f"{label:12} {statistics.median(direct_times):8.3f} "
+          f"{statistics.median(wrapped_times):8.3f} {median:8.3f} "
+          f"{p90:8.3f} {max(added):8.3f}  {target}", flush=True)
+    return True
 
-measure() {
-    local label=$1
-    local powers=$2
-    shift 2
-    local -a direct wrapped added
-    local -F 6 start direct_ms wrapped_ms
-    local index
-    for (( index = 1; index <= runs; index++ )); do
-        start=$EPOCHREALTIME
-        if ! "$isolated[@]" "$@" < stdin.txt > /dev/null; then
-            print -u2 -- "Direct launch failed for $label."
-            return 1
-        fi
-        direct_ms=$(( 1000 * (EPOCHREALTIME - start) ))
-        direct+=("$direct_ms")
-        start=$EPOCHREALTIME
-        if ! "$isolated[@]" "$binary" exec --powers "$powers" --part "latency:$label" -- "$@" < stdin.txt > /dev/null; then
-            print -u2 -- "Sandboxed launch failed for $label."
-            return 1
-        fi
-        wrapped_ms=$(( 1000 * (EPOCHREALTIME - start) ))
-        wrapped+=("$wrapped_ms")
-        added+=("$(( wrapped_ms - direct_ms ))")
-    done
-    awk -v label="$label" -v direct="$(printf '%s\n' "$direct[@]" | stats)" \
-        -v wrapped="$(printf '%s\n' "$wrapped[@]" | stats)" \
-        -v added="$(printf '%s\n' "$added[@]" | stats)" '
-        BEGIN {
-            split(direct, d, " ")
-            split(wrapped, w, " ")
-            split(added, a, " ")
-            printf "%-12s %8s %8s %8s %8s %8s %8s %+8.3f %+8.3f %+8.3f\n",
-                label, d[1], d[2], d[3], w[1], w[2], w[3],
-                a[1], a[2], a[3]
-        }'
-}
-
-print -r -- "$runs launches per case. Times are in milliseconds."
-printf '%-12s %26s %26s %26s\n' '' 'Direct' 'Sandboxed' 'Paired added time'
-printf '%-12s %8s %8s %8s %8s %8s %8s %8s %8s %8s\n' \
-    'Program' median p90 max median p90 max median p90 max
-
-failed=0
-measure true "$empty_powers" /usr/bin/true || failed=1
-measure sh-hook "$empty_powers" /bin/sh ./hook.sh || failed=1
-measure sh-with-net "$net_powers" /bin/sh ./hook.sh || failed=1
-if python=$(whence -p python3); then
-    measure python3 "$empty_powers" "$python" -c 'import sys; sys.stdin.buffer.read()' || failed=1
-else
-    print -r -- 'Skipping python3 because it is unavailable.'
-fi
-if node_bin=$(whence -p node); then
-    measure node "$empty_powers" "$node_bin" \
-        -e 'require("node:fs").readFileSync(0)' || failed=1
-else
-    print -r -- 'Skipping node because it is unavailable.'
-fi
-exit $failed
+cases = [
+    ("true", ["/usr/bin/true"], []),
+    ("sh-hook", ["/bin/sh", "-c", "true"], []),
+    ("node", [shutil.which("node"), "-e", "0"], []),
+    ("python3", [shutil.which("python3"), "-c", "pass"], []),
+    ("sh-with-net", ["/bin/sh", "-c", "true"], ["localhost"]),
+]
+with tempfile.TemporaryDirectory(prefix="latency.", dir=os.environ.get("SCRATCH")) as scratch:
+    home = Path(scratch, "home")
+    plugin = Path(scratch, "plugin")
+    home.mkdir()
+    plugin.mkdir()
+    env = {"HOME": str(home), "PATH": os.environ["PATH"],
+           "KNACKSACK_STATE_DIR": str(Path(scratch, "state")),
+           "KNACKSACK_CACHE_DIR": str(Path(scratch, "cache")), "PLUGIN_ROOT": str(plugin)}
+    wait_for_load()
+    print(f"{runs} pairs per case, alternating which launch runs first. Times in ms.")
+    completed = set()
+    for attempt in range(1, 4):
+        print(f"Run {attempt}", flush=True)
+        before = uptime()
+        print("Program        Direct   Wrapped    Added      p90      Max  Under 50 ms")
+        for label, command, hosts in cases:
+            if command[0] is None:
+                print(f"{label}: NOT DONE (program unavailable)")
+            elif measure(label, command, hosts):
+                completed.add(label)
+        after = uptime()
+        if max(before, after) <= 4 and len(completed) == len(cases):
+            break
+        if attempt < 3:
+            print("Waiting 10 seconds before retry.", flush=True)
+            time.sleep(10)
+    sys.exit(0 if len(completed) == len(cases) else 1)
+PY
