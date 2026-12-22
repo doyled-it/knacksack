@@ -3,6 +3,7 @@ members = [
     "crates/knacksack",
     "crates/knacksack-index",
     "crates/registry-service",
+    "crates/registry-tools",
     "crates/registry-worker",
 ]
 default-members = ["crates/knacksack"]
@@ -19,6 +20,7 @@ repository = "https://github.com/doyled-it/knacksack"
 base64 = "0.22"
 ed25519-dalek = "2.2"
 getrandom = "0.2"
+zeroize = "1"
 rsa = { version = "0.9", default-features = false, features = ["sha2", "std"] }
 anstream = "1"
 anstyle = "1"

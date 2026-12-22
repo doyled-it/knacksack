@@ -1,10 +1,8 @@
-use base64::{Engine, engine::general_purpose::STANDARD};
-use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 
-use crate::registry::{KeysFile, Meta, Timestamp};
+use crate::registry::{KeysFile, Meta, Timestamp, decode_public_key, verifies_signature};
 
-use super::{ClientError, RegistryConfig, config::decode_key, state::State};
+use super::{ClientError, RegistryConfig, state::State};
 
 pub(super) fn keys(
     bytes: &[u8],
@@ -13,24 +11,12 @@ pub(super) fn keys(
     now: Timestamp,
 ) -> Result<KeysFile, ClientError> {
     let keys = KeysFile::parse(text(bytes)?)?;
-    let root = config.root_key(&keys.signature.key_id).ok_or_else(|| {
-        ClientError::invalid("no pinned root key matches the registry keys signature")
-    })?;
-    if !verifies(root, &keys.signature.value, &keys.signed_message()) {
-        return Err(ClientError::invalid("invalid registry root signature"));
-    }
-    if now > keys.expires_at {
-        return Err(ClientError::invalid(format!(
-            "registry keys expired at {}",
-            keys.expires_at
-        )));
-    }
-    if let Some(highest) = state.keys_serial.filter(|highest| keys.serial < *highest) {
-        return Err(ClientError::invalid(format!(
-            "registry keys serial {} is older than previously seen serial {highest}",
-            keys.serial
-        )));
-    }
+    keys.verify(
+        config.root_key(&keys.signature.key_id),
+        now,
+        state.keys_serial,
+    )
+    .map_err(|error| ClientError::invalid(error.to_string()))?;
     Ok(keys)
 }
 
@@ -51,9 +37,9 @@ pub(super) fn meta(
             meta.generated_at
         )));
     }
-    let key = decode_key(&key.public)
+    let key = decode_public_key(&key.public)
         .ok_or_else(|| ClientError::invalid("invalid registry online public key"))?;
-    if !verifies(&key, &meta.signature.value, &meta.signed_message()) {
+    if !verifies_signature(&key, &meta.signature.value, &meta.signed_message()) {
         return Err(ClientError::invalid("invalid registry metadata signature"));
     }
     meta.check_fresh(now, state.meta_serial)?;
@@ -75,12 +61,4 @@ pub(super) fn meta(
 
 pub(super) fn text(bytes: &[u8]) -> Result<&str, ClientError> {
     std::str::from_utf8(bytes).map_err(|_| ClientError::invalid("registry file is not valid UTF-8"))
-}
-
-fn verifies(key: &VerifyingKey, value: &str, message: &str) -> bool {
-    STANDARD
-        .decode(value)
-        .ok()
-        .and_then(|bytes| Signature::from_slice(&bytes).ok())
-        .is_some_and(|signature| key.verify_strict(message.as_bytes(), &signature).is_ok())
 }
