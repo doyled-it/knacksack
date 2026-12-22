@@ -577,6 +577,7 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     const BUILD: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/xcodebuild";
     const SHARED: &str = "/Applications/Xcode_26.6.app/Contents/SharedFrameworks";
     const SYSTEM: &str = "/Applications/Xcode_26.6.app/Contents/SystemFrameworks";
+    const PLUGINS: &str = "/Applications/Xcode_26.6.app/Contents/PlugIns";
     const PLATFORMS: &str = "/Applications/Xcode_26.6.app/Contents/Developer/Platforms";
     const TOOLCHAINS: &str = "/Applications/Xcode_26.6.app/Contents/Developer/Toolchains";
     const INFO: &str = "/Applications/Xcode_26.6.app/Contents/Info.plist";
@@ -594,6 +595,7 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
                 BUILD,
                 SHARED,
                 SYSTEM,
+                PLUGINS,
                 PLATFORMS,
                 TOOLCHAINS,
                 "/usr/bin/git",
@@ -631,8 +633,10 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     assert_eq!(resolved.developer_dir.as_deref(), Some(Path::new(ROOT)));
     assert!(resolved.exec.contains(&PathBuf::from(GIT)));
     assert!(resolved.exec.contains(&PathBuf::from(BUILD)));
+    assert!(resolved.exec.contains(&PathBuf::from("/bin/sh")));
     assert!(resolved.read.contains(&PathBuf::from(SHARED)));
     assert!(resolved.read.contains(&PathBuf::from(SYSTEM)));
+    assert!(resolved.read.contains(&PathBuf::from(PLUGINS)));
     assert!(resolved.read.contains(&PathBuf::from(PLATFORMS)));
     assert!(resolved.read.contains(&PathBuf::from(TOOLCHAINS)));
     assert!(!resolved.exec.contains(&PathBuf::from(LIB)));

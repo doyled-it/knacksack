@@ -386,6 +386,25 @@ mod macos {
                 |_| true,
                 100,
             );
+            let name = if expected.starts_with("Python") {
+                "python3"
+            } else {
+                "git"
+            };
+            let sdk = root.join("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+            let build = fixture
+                .exec(&PowerTable {
+                    exec: vec![name.into()],
+                    ..PowerTable::default()
+                })
+                .env("DEVELOPER_DIR", root)
+                .arg("--")
+                .arg(&xcodebuild)
+                .arg("-sdk")
+                .arg(&sdk)
+                .args(["-find", name])
+                .output();
+            eprintln!("Sandboxed xcodebuild -find {name}: {build:?}");
             probe(
                 "/usr/bin/stat",
                 &[os("-f"), os("%N %Sp %Su %f"), xcrun.as_os_str()],

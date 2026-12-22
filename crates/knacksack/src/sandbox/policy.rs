@@ -535,7 +535,8 @@ fn developer_tools_at(
             exec.push(resolved_xcodebuild);
         }
         read_files.push(xcodebuild.clone());
-        exec.push(xcodebuild);
+        // libxcrun invokes xcodebuild -find through the system shell.
+        exec.extend([xcodebuild, PathBuf::from("/bin/sh")]);
         read_files.extend([
             contents.join("Info.plist"),
             contents.join("Resources/LicenseInfo.plist"),
@@ -543,6 +544,7 @@ fn developer_tools_at(
         ]);
         for path in [
             contents.join("Frameworks"),
+            contents.join("PlugIns"),
             contents.join("SharedFrameworks"),
             contents.join("SystemFrameworks"),
             root.join("Library/Frameworks"),
