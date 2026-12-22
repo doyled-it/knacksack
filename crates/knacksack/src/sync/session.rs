@@ -132,8 +132,13 @@ pub struct Stamp {
     pub(crate) sandbox_mode: SandboxMode,
     #[serde(default)]
     pub(super) sandbox_packages: BTreeMap<String, BTreeSet<String>>,
-    #[serde(default)]
-    pub(super) sandbox_status: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sandbox_inputs: Option<Vec<super::trust::PartStatus>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) sandbox_agents: BTreeSet<String>,
+    // Accept the old rendered field without retaining platform-specific claims.
+    #[serde(default, rename = "sandbox_status", skip_serializing)]
+    _legacy_sandbox_status: Option<serde::de::IgnoredAny>,
 
     #[serde(default)]
     approvals: BTreeMap<String, StampedApprovals>,
@@ -166,7 +171,9 @@ impl Stamp {
             skipped: Skips::new(),
             sandbox_mode: SandboxMode::select(false, &NotProbed),
             sandbox_packages: BTreeMap::new(),
-            sandbox_status: Vec::new(),
+            sandbox_inputs: None,
+            sandbox_agents: BTreeSet::new(),
+            _legacy_sandbox_status: None,
 
             approvals: lock
                 .packages
@@ -237,11 +244,13 @@ impl Stamp {
         mut self,
         mode: SandboxMode,
         packages: BTreeMap<String, BTreeSet<String>>,
-        status: Vec<serde_json::Value>,
+        inputs: Vec<super::trust::PartStatus>,
+        agents: BTreeSet<String>,
     ) -> Self {
         self.sandbox_mode = mode;
         self.sandbox_packages = packages;
-        self.sandbox_status = status;
+        self.sandbox_inputs = Some(inputs);
+        self.sandbox_agents = agents;
         self
     }
 

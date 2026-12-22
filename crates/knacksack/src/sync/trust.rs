@@ -306,6 +306,7 @@ impl Needed {
                 state.mode,
                 crate::sandbox::part::PartMode::Enforced
                     | crate::sandbox::part::PartMode::Partial
+                    | crate::sandbox::part::PartMode::HelperOnly
                     | crate::sandbox::part::PartMode::None
             ) {
                 *state = sandbox_state(
@@ -400,7 +401,22 @@ impl Needed {
             part_kind: kind,
             definition: None,
             findings: None,
-            sandbox: States::default(),
+            sandbox: States(
+                agents
+                    .iter()
+                    .map(|&agent| {
+                        (
+                            agent,
+                            sandbox_state(
+                                SandboxCapability::detect(),
+                                Run::On,
+                                SandboxLaunch::Command,
+                                None,
+                            ),
+                        )
+                    })
+                    .collect(),
+            ),
             sandbox_address: None,
             selector: if kind == ApprovalKind::Hook {
                 crate::lock::hook_event(id).map(|event| format!("hook:{event}"))
@@ -424,6 +440,14 @@ impl Needed {
     pub(crate) fn with_powers(mut self, powers: PowerTable) -> Self {
         self.powers_declared = true;
         self.powers = powers;
+        for state in self.sandbox.0.values_mut() {
+            *state = sandbox_state(
+                SandboxCapability::detect(),
+                Run::On,
+                SandboxLaunch::Command,
+                Some(&self.powers),
+            );
+        }
         self
     }
 
@@ -1039,19 +1063,14 @@ fn write_code_body(
         write_declarations(out, theme, parts, verbose, "")?;
     }
     let mut statuses = Vec::new();
-    let capability = SandboxCapability::detect();
     for part in parts {
-        let fallback = sandbox_state(capability, Run::On, SandboxLaunch::Command, part.declared());
-        let candidates = if part.sandbox.0.is_empty() {
-            vec![(None, &fallback)]
-        } else {
-            part.sandbox
-                .0
-                .iter()
-                .filter(|(agent, _)| part.agents.contains(agent))
-                .map(|(&agent, state)| (Some(agent), state))
-                .collect()
-        };
+        let candidates: Vec<_> = part
+            .sandbox
+            .0
+            .iter()
+            .filter(|(agent, _)| part.agents.contains(agent))
+            .map(|(&agent, state)| (Some(agent), state))
+            .collect();
         let different_agents = candidates
             .first()
             .is_some_and(|(_, first)| candidates.iter().any(|(_, state)| *state != *first));
@@ -2328,19 +2347,34 @@ fn event_scripts(commands: &[ExecutableCommand]) -> EventScripts<'_> {
         .collect()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct PartStatus {
-    package: String,
-    agent: &'static str,
-    kind: &'static str,
-    id: String,
-    sandbox: crate::sandbox::part::State,
+    pub(super) package: String,
+    pub(super) agent: String,
+    pub(super) kind: ApprovalKind,
+    pub(super) id: String,
+    pub(super) run: Run,
+    pub(super) launch: SandboxLaunch,
+    pub(super) declares_hosts: Option<bool>,
 }
 
 impl PartStatus {
+    pub(super) fn render(&self, capability: SandboxCapability) -> serde_json::Value {
+        let sandbox = crate::sandbox::part::state_for_declaration(
+            capability,
+            self.run,
+            self.launch,
+            self.declares_hosts,
+        );
+        serde_json::json!({
+            "package": self.package, "agent": self.agent,
+            "kind": self.kind.as_str(), "id": self.id, "sandbox": sandbox,
+        })
+    }
+
     pub(super) fn mark_probe_failed(&mut self) {
-        if self.sandbox.reason == Some(SandboxReason::Disabled) {
-            self.sandbox.reason = Some(SandboxReason::ProbeFailed);
+        if self.run == Run::Off {
+            self.run = Run::ProbeFailed;
         }
     }
 }
@@ -2434,8 +2468,15 @@ pub(super) fn prepare(
                         })
                         .map_or(SandboxLaunch::Unknown, |(_, launch)| *launch)
                 };
-                let table = declaration.as_ref().map(Powers::table);
-                sandbox_state(capability, run, launch, table.as_ref())
+                PartStatus {
+                    package: package.name.clone(),
+                    agent: agent.as_str().into(),
+                    kind: approval.kind,
+                    id: approval.id.clone(),
+                    run,
+                    launch,
+                    declares_hosts: declaration.as_ref().map(|powers| !powers.net.is_empty()),
+                }
             });
             let grant = if runs_here
                 && agent == Agent::Codex
@@ -2513,7 +2554,15 @@ pub(super) fn prepare(
                 if runs_here {
                     entry.agents.push(agent.as_str());
                     if let Some(status) = &status {
-                        entry.sandbox.0.insert(agent.as_str(), status.clone());
+                        entry.sandbox.0.insert(
+                            agent.as_str(),
+                            crate::sandbox::part::state_for_declaration(
+                                capability,
+                                status.run,
+                                status.launch,
+                                status.declares_hosts,
+                            ),
+                        );
                     }
                 }
                 entry.case = case;
@@ -2541,15 +2590,7 @@ pub(super) fn prepare(
                 }
             }
             if runs_here {
-                if let Some(sandbox) = status {
-                    statuses.push(PartStatus {
-                        package: package.name.clone(),
-                        agent: agent.as_str(),
-                        kind: approval.kind.as_str(),
-                        id: approval.id.clone(),
-                        sandbox,
-                    });
-                }
+                statuses.extend(status);
                 package.approvals.push(approval);
             }
         }
@@ -3335,7 +3376,7 @@ mod tests {
                 Run::On,
                 Launch::Command,
                 true,
-                "This Linux kernel has no Landlock, so nothing limits file access or programs here.",
+                "This Linux kernel has no Landlock, so the part runs without ks sandbox limits.",
             ),
             (
                 windows,

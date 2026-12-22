@@ -681,6 +681,81 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .success()
         .stdout(contains(r#""codex":"skipped""#));
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    for (args, pointer) in [
+        (vec!["info", "--local", "demo"], "/package/executables"),
+        (vec!["why", "demo"], "/executables"),
+        (vec!["list", "-v"], "/packages/0/executables"),
+    ] {
+        let result = command(root).args(&args).arg("--json").assert().success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        for part in report.pointer(pointer).unwrap().as_array().unwrap() {
+            assert!(part["sandbox"].is_null(), "{args:?}: {report}");
+            assert!(part.get("sandbox_by_agent").is_none());
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn remote_mcp_helper_status_agrees_across_queries_and_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+    )
+    .unwrap();
+    fs::write(root.join("plugin/ks.toml"), "[mcp.remote]\n").unwrap();
+    fs::write(root.join("plugin/.mcp.json"), br#"{"remote":{"type":"http","url":"https://example.org/api","headersHelper":"echo headers"}}"#).unwrap();
+    let run = |args: &[&str]| command(root).args(args).arg("--json").assert().success();
+    let fresh = run(&["sync", "--trust"]);
+    let fresh: serde_json::Value = serde_json::from_slice(&fresh.get_output().stdout).unwrap();
+    let expected = &fresh["executables"][0]["sandbox"];
+    if !root.join("state/bin/ks").is_symlink() {
+        assert_ne!(
+            std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
+            Ok("1"),
+            "{fresh}"
+        );
+        return;
+    }
+    assert_eq!(expected["mode"], "helper_only");
+    assert!(
+        expected["not_enforced"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("net"))
+    );
+    for (args, pointer) in [
+        (vec!["sync"], "/executables/0/sandbox"),
+        (
+            vec!["info", "--local", "demo"],
+            "/package/executables/0/sandbox",
+        ),
+        (vec!["why", "demo"], "/executables/0/sandbox"),
+        (vec!["list", "-v"], "/packages/0/executables/0/sandbox"),
+    ] {
+        let result = run(&args);
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(
+            report.pointer(pointer),
+            Some(expected),
+            "{args:?}: {report}"
+        );
+        if args[0] != "sync" {
+            command(root)
+                .args(args)
+                .env("COLUMNS", "200")
+                .assert()
+                .success()
+                .stdout(contains("ks limits only the header helper command."))
+                .stdout(contains("ks holds it to this on this computer.").not());
+        }
+    }
 }
 
 #[cfg(unix)]

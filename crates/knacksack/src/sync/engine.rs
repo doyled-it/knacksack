@@ -82,6 +82,8 @@ pub struct Request<'a> {
     pub sandbox_probe: Option<&'a dyn SandboxProbe>,
     #[cfg(test)]
     pub(crate) launcher_exe: Option<&'a Path>,
+    #[cfg(test)]
+    pub(crate) sandbox_capability: Option<crate::sandbox::capability::Capability>,
 }
 
 /// The result of planning or syncing a single agent.
@@ -288,6 +290,79 @@ impl SandboxSetup<'_> {
 }
 
 impl Engine<'_> {
+    fn legacy_sandbox_report(
+        &self,
+        lock: &Lock,
+        store: &Store,
+        stamp: &Stamp,
+        adapters: &[&dyn Adapter],
+        capability: crate::sandbox::capability::Capability,
+    ) -> Vec<serde_json::Value> {
+        use crate::{
+            agents::{PartId, build},
+            executable::{EntryFiles, approval_parts, executable_parts},
+            lock::{Approval, approval_manifest},
+            sandbox::part::{Launch, state},
+        };
+
+        let scope = &self.session.scope;
+        let inspector =
+            crate::sandbox::part::ScopeStatus::read(&self.env.state_dir, scope, Some(stamp));
+        let mut rows = Vec::new();
+        for adapter in adapters {
+            let agent = adapter.agent();
+            for package in lock.packages.iter().filter(|package| {
+                desired::targets(package, agent) && !stamp.is_skipped(agent, &package.name)
+            }) {
+                let Some(entries) = store.verified_entries(&package.checksum).ok().or_else(|| {
+                    lockgen::verified_path_entries(self.session.manifest_dir(), package)
+                }) else {
+                    continue;
+                };
+                let (Ok(parts), Ok(manifest)) = (
+                    executable_parts(&entries, &EntryFiles::new(&entries)),
+                    approval_manifest(&entries),
+                ) else {
+                    continue;
+                };
+                let Some(kind) = stamp
+                    .kinds
+                    .get(package.source.as_str())
+                    .and_then(|revisions| revisions.get(&package.checksum.to_string()))
+                else {
+                    continue;
+                };
+                for part in approval_parts(&parts).filter(|part| {
+                    trust::locked_part_runs_on(part, agent)
+                        && build::part_survives_wrapping(*kind, part.source)
+                        && !package
+                            .without
+                            .iter()
+                            .any(|selector| PartId::from(*part).excluded_by(selector))
+                }) {
+                    let (_, powers) = Approval::for_part(part, &manifest);
+                    let table = powers.map(crate::manifest::Powers::table);
+                    let launch = if inspector.runs(package, part, agent) {
+                        Launch::for_part(part, agent)
+                    } else {
+                        Launch::NotRun
+                    };
+                    let sandbox = state(
+                        capability,
+                        inspector.run(package, agent),
+                        launch,
+                        table.as_ref(),
+                    );
+                    rows.push(serde_json::json!({
+                        "package": package.name, "agent": agent.as_str(),
+                        "kind": part.kind.as_str(), "id": part.id, "sandbox": sandbox,
+                    }));
+                }
+            }
+        }
+        rows
+    }
+
     /// Audit current installations or resolve and reconcile the selected scope.
     pub fn sync(
         &self,
@@ -370,6 +445,9 @@ impl Engine<'_> {
         crate::progress::phase("Checking agents", None);
         let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
+        let capability = crate::sandbox::capability::Capability::detect();
+        #[cfg(test)]
+        let capability = request.sandbox_capability.unwrap_or(capability);
         let mut sandbox = SandboxSetup {
             mode: SandboxMode::select(request.no_sandbox, &NotProbed),
             state: &self.env.state_dir,
@@ -419,7 +497,25 @@ impl Engine<'_> {
                 sandbox.refresh(false).map_err(adapter_error)?;
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
-                report.sandbox.clone_from(&stamp.sandbox_status);
+                report.sandbox = if let Some(inputs) = &stamp.sandbox_inputs
+                    && agents
+                        .iter()
+                        .all(|adapter| stamp.sandbox_agents.contains(adapter.agent().as_str()))
+                {
+                    inputs
+                        .iter()
+                        .filter(|input| {
+                            agents
+                                .iter()
+                                .any(|adapter| adapter.agent().as_str() == input.agent)
+                        })
+                        .map(|input| input.render(capability))
+                        .collect()
+                } else if request.raw_hook_ids {
+                    self.legacy_sandbox_report(lock, &store, stamp, &agents, capability)
+                } else {
+                    Vec::new()
+                };
                 return Ok(report);
             }
         }
@@ -678,7 +774,7 @@ impl Engine<'_> {
         let mut trees = diff::Trees::new(&store, &work_store);
         let mut lock = lock;
         let mut accepted: Option<Vec<Needed>> = None;
-        let (mut report, planned, prepared, skipped, targets) = loop {
+        let (mut report, planned, prepared, skipped, targets, sandbox_inputs) = loop {
             crate::progress::phase("Preparing packages", Some(lock.packages.len()));
             let mode = desired::Mode::Preview;
             let prepared = lock
@@ -911,8 +1007,8 @@ impl Engine<'_> {
             }
 
             report.sandbox = sandbox_status
-                .into_iter()
-                .map(|status| serde_json::to_value(status).expect("sandbox status serializes"))
+                .iter()
+                .map(|status| status.render(capability))
                 .collect();
             let targets: Vec<_> = report
                 .lock
@@ -1181,7 +1277,7 @@ impl Engine<'_> {
                 &installing,
                 request.verbose,
             ));
-            break (report, planned, prepared, skipped, targets);
+            break (report, planned, prepared, skipped, targets, sandbox_status);
         };
         let bytes = if request.dry_run {
             lock_bytes
@@ -1301,7 +1397,15 @@ impl Engine<'_> {
                 desired::kinds(&prepared),
             )
             .with_skips(skipped)
-            .with_sandbox(sandbox.mode, sandbox_packages, report.sandbox.clone())
+            .with_sandbox(
+                sandbox.mode,
+                sandbox_packages,
+                sandbox_inputs,
+                agents
+                    .iter()
+                    .map(|adapter| adapter.agent().as_str().into())
+                    .collect(),
+            )
             .write(self.stamp)
             .map_err(adapter_error)?;
         }

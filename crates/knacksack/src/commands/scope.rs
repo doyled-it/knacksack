@@ -24,21 +24,26 @@ pub(super) fn sandbox_status(
 ) -> Result<crate::sandbox::part::ScopeStatus, Diagnostic> {
     use crate::{
         agents::AgentEnv,
-        sandbox::generation::SandboxMode,
         sync::session::{Session, Stamp},
     };
     let scope = scope_id(globals, paths)?;
     let env = AgentEnv::from_process_with_real_runner()?;
     let session = Session::new(paths.clone(), scope, &env.state_dir);
-    let mode = if globals.no_sandbox {
-        Some(SandboxMode::Off)
-    } else {
-        Stamp::read(&session.stamp_path(), &session.scope).map(|stamp| stamp.sandbox_mode)
-    };
+    let stamp = fs::read_to_string(&paths.lock).ok().and_then(|lock_bytes| {
+        let lock = Lock::parse(&lock_bytes).ok()?;
+        let manifest = fs::read_to_string(&paths.manifest).ok()?;
+        Stamp::matching(
+            &session.stamp_path(),
+            &session,
+            &manifest,
+            &lock_bytes,
+            &lock,
+        )
+    });
     Ok(crate::sandbox::part::ScopeStatus::read(
         &env.state_dir,
         &session.scope,
-        mode,
+        stamp.as_ref(),
     ))
 }
 

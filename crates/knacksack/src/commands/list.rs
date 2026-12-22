@@ -118,13 +118,8 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
         }
     }
     let details = globals.verbose > 0 || globals.json;
-    let sandbox = details.then(|| {
-        ScopeStatus::read(
-            &env.state_dir,
-            &session.scope,
-            stamp.as_ref().map(|stamp| stamp.sandbox_mode),
-        )
-    });
+    let sandbox =
+        details.then(|| ScopeStatus::read(&env.state_dir, &session.scope, stamp.as_ref()));
     let store = details
         .then(|| {
             cache_dir(&StoreEnv::from_process())

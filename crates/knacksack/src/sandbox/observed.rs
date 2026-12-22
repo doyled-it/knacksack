@@ -10,7 +10,10 @@ pub(crate) fn outside_write_roots(name: &str, roots: &[&Path]) -> bool {
     let path = Path::new(name);
     if !path.is_absolute()
         || path.components().any(|part| part == Component::ParentDir)
-        || path == Path::new("/dev/null")
+        || matches!(
+            name,
+            "/dev/null" | "/dev/dtracehelper" | "/dev/stderr" | "/dev/stdout" | "/dev/tty"
+        )
     {
         return false;
     }

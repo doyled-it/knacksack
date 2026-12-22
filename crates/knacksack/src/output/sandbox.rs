@@ -10,6 +10,17 @@ use super::{powers::DECLARED_NOTE, sanitize, theme::Theme, width::wrap};
 pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
     let text = match state.reason {
         Some(Reason::LinuxHostAllowlist | Reason::LinuxTcpUnavailable) | None => match state.mode {
+            PartMode::HelperOnly => {
+                let mut lines = vec!["ks limits only the header helper command.".into()];
+                let destination = "The agent reaches the server itself.";
+                lines.push(match address.and_then(display_address) {
+                    Some(address) => {
+                        format!("{destination} ks only shows its address: `{address}`")
+                    }
+                    None => destination.into(),
+                });
+                return lines;
+            }
             PartMode::Enforced => return vec!["ks holds it to this on this computer.".into()],
             PartMode::Partial => {
                 let mut lines = vec![
@@ -45,7 +56,10 @@ pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
             _ => DECLARED_NOTE,
         },
         Some(Reason::NoLandlock) => {
-            "This Linux kernel has no Landlock, so nothing limits file access or programs here."
+            "This Linux kernel has no Landlock, so the part runs without ks sandbox limits."
+        }
+        Some(Reason::WrappedWithoutLandlock) => {
+            "This Linux kernel has no Landlock. The installed sandbox launcher cannot start this part."
         }
         Some(Reason::NoSeatbelt | Reason::UnsupportedPlatform) => DECLARED_NOTE,
         Some(Reason::Disabled) => "You turned the sandbox off, so nothing enforces this.",
@@ -56,10 +70,10 @@ pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
             "Not declared. The publisher does not say, and ks does not limit it."
         }
         Some(Reason::AgentLaunch) => {
-            if let Some(address) = address {
+            if let Some(address) = address.and_then(display_address) {
                 return vec![format!(
                     "Reached by the agent itself. ks can only show the address: `{}`",
-                    sanitize::entry(address)
+                    address
                 )];
             }
             "Declared only. ks cannot sandbox this kind of part yet."
@@ -78,6 +92,21 @@ pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
         }
     };
     vec![text.into()]
+}
+
+fn display_address(address: &str) -> Option<String> {
+    let (scheme, tail) = address.split_once("://")?;
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let tail = tail.split(['?', '#']).next()?;
+    let (authority, path) = tail.split_once('/').unwrap_or((tail, ""));
+    let host = authority
+        .rsplit('@')
+        .next()
+        .filter(|host| !host.is_empty())?;
+    let suffix = if path.is_empty() { "" } else { "/" };
+    Some(sanitize::entry(&format!("{scheme}://{host}{suffix}{path}")))
 }
 
 pub(crate) fn write_states(

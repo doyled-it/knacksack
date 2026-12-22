@@ -1345,7 +1345,58 @@ fn sandbox_cross_check_uses_only_supported_observations() {
         ("/private/sandbox/tmp/part/file", false),
         ("relative-to-an-unknown-cwd", false),
         ("/dev/null", false),
+        ("/dev/dtracehelper", false),
+        ("/dev/stderr", false),
+        ("/dev/stdout", false),
+        ("/dev/tty", false),
     ] {
         assert_eq!(outside_write_roots(observed, &paths), outside, "{observed}");
+    }
+}
+
+#[test]
+fn sandbox_review_remote_mcp_limits_only_the_header_helper() {
+    use super::part::{Launch, Run, state};
+    use crate::{
+        agents::Agent,
+        checksum::{Entry, EntryKind},
+        executable::{EntryFiles, executable_parts},
+        output::sandbox::wording,
+        powers::PowerTable,
+    };
+
+    let entries = [Entry {
+        path: ".mcp.json".into(),
+        kind: EntryKind::File,
+        bytes: br#"{"remote":{"type":"http","url":"https://example.org/api","headersHelper":"echo headers"}}"#.to_vec(),
+    }];
+    let executable = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    let launch = Launch::for_part(&executable.parts[0], Agent::Claude);
+    let expected = [
+        "ks limits only the header helper command.",
+        "The agent reaches the server itself. ks only shows its address: `https://example.org/api`",
+    ];
+    for (os, landlock_abi, sandbox_exec) in [(Os::Macos, None, true), (Os::Linux, Some(3), false)] {
+        let status = state(
+            Capability {
+                os,
+                landlock_abi,
+                sandbox_exec,
+            },
+            Run::On,
+            launch,
+            Some(&PowerTable::default()),
+        );
+        let rendered = wording(
+            &status,
+            Some("https://user:secret@example.org/api?token=secret#secret"),
+        );
+        assert_eq!(rendered, expected);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["mode"],
+            "helper_only"
+        );
+        assert!(status.not_enforced.contains(&"net"));
+        println!("{os:?}: {}", rendered.join(" "));
     }
 }
