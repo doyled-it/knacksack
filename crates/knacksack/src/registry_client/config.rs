@@ -92,11 +92,23 @@ struct RootKey {
 }
 
 #[derive(Debug)]
-pub struct RegistryConfigError(String);
+pub struct RegistryConfigError {
+    cause: String,
+    help: Option<String>,
+}
+
+impl RegistryConfigError {
+    fn new(cause: impl Into<String>) -> Self {
+        Self {
+            cause: cause.into(),
+            help: None,
+        }
+    }
+}
 
 impl fmt::Display for RegistryConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.cause)
     }
 }
 
@@ -104,11 +116,16 @@ impl Error for RegistryConfigError {}
 
 impl From<RegistryConfigError> for Diagnostic {
     fn from(error: RegistryConfigError) -> Self {
-        Diagnostic::new(
+        let diagnostic = Diagnostic::new(
             "could not load the registry configuration",
             ExitCode::Failure,
         )
-        .cause(error.to_string())
+        .cause(error.cause);
+        if let Some(help) = error.help {
+            diagnostic.help(help)
+        } else {
+            diagnostic
+        }
     }
 }
 
@@ -117,9 +134,9 @@ impl RegistryConfig {
         Self::load_from_environment(scope, |name| {
             env::var(name).map(Some).or_else(|error| match error {
                 env::VarError::NotPresent => Ok(None),
-                env::VarError::NotUnicode(_) => {
-                    Err(RegistryConfigError(format!("{name} is not valid UTF-8")))
-                }
+                env::VarError::NotUnicode(_) => Err(RegistryConfigError::new(format!(
+                    "{name} is not valid UTF-8"
+                ))),
             })
         })
     }
@@ -166,9 +183,10 @@ impl RegistryConfig {
         pins: Pins<'_>,
     ) -> Result<Self, RegistryConfigError> {
         let path = global_dir(scope)
-            .map_err(|error| RegistryConfigError(error.to_string()))?
+            .map_err(|error| RegistryConfigError::new(error.to_string()))?
             .join("registry.toml");
-        let invalid = |reason: &str| RegistryConfigError(format!("{}: {reason}", path.display()));
+        let invalid =
+            |reason: &str| RegistryConfigError::new(format!("{}: {reason}", path.display()));
         let fields: Fields = match File::open(&path) {
             Ok(file) => {
                 let metadata = file
@@ -185,12 +203,25 @@ impl RegistryConfig {
                             "refusing a group- or world-writable configuration file",
                         ));
                     }
-                    let directory = std::fs::metadata(path.parent().expect("config directory"))
+                    let directory_path = path.parent().expect("config directory");
+                    let directory = std::fs::metadata(directory_path)
                         .map_err(|error| invalid(&error.to_string()))?;
-                    if directory.permissions().mode() & 0o022 != 0 {
-                        return Err(invalid(
-                            "refusing a group- or world-writable configuration directory",
-                        ));
+                    let mode = directory.permissions().mode() & 0o7777;
+                    let write_bits = match mode & 0o022 {
+                        0o020 => Some("g-w"),
+                        0o002 => Some("o-w"),
+                        0o022 => Some("go-w"),
+                        _ => None,
+                    };
+                    if let Some(write_bits) = write_bits {
+                        let argument =
+                            crate::sync::edit::quote_argument(&directory_path.to_string_lossy());
+                        return Err(RegistryConfigError {
+                            help: Some(format!("`chmod {write_bits} {argument}`")),
+                            ..invalid(&format!(
+                                "refusing a group- or world-writable configuration directory (mode {mode:04o})"
+                            ))
+                        });
                     }
                     let effective_user = rustix::process::geteuid().as_raw();
                     if !trusted_config_owner(directory.uid(), effective_user) {
@@ -224,7 +255,7 @@ impl RegistryConfig {
             .url
             .map_or(configured_origin, |_| "KNACKSACK_REGISTRY_URL");
         let (url, host) = canonical_url(overrides.url.unwrap_or(configured_url))
-            .map_err(|error| RegistryConfigError(format!("{url_origin}: {error}")))?;
+            .map_err(|error| RegistryConfigError::new(format!("{url_origin}: {error}")))?;
 
         // A URL that does not parse never counts as the same registry.
         let env_url_changed = overrides.url.is_some()
@@ -256,8 +287,8 @@ impl RegistryConfig {
                 keys.split(',')
                     .map(|pair| {
                         let (key_id, public) = pair.trim().split_once(':').ok_or_else(|| {
-                            RegistryConfigError(
-                                "KNACKSACK_REGISTRY_ROOT_KEYS requires key_id:base64 pairs".into(),
+                            RegistryConfigError::new(
+                                "KNACKSACK_REGISTRY_ROOT_KEYS requires key_id:base64 pairs",
                             )
                         })?;
                         Ok(RootKey {
@@ -282,7 +313,8 @@ impl RegistryConfig {
                 "built-in",
             )
         };
-        let invalid_root = |reason: &str| RegistryConfigError(format!("{roots_origin}: {reason}"));
+        let invalid_root =
+            |reason: &str| RegistryConfigError::new(format!("{roots_origin}: {reason}"));
         let mut roots = BTreeMap::new();
         for root in root_keys {
             if root.key_id.is_empty()

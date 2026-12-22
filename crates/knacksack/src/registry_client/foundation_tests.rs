@@ -300,6 +300,43 @@ fn config_refuses_a_writable_parent_even_when_the_file_is_read_only() {
     std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn group_writable_config_directory_reports_mode_and_an_unbroken_fix() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("registry settings");
+    std::fs::create_dir(&directory).unwrap();
+    let file = directory.join("registry.toml");
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o775)).unwrap();
+
+    let error = crate::output::diagnostic::Diagnostic::from(
+        with_pins(&directory, Default::default()).unwrap_err(),
+    );
+    assert_eq!(
+        error.causes,
+        [format!(
+            "{}: refusing a group- or world-writable configuration directory (mode 0775)",
+            file.display()
+        )],
+    );
+    let help = format!("`chmod g-w '{}'`", directory.display());
+    assert_eq!(error.help, [help.as_str()]);
+    let mut output = Vec::new();
+    error
+        .render(&mut output, &crate::output::theme::Theme::plain(20))
+        .unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert!(
+        output
+            .lines()
+            .any(|line| line.trim() == format!("help: {help}"))
+    );
+}
+
 #[test]
 fn file_then_environment_sign_in_settings_take_precedence() {
     let temp = tempfile::tempdir().unwrap();

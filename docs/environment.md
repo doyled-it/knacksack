@@ -52,6 +52,8 @@ error and at least 10 rows when the prompt opens.
 
 `ks search`, `ks info`, `ks publish`, `ks yank` and `ks unyank` talk to a registry. Override its settings in `registry.toml` in the config folder. On macOS and Linux the file and its directory must be owned by the current user or root, with group and world write permissions disabled. Unknown keys are an error, and the file may not be larger than 64 KiB.
 
+A config directory created with umask `002` may have mode `0775`. Run `chmod g-w <config-directory>` to remove group write permission before using `registry.toml`.
+
 | Key | Meaning |
 | --- | --- |
 | `url` | The registry's address. |
