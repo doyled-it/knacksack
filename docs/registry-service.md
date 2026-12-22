@@ -136,7 +136,7 @@ These steps need a person with accounts and authority. None is done in this repo
 - [ ] Mirror each signed `meta.json` somewhere outside the hosting account, so a compromised account cannot rewrite history unnoticed.
 - [ ] Verify that the sandbox and client use the shared executable-parts rule.
 - [ ] Review the hold period, the account age, the daily limits and the name policy before launch.
-- [ ] Schedule the daily `resign` and the hourly `release_due_holds`, and set an alert for a frozen writer and for a `meta.json` close to expiry.
+- [ ] Schedule the daily `resign` and the hourly `release_due_holds`, and [set up the public registry mirror](registry-mirror.md) to alert on a frozen writer and a `meta.json` close to expiry.
 - [ ] Write the incident plan for a leaked online key: revoke it in `keys.json`, re-sign the index and tell clients.
 
 ## Open items
