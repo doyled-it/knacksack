@@ -88,6 +88,38 @@ mod tests {
     }
 
     #[test]
+    fn oidc_requires_an_audience_before_opening_a_transport() {
+        let temp = tempfile::tempdir().unwrap();
+        let scope = crate::scope::ScopeEnv {
+            knacksack_config_dir: Some(temp.path().into()),
+            ..Default::default()
+        };
+        let config = RegistryConfig::load_with(
+            &scope,
+            Some("https://staging.example.org"),
+            Some("root:iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="),
+        )
+        .unwrap();
+        config.require_trusted_for_write().unwrap();
+        let actions = ActionsEnv {
+            // Even a test failure must stop before contacting a token endpoint.
+            url: Some("https://staging.example.org/oidc".into()),
+            token: Some("fixture".into()),
+        };
+        let error = authenticate_with(
+            &config,
+            &actions,
+            || Ok(NoNetwork),
+            |_, _| panic!("no prompt"),
+            |_| panic!("no wait"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.headline, "no registry OIDC audience is configured");
+        assert!(error.help[0].contains("KNACKSACK_REGISTRY_OIDC_AUDIENCE"));
+    }
+
+    #[test]
     fn without_an_oauth_client_there_is_no_token_to_send() {
         // Nothing in the environment can stand in for the device flow.
         let error = authenticate_with(
@@ -335,6 +367,16 @@ fn authenticate_with<G: Transport>(
     let registry = parse_url(config.url(), false).map_err(|_| failure("invalid registry URL"))?;
     match (&actions_env.url, &actions_env.token) {
         (Some(url), Some(token)) => {
+            let audience = config
+                .oidc_audience
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| {
+                    failure("no registry OIDC audience is configured").help(format!(
+                        "set {} or set oidc_audience in registry.toml for this URL",
+                        super::config::OIDC_AUDIENCE_ENV
+                    ))
+                })?;
             let url = url
                 .to_str()
                 .ok_or_else(|| failure("invalid Actions OIDC request URL"))?;
@@ -350,7 +392,7 @@ fn authenticate_with<G: Transport>(
             }
             let transport = UreqTransport::new(&actions.origin())
                 .map_err(|_| failure("invalid Actions OIDC origin"))?;
-            oidc(&transport, url, token, &config.oidc_audience)
+            oidc(&transport, url, token, audience)
         }
         (None, None) => {
             let id = config.oauth_client_id.as_deref().filter(|id| !id.is_empty()).ok_or_else(|| {

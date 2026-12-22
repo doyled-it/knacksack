@@ -57,7 +57,7 @@ const ROOT: &str = "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=";
 const PINS: Pins<'static> = Pins {
     url: "https://example.org/index",
     root_keys: &[("built-in-root", ROOT)],
-    oidc_audience: "built-in-audience",
+    oidc_audience: "knacksack-registry",
     oauth_client_id: Some("built-in-client"),
 };
 
@@ -71,7 +71,7 @@ fn with_pins(
 fn assert_pinned_values(config: &RegistryConfig) {
     assert_eq!(config.url(), PINS.url);
     assert!(config.root_key("built-in-root").is_some());
-    assert_eq!(config.oidc_audience, PINS.oidc_audience);
+    assert_eq!(config.oidc_audience.as_deref(), Some(PINS.oidc_audience));
     assert_eq!(config.oauth_client_id.as_deref(), PINS.oauth_client_id);
 }
 
@@ -105,17 +105,13 @@ fn file_and_environment_url_changes_without_roots_refuse_writes_and_drop_sign_in
         },
     )
     .unwrap();
-    std::fs::write(
-        temp.path().join("registry.toml"),
-        format!("url = '{url}'\noidc_audience = 'unbound'\noauth_client_id = 'unbound'"),
-    )
-    .unwrap();
+    std::fs::write(temp.path().join("registry.toml"), format!("url = '{url}'")).unwrap();
     let from_file = with_pins(temp.path(), Default::default()).unwrap();
     for config in [from_env, from_file] {
         assert_eq!(config.url(), url);
         assert!(config.root_key("built-in-root").is_some());
         assert_eq!(config.oauth_client_id, None);
-        assert_eq!(config.oidc_audience, "knacksack-registry");
+        assert!(config.oidc_audience.is_none());
         let error = config.require_trusted_for_write().unwrap_err();
         assert_eq!(
             error.headline,
@@ -138,7 +134,7 @@ fn file_roots_replace_pins_and_environment_roots_replace_file_roots() {
     assert_eq!(from_file.url(), url);
     assert!(from_file.root_key("file-root").is_some());
     assert!(from_file.root_key("built-in-root").is_none());
-    assert_eq!(from_file.oidc_audience, "knacksack-registry");
+    assert!(from_file.oidc_audience.is_none());
     assert_eq!(from_file.oauth_client_id, None);
     from_file.require_trusted_for_write().unwrap();
 
@@ -157,27 +153,130 @@ fn file_roots_replace_pins_and_environment_roots_replace_file_roots() {
 }
 
 #[test]
-fn file_then_environment_sign_in_settings_take_precedence() {
+fn file_sign_in_follows_its_url_even_when_roots_come_from_the_environment() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
         temp.path().join("registry.toml"),
-        "oidc_audience = 'file-audience'\noauth_client_id = 'file-client'",
+        "url = 'https://staging.example.org'\noidc_audience = 'staging'\noauth_client_id = 'staging-app'",
     )
     .unwrap();
-    let from_file = with_pins(temp.path(), Default::default()).unwrap();
-    assert_eq!(from_file.oidc_audience, "file-audience");
-    assert_eq!(from_file.oauth_client_id.as_deref(), Some("file-client"));
-    let from_env = with_pins(
+    let config = with_pins(
         temp.path(),
         RegistryOverrides {
-            oidc_audience: Some("env-audience"),
-            oauth_client_id: Some("env-client"),
+            root_keys: Some(&format!("env-root:{ROOT}")),
             ..Default::default()
         },
     )
     .unwrap();
-    assert_eq!(from_env.oidc_audience, "env-audience");
-    assert_eq!(from_env.oauth_client_id.as_deref(), Some("env-client"));
+    config.require_trusted_for_write().unwrap();
+    assert_eq!(config.oidc_audience.as_deref(), Some("staging"));
+    assert_eq!(config.oauth_client_id.as_deref(), Some("staging-app"));
+}
+
+#[test]
+fn an_environment_url_with_own_roots_does_not_inherit_the_production_audience() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = with_pins(
+        temp.path(),
+        RegistryOverrides {
+            url: Some("https://staging.example.org"),
+            root_keys: Some(&format!("env-root:{ROOT}")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    config.require_trusted_for_write().unwrap();
+    assert!(config.oidc_audience.is_none());
+    assert!(config.oauth_client_id.is_none());
+}
+
+#[test]
+fn changed_environment_url_refuses_roots_from_a_file_with_or_without_a_url() {
+    let temp = tempfile::tempdir().unwrap();
+    for file_url in ["", "url = 'https://staging.example.org'\n"] {
+        std::fs::write(
+            temp.path().join("registry.toml"),
+            format!("{file_url}root_keys = [{{ key_id = 'file-root', public = '{ROOT}' }}]\noidc_audience = 'file-audience'\noauth_client_id = 'file-app'"),
+        )
+        .unwrap();
+        let config = with_pins(
+            temp.path(),
+            RegistryOverrides {
+                url: Some("https://other.example.org"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let error = config.require_trusted_for_write().unwrap_err();
+        assert!(error.causes[0].contains("registry.toml"));
+        assert!(config.oidc_audience.is_none());
+        assert!(config.oauth_client_id.is_none());
+    }
+}
+
+#[test]
+fn environment_can_restore_the_pinned_url_when_the_file_has_no_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("registry.toml"),
+        "url = 'https://staging.example.org'\noidc_audience = 'staging'\noauth_client_id = 'staging-app'",
+    )
+    .unwrap();
+    let config = with_pins(
+        temp.path(),
+        RegistryOverrides {
+            url: Some("https://EXAMPLE.org/index/"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_pinned_values(&config);
+    config.require_trusted_for_write().unwrap();
+}
+
+#[test]
+fn empty_environment_sign_in_settings_keep_pins_and_empty_roots_report_their_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = with_pins(
+        temp.path(),
+        RegistryOverrides {
+            oidc_audience: Some(""),
+            oauth_client_id: Some(""),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_pinned_values(&config);
+    let config = with_pins(
+        temp.path(),
+        RegistryOverrides {
+            root_keys: Some(""),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(config.root_key("built-in-root").is_none());
+    for error in [
+        config.require_configured().unwrap_err(),
+        config.require_trusted_for_write().unwrap_err(),
+    ] {
+        assert!(error.causes[0].contains("KNACKSACK_REGISTRY_ROOT_KEYS"));
+    }
+}
+
+#[test]
+fn process_loader_reads_the_registry_sign_in_variables() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = RegistryConfig::load_from_environment(&scope(temp.path()), |name| {
+        Ok(match name {
+            "KNACKSACK_REGISTRY_OIDC_AUDIENCE" => Some("env-audience".into()),
+            "KNACKSACK_REGISTRY_OAUTH_CLIENT_ID" => Some("env-client".into()),
+            _ => None,
+        })
+    })
+    .unwrap();
+    assert_eq!(config.oidc_audience.as_deref(), Some("env-audience"));
+    assert_eq!(config.oauth_client_id.as_deref(), Some("env-client"));
 }
 
 #[cfg(unix)]
@@ -198,6 +297,30 @@ fn config_refuses_a_writable_parent_even_when_the_file_is_read_only() {
         );
     }
     std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn file_then_environment_sign_in_settings_take_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("registry.toml"),
+        "oidc_audience = 'file-audience'\noauth_client_id = 'file-client'",
+    )
+    .unwrap();
+    let from_file = with_pins(temp.path(), Default::default()).unwrap();
+    assert_eq!(from_file.oidc_audience.as_deref(), Some("file-audience"));
+    assert_eq!(from_file.oauth_client_id.as_deref(), Some("file-client"));
+    let from_env = with_pins(
+        temp.path(),
+        RegistryOverrides {
+            oidc_audience: Some("env-audience"),
+            oauth_client_id: Some("env-client"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(from_env.oidc_audience.as_deref(), Some("env-audience"));
+    assert_eq!(from_env.oauth_client_id.as_deref(), Some("env-client"));
 }
 
 #[test]
@@ -231,7 +354,7 @@ fn config_validates_strictly_and_applies_overrides() {
     assert!(config.require_configured().is_ok());
     assert_eq!(config.url(), "https://example.org/index");
     assert_eq!(config.cooling_days, 9);
-    assert_eq!(config.oidc_audience, "registry-test");
+    assert_eq!(config.oidc_audience.as_deref(), Some("registry-test"));
     for url in [
         "http://example.org",
         "https://credential@example.org",
@@ -296,12 +419,12 @@ fn an_overridden_url_does_not_inherit_the_configured_oauth_client_or_audience() 
     let keys = format!("root:{ROOT}");
     let kept = RegistryConfig::load_with(&env, Some("https://configured.example/"), None).unwrap();
     assert_eq!(kept.oauth_client_id.as_deref(), Some("client-a"));
-    assert_eq!(kept.oidc_audience, "audience-a");
+    assert_eq!(kept.oidc_audience.as_deref(), Some("audience-a"));
     let moved =
         RegistryConfig::load_with(&env, Some("https://other.example"), Some(&keys)).unwrap();
     assert!(moved.require_trusted_for_write().is_ok());
     assert_eq!(moved.oauth_client_id, None);
-    assert_eq!(moved.oidc_audience, "knacksack-registry");
+    assert!(moved.oidc_audience.is_none());
     // A configured URL that does not parse never counts as the same registry.
     std::fs::write(temp.path().join("registry.toml"), "url = ''\n").unwrap();
     let error = RegistryConfig::load_with(&env, Some("https://other.example"), None);

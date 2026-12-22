@@ -10,5 +10,5 @@ pub const OAUTH_CLIENT_ID: Option<&str> = None;
 // END PINNED
 
 pub const fn is_placeholder() -> bool {
-    matches!(URL.as_bytes(), b"https://registry.invalid/not-configured") && ROOT_KEYS.is_empty()
+    super::config::BUILT_IN.is_placeholder()
 }

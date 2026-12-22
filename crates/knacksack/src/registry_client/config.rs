@@ -23,9 +23,9 @@ use super::{
     transport::{TransportError, parse_url},
 };
 
-const PLACEHOLDER: &str = "https://registry.invalid/not-configured";
-const DEFAULT_OIDC_AUDIENCE: &str = "knacksack-registry";
+const PLACEHOLDER: &[u8] = b"https://registry.invalid/not-configured";
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+pub(super) const OIDC_AUDIENCE_ENV: &str = "KNACKSACK_REGISTRY_OIDC_AUDIENCE";
 
 pub(super) struct Pins<'a> {
     pub url: &'a str,
@@ -34,7 +34,13 @@ pub(super) struct Pins<'a> {
     pub oauth_client_id: Option<&'a str>,
 }
 
-const BUILT_IN: Pins<'static> = Pins {
+impl Pins<'_> {
+    pub(super) const fn is_placeholder(&self) -> bool {
+        matches!(self.url.as_bytes(), PLACEHOLDER) && self.root_keys.is_empty()
+    }
+}
+
+pub(super) const BUILT_IN: Pins<'static> = Pins {
     url: pinned::URL,
     root_keys: pinned::ROOT_KEYS,
     oidc_audience: pinned::OIDC_AUDIENCE,
@@ -55,15 +61,16 @@ pub struct RegistryConfig {
     host: String,
     roots: BTreeMap<String, VerifyingKey>,
     path: PathBuf,
-    pub oidc_audience: String,
+    pub oidc_audience: Option<String>,
     pub oauth_client_id: Option<String>,
     pub cooling_days: u32,
     url_overridden_without_roots: Option<UrlOverride>,
+    empty_env_roots: bool,
 }
 
 #[derive(Clone, Debug)]
 enum UrlOverride {
-    Environment { replaces_file: bool },
+    Environment { roots_from_file: bool },
     File,
 }
 
@@ -107,17 +114,23 @@ impl From<RegistryConfigError> for Diagnostic {
 
 impl RegistryConfig {
     pub fn load(scope: &ScopeEnv) -> Result<Self, RegistryConfigError> {
-        let read = |name: &str| {
+        Self::load_from_environment(scope, |name| {
             env::var(name).map(Some).or_else(|error| match error {
                 env::VarError::NotPresent => Ok(None),
                 env::VarError::NotUnicode(_) => {
                     Err(RegistryConfigError(format!("{name} is not valid UTF-8")))
                 }
             })
-        };
+        })
+    }
+
+    pub(super) fn load_from_environment(
+        scope: &ScopeEnv,
+        read: impl Fn(&str) -> Result<Option<String>, RegistryConfigError>,
+    ) -> Result<Self, RegistryConfigError> {
         let url = read("KNACKSACK_REGISTRY_URL")?;
         let root_keys = read("KNACKSACK_REGISTRY_ROOT_KEYS")?;
-        let oidc_audience = read("KNACKSACK_REGISTRY_OIDC_AUDIENCE")?;
+        let oidc_audience = read(OIDC_AUDIENCE_ENV)?;
         let oauth_client_id = read("KNACKSACK_REGISTRY_OAUTH_CLIENT_ID")?;
         Self::load_with_pins(
             scope,
@@ -216,28 +229,25 @@ impl RegistryConfig {
         // A URL that does not parse never counts as the same registry.
         let env_url_changed = overrides.url.is_some()
             && canonical_url(configured_url).map_or(true, |(configured, _)| configured != url);
-        let has_pins = pins.url != PLACEHOLDER || !pins.root_keys.is_empty();
-        let file_url_changed = has_pins
-            && file_url.is_some_and(|file_url| {
-                canonical_url(file_url).ok() != canonical_url(pins.url).ok()
-            });
+        let pinned_url_changed = canonical_url(pins.url).map_or(true, |(pinned, _)| pinned != url);
         let file_has_roots = fields.root_keys.is_some();
         if !pins.root_keys.is_empty() && fields.root_keys.as_ref().is_some_and(Vec::is_empty) {
             return Err(invalid(
                 "root_keys is empty; omit root_keys to use the built-in roots, or supply replacement keys",
             ));
         }
-        let url_overridden_without_roots = if overrides.root_keys.is_some() {
-            None
-        } else if env_url_changed {
-            Some(UrlOverride::Environment {
-                replaces_file: file_url.is_some(),
-            })
-        } else if file_url_changed && !file_has_roots {
-            Some(UrlOverride::File)
-        } else {
-            None
-        };
+        let url_overridden_without_roots =
+            if overrides.root_keys.is_some() || (!pinned_url_changed && !file_has_roots) {
+                None
+            } else if env_url_changed {
+                Some(UrlOverride::Environment {
+                    roots_from_file: file_has_roots,
+                })
+            } else if !pins.is_placeholder() && pinned_url_changed && !file_has_roots {
+                Some(UrlOverride::File)
+            } else {
+                None
+            };
 
         let (root_keys, roots_origin) = if let Some(keys) = overrides.root_keys {
             let keys = if keys.trim().is_empty() {
@@ -292,21 +302,21 @@ impl RegistryConfig {
         }
 
         // Sign-in settings belong to the registry they were configured for.
-        let use_file_sign_in = !env_url_changed && (!file_url_changed || file_has_roots);
-        let use_pinned_sign_in = !env_url_changed && !file_url_changed;
+        let use_file_sign_in = !env_url_changed;
         let oidc_audience = overrides
             .oidc_audience
+            .filter(|audience| !audience.trim().is_empty())
             .or(fields.oidc_audience.as_deref().filter(|_| use_file_sign_in))
-            .or(use_pinned_sign_in.then_some(pins.oidc_audience))
-            .unwrap_or(DEFAULT_OIDC_AUDIENCE)
-            .into();
+            .or((!pinned_url_changed).then_some(pins.oidc_audience))
+            .map(str::to_owned);
         let oauth_client_id = overrides
             .oauth_client_id
+            .filter(|id| !id.trim().is_empty())
             .or(fields
                 .oauth_client_id
                 .as_deref()
                 .filter(|_| use_file_sign_in))
-            .or(pins.oauth_client_id.filter(|_| use_pinned_sign_in))
+            .or(pins.oauth_client_id.filter(|_| !pinned_url_changed))
             .map(str::to_owned);
 
         Ok(Self {
@@ -318,6 +328,9 @@ impl RegistryConfig {
             oauth_client_id,
             cooling_days: fields.cooling_days,
             url_overridden_without_roots,
+            empty_env_roots: overrides
+                .root_keys
+                .is_some_and(|keys| keys.trim().is_empty()),
         })
     }
 
@@ -334,14 +347,14 @@ impl RegistryConfig {
         self.require_configured()?;
         if let Some(origin) = &self.url_overridden_without_roots {
             let (cause, help) = match origin {
-                UrlOverride::Environment { replaces_file } => {
-                    let configured = if *replaces_file {
-                        self.path.display().to_string()
+                UrlOverride::Environment { roots_from_file } => {
+                    let roots_source = if *roots_from_file {
+                        format!("root keys from {}", self.path.display())
                     } else {
-                        "the built-in configuration".into()
+                        "the built-in root keys".into()
                     };
                     (
-                        format!("KNACKSACK_REGISTRY_URL replaces the URL in {configured}, whose root keys belong to the configured registry"),
+                        format!("KNACKSACK_REGISTRY_URL changes the registry URL, and {roots_source} belong to the configured registry"),
                         "set KNACKSACK_REGISTRY_ROOT_KEYS (key_id:base64 pairs) together with KNACKSACK_REGISTRY_URL, or unset KNACKSACK_REGISTRY_URL".into(),
                     )
                 }
@@ -370,7 +383,11 @@ impl RegistryConfig {
         if self.host == "registry.invalid" || self.roots.is_empty() {
             return Err(
                 Diagnostic::new("no registry is configured", ExitCode::Failure)
-                    .cause("registry.toml sets no URL or root keys")
+                    .cause(if self.empty_env_roots {
+                        "KNACKSACK_REGISTRY_ROOT_KEYS is empty"
+                    } else {
+                        "registry.toml sets no URL or root keys"
+                    })
                     .help(format!(
                         "set url and root_keys (key_id and public) in {}",
                         self.path.display()
