@@ -172,6 +172,23 @@ jq -e '
     and has("resign_age_hours") and has("last_cron_failure")
 ' "$run/body" >/dev/null || fail 'unexpected health response'
 
+# Use the status cache as an independent probe for what local Wrangler exposes.
+request GET '/status?cache-probe=1' 200
+cache_observation=none
+if tr -d '\r' < "$run/headers" | grep -Fxi 'CF-Cache-Status: HIT' >/dev/null; then
+    cache_observation=hit
+elif grep -Ei '^Age: [0-9]+' "$run/headers" >/dev/null; then
+    cache_observation=age
+fi
+request GET '/v1/health?cache-probe=1' health
+header 'Cache-Control: public, max-age=30'
+case "$cache_observation" in
+    hit) header 'CF-Cache-Status: HIT' ;;
+    age) grep -Ei '^Age: [0-9]+' "$run/headers" >/dev/null || fail 'second health response missed the cache' ;;
+    none) note 'Local Wrangler did not expose a cache hit header. Native tests cover the health cache key and header.' ;;
+esac
+note "Health cache probe: $cache_observation"
+
 publish='{"repo":"owner/package","tag":"v1.0.0","commit":"0000000000000000000000000000000000000000"}'
 request POST /v1/publish 401 --header 'Content-Type: application/json' --data "$publish"
 kind invalid_credentials

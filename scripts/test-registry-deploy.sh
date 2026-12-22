@@ -22,6 +22,14 @@ REAL_GIT=$(command -v git)
 REAL_DATE=$(command -v date)
 # Keep the tracked Worker configuration and ceremony inputs untouched.
 mkdir -p "$scratch/checkout/scripts" "$scratch/checkout/crates/registry-worker"
+# Pin the shipped operator targets before replacing them with local fixture hosts.
+(
+    public_zone=knacksack.doyled-it.com
+    # shellcheck source=scripts/registry/environments.env
+    . "$scripts/registry/environments.env"
+    test "$STAGING_HOST" = "registry-staging.$public_zone"
+    test "$PRODUCTION_HOST" = "registry.$public_zone"
+)
 cp -R "$scripts/registry" "$scratch/checkout/scripts/"
 cp "$repo/crates/registry-worker/wrangler.jsonc" "$scratch/checkout/crates/registry-worker/"
 scripts=$scratch/checkout/scripts
@@ -347,6 +355,13 @@ with subprocess.Popen(sys.argv[4:], stdin=slave, stdout=subprocess.PIPE, stderr=
 deploy_cases() {
     deploy=$scripts/registry/deploy.sh
     clear_logs
+    KS_REGISTRY_HOST='' reject 'KS_REGISTRY_HOST does not match' sh "$deploy" staging
+    test ! -s "$WRANGLER_LOG"
+    test ! -s "$CURL_LOG"
+    reject 'Usage:' sh "$deploy" staging --recover
+    test ! -s "$WRANGLER_LOG"
+    test ! -s "$CURL_LOG"
+
     sh "$deploy" staging > result
     grep -F "wrangler: $KS_WRANGLER" result
     grep -F "curl: $KS_CURL" result
@@ -391,6 +406,12 @@ EOF_INPUT
     test -f "$scratch/changed-after-health"
 
     clear_logs
+    marker=$scratch/untracked-after-health
+    DIRTY_AFTER_HEALTH=$marker UNTRACKED_MARKER=$marker \
+        reject 'The Git checkout changed during the dry run.' sh "$deploy" staging --yes < /dev/null
+    test -f "$marker"
+    no_deploy
+
     marker=$scratch/changed-at-prompt
     answer=$(printf 'staging\n.')
     PROMPT_CHECKOUT=$marker reject 'The Git checkout changed during the dry run.' \
@@ -636,6 +657,10 @@ backup_cases() {
 
     jq -n '{v:1, files: (reduce range(10001) as $i
         ({}; .["v1/p/owner/\($i).jsonl"] = {sha256: ("0" * 64), len:1}))}' > "$PUBLIC_FILES/v1/snapshot.json"
+    check_limited_snapshot
+
+    jq -n '{v:1, files: (reduce range(33) as $i
+        ({}; .["v1/p/owner/\($i).jsonl"] = {sha256: ("0" * 64), len:16777216}))}' > "$PUBLIC_FILES/v1/snapshot.json"
     check_limited_snapshot
 
     make_snapshot "$pkg"

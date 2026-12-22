@@ -62,6 +62,16 @@ mod tests {
     }
 
     #[test]
+    fn health_cache_contract_binds_the_origin_and_path_to_a_short_ttl() {
+        let key = page_cache_key("https://example.org", "/v1/health");
+        assert_eq!(key, "https://example.org/v1/health");
+        assert_eq!(
+            cache_control(key.strip_prefix("https://example.org/").unwrap()),
+            "public, max-age=30"
+        );
+    }
+
+    #[test]
     fn if_none_match_accepts_wildcards_lists_and_weak_comparisons() {
         for validators in ["*", "\"same\"", "\"other\", W/\"same\""] {
             assert!(etag_matches(validators, "\"same\""));
