@@ -381,17 +381,24 @@ impl RegistryConfig {
 
     pub fn require_configured(&self) -> Result<(), Diagnostic> {
         if self.host == "registry.invalid" || self.roots.is_empty() {
-            return Err(
-                Diagnostic::new("no registry is configured", ExitCode::Failure)
-                    .cause(if self.empty_env_roots {
-                        "KNACKSACK_REGISTRY_ROOT_KEYS is empty"
-                    } else {
-                        "registry.toml sets no URL or root keys"
-                    })
-                    .help(format!(
+            let (cause, help) = if self.empty_env_roots {
+                (
+                    "KNACKSACK_REGISTRY_ROOT_KEYS is empty",
+                    "`unset KNACKSACK_REGISTRY_ROOT_KEYS`".to_owned(),
+                )
+            } else {
+                (
+                    "registry.toml sets no URL or root keys",
+                    format!(
                         "set url and root_keys (key_id and public) in {}",
                         self.path.display()
-                    )),
+                    ),
+                )
+            };
+            return Err(
+                Diagnostic::new("no registry is configured", ExitCode::Failure)
+                    .cause(cause)
+                    .help(help),
             );
         }
         Ok(())

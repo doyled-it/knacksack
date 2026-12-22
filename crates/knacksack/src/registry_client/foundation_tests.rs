@@ -261,6 +261,7 @@ fn empty_environment_sign_in_settings_keep_pins_and_empty_roots_report_their_sou
         config.require_trusted_for_write().unwrap_err(),
     ] {
         assert!(error.causes[0].contains("KNACKSACK_REGISTRY_ROOT_KEYS"));
+        assert_eq!(error.help, ["`unset KNACKSACK_REGISTRY_ROOT_KEYS`"]);
     }
 }
 
