@@ -99,8 +99,8 @@ pub struct Policy {
     pub read: Vec<PathBuf>,
     /// Individual runtime configuration files.
     pub read_files: Vec<PathBuf>,
-    /// Working directory spellings that need metadata for getcwd.
-    pub cwd_metadata: Vec<PathBuf>,
+    /// Directories whose own entries are readable.
+    pub read_directories: Vec<PathBuf>,
     /// Paths the part may write.
     pub write: Vec<PathBuf>,
     /// Executable files the part may start.
@@ -184,16 +184,6 @@ impl Policy {
             validate_rooted_path(&path)?;
             exec.push(path);
         }
-        if os == Os::Macos
-            && (std::iter::once(original_program)
-                .chain(table.exec.iter().map(String::as_str))
-                .any(|program| matches!(program, "sh" | "bash" | "/bin/sh" | "/bin/bash"))
-                || exec
-                    .iter()
-                    .any(|path| path == Path::new("/bin/sh") || path == Path::new("/bin/bash")))
-        {
-            exec.extend(["/bin/sh", "/bin/bash"].map(PathBuf::from));
-        }
         for path in &exec {
             if let Some(prefix) = install_prefix(path, &home, &canonical_home)
                 && prefix.parent().is_some()
@@ -205,13 +195,27 @@ impl Policy {
         }
 
         let mut read_files = Vec::new();
+        let cwd = lexical_path(&ctx.cwd);
+        let mut read_directories = vec![resolve_path(cwd.clone(), resolver)?, cwd];
         let mut developer_dir = None;
         if os == Os::Macos {
             if let Some(tools) = developer_tools(&exec, ctx.developer_dir.as_deref(), resolver) {
+                if tools.opens_root {
+                    read_directories.push(tools.root.clone());
+                }
                 developer_dir = Some(tools.root);
                 exec.extend(tools.exec);
                 read.extend(tools.read);
                 read_files.extend(tools.read_files);
+            }
+            if std::iter::once(original_program)
+                .chain(table.exec.iter().map(String::as_str))
+                .any(|program| matches!(program, "sh" | "bash" | "/bin/sh" | "/bin/bash"))
+                || exec
+                    .iter()
+                    .any(|path| path == Path::new("/bin/sh") || path == Path::new("/bin/bash"))
+            {
+                exec.extend(["/bin/sh", "/bin/bash"].map(PathBuf::from));
             }
             if developer_dir
                 .as_deref()
@@ -226,12 +230,10 @@ impl Policy {
             exec.extend(helpers);
             read_files.extend(openssl_configs(resolver));
         }
-        let cwd = lexical_path(&ctx.cwd);
-        let cwd_metadata = sorted_unique(vec![resolve_path(cwd.clone(), resolver)?, cwd]);
         Ok(Self {
             read: sorted_unique(read),
             read_files,
-            cwd_metadata,
+            read_directories: sorted_unique(read_directories),
             write: sorted_unique(write),
             exec: sorted_unique(exec),
             hosts: sorted_unique(table.net.clone()),
@@ -424,6 +426,7 @@ struct DeveloperTools {
     exec: Vec<PathBuf>,
     read: Vec<PathBuf>,
     read_files: Vec<PathBuf>,
+    opens_root: bool,
 }
 
 fn developer_tools(
@@ -471,6 +474,10 @@ fn developer_tools_at(
     let mut exec = Vec::new();
     let mut read = Vec::new();
     let mut read_files = Vec::new();
+    if shims.contains(&OsStr::new("git")) {
+        // Bundled Git reads its system configuration even for --version.
+        read_files.push(root.join("usr/share/git-core/gitconfig"));
+    }
     for name in shims {
         if let Some(tool) = canonical_executable(&bin.join(name), resolver) {
             if let Some(version) = framework_version(&tool) {
@@ -502,12 +509,75 @@ fn developer_tools_at(
         read_files.extend([xcrun.clone(), resolved_xcrun.clone()]);
         exec.extend([xcrun, resolved_xcrun]);
     }
+    // Xcode can supply xcrun as a library loaded by the system shim.
+    let libxcrun = root.join("usr/lib/libxcrun.dylib");
+    let resolved_libxcrun = resolver
+        .canonicalize(&libxcrun)
+        .filter(|path| valid_rooted_path(path) && resolver.is_file(path));
+    let opens_root = resolved_libxcrun.is_some();
+    if let Some(resolved_libxcrun) = resolved_libxcrun {
+        if resolved_libxcrun != libxcrun {
+            read_files.push(resolved_libxcrun);
+        }
+        read_files.push(libxcrun);
+    }
+    let bundle_contents = root.parent().filter(|contents| {
+        opens_root
+            && root.ends_with("Contents/Developer")
+            && contents
+                .parent()
+                .is_some_and(|app| app.extension() == Some(OsStr::new("app")))
+    });
+    let xcodebuild = shim_bin.join("xcodebuild");
+    if let Some(contents) = bundle_contents
+        && let Some(resolved_xcodebuild) = canonical_executable(&xcodebuild, resolver)
+    {
+        // Full Xcode's libxcrun starts its bundled xcodebuild during tool lookup.
+        if resolved_xcodebuild != xcodebuild {
+            read_files.push(resolved_xcodebuild.clone());
+            exec.push(resolved_xcodebuild);
+        }
+        read_files.push(xcodebuild.clone());
+        // libxcrun invokes xcodebuild -find through the system shell.
+        exec.extend([xcodebuild, PathBuf::from("/bin/sh")]);
+        read_files.extend([
+            contents.join("Info.plist"),
+            contents.join("version.plist"),
+            contents.join("Resources/LicenseInfo.plist"),
+            PathBuf::from("/Library/Preferences/com.apple.dt.Xcode.plist"),
+        ]);
+        for path in [
+            contents.join("Frameworks"),
+            contents.join("PlugIns"),
+            contents.join("SharedFrameworks"),
+            contents.join("SystemFrameworks"),
+            root.join("Library/Frameworks"),
+            root.join("Library/Xcode"),
+            root.join("Platforms"),
+            root.join("SDKs"),
+            root.join("Toolchains"),
+            root.join("usr/Frameworks"),
+            root.join("usr/SharedFrameworks"),
+        ] {
+            if let Some(resolved) = resolver.canonicalize(&path).filter(|resolved| {
+                valid_rooted_path(resolved)
+                    && resolved != contents
+                    && resolved.starts_with(contents)
+            }) {
+                if resolved != path {
+                    read.push(resolved);
+                }
+                read.push(path);
+            }
+        }
+    }
     read.push(bin);
     Some(DeveloperTools {
         root,
         exec,
         read,
         read_files,
+        opens_root,
     })
 }
 

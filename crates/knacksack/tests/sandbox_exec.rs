@@ -317,7 +317,29 @@ mod macos {
         assert_ne!(tmp(&fixture.plugin), tmp(&fixture.data));
     }
 
-    fn check_runtime(fixture: &Fixture, program: &Path, flag: &str, expected: &str) {
+    fn apple_shim_stderr() -> impl predicates::Predicate<str> {
+        // Xcode can report unavailable background services during tool lookup.
+        predicates::function::function(|stderr: &str| {
+            stderr.lines().all(|line| {
+                line.split_once(" xcodebuild[")
+                    .and_then(|(_, rest)| rest.split_once("] "))
+                    .is_some_and(|(_, message)| {
+                        let message = message.trim_start();
+                        message == "DVTFilePathFSEvents: Failed to start fs event stream."
+                            || (message.starts_with("[MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3)")
+                                && message.ends_with("Using NSCachesDirectory instead."))
+                    })
+            })
+        })
+    }
+
+    fn check_runtime(
+        fixture: &Fixture,
+        program: &Path,
+        flag: &str,
+        expected: &str,
+        stderr: impl predicates::Predicate<str>,
+    ) {
         fixture
             .exec(&PowerTable::default())
             .arg("--")
@@ -326,7 +348,7 @@ mod macos {
             .assert()
             .success()
             .stdout(contains(expected))
-            .stderr("");
+            .stderr(stderr);
     }
 
     #[test]
@@ -344,6 +366,7 @@ mod macos {
             Path::new("/usr/bin/git"),
             "--version",
             "git version ",
+            apple_shim_stderr(),
         );
         let table = PowerTable {
             exec: vec!["git".into()],
@@ -356,7 +379,7 @@ mod macos {
             .assert()
             .success()
             .stdout(contains("git version "))
-            .stderr("");
+            .stderr(apple_shim_stderr());
     }
 
     #[test]
@@ -375,6 +398,7 @@ mod macos {
             Path::new("/usr/bin/python3"),
             "--version",
             "Python 3.",
+            apple_shim_stderr(),
         );
     }
 
@@ -437,6 +461,44 @@ mod macos {
     }
 
     #[test]
+    fn apple_xcrun_shim_loads_libxcrun_from_an_xcode_bundle() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let clt = Path::new("/Library/Developer/CommandLineTools");
+        let files = ["usr/bin/git", "usr/lib/libxcrun.dylib"];
+        if !files.iter().all(|file| clt.join(file).is_file()) {
+            eprintln!(
+                "Skipping libxcrun test because Command Line Tools git or libxcrun is unavailable"
+            );
+            return;
+        }
+
+        let app = fixture.data.join("Xcode.app");
+        let root = app.join("Contents/Developer");
+        for file in files {
+            let dest = root.join(file);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::copy(clt.join(file), dest).unwrap();
+        }
+        let alias = fixture.data.join("Xcode-alias.app");
+        std::os::unix::fs::symlink(&app, &alias).unwrap();
+
+        let table = PowerTable {
+            exec: vec!["git".into()],
+            ..PowerTable::default()
+        };
+        fixture
+            .exec(&table)
+            .env("DEVELOPER_DIR", &alias)
+            .args(["--", "/usr/bin/xcrun", "--version"])
+            .assert()
+            .success()
+            .stdout(contains("xcrun version "))
+            .stderr("");
+    }
+
+    #[test]
     fn homebrew_python_starts_the_framework_app() {
         let Some(fixture) = Fixture::new() else {
             return;
@@ -446,7 +508,13 @@ mod macos {
             .map(Path::new)
             .find(|path| path.is_file())
         {
-            check_runtime(&fixture, program, "--version", "Python 3.");
+            check_runtime(
+                &fixture,
+                program,
+                "--version",
+                "Python 3.",
+                predicates::str::is_empty(),
+            );
         } else {
             eprintln!("Skipping Homebrew python3 test because it is unavailable");
         }
