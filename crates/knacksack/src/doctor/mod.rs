@@ -2,6 +2,7 @@
 
 mod inventory;
 mod registry;
+mod sandbox;
 mod scoped;
 mod stale;
 
@@ -18,6 +19,7 @@ use crate::{
 };
 
 pub(crate) use registry::check_registry;
+pub(crate) use sandbox::repair_launcher;
 pub(crate) use stale::StaleProject;
 
 /// How a finding affects the result of doctor.
@@ -128,6 +130,7 @@ pub(crate) struct Selected<'a> {
 pub(crate) struct Scoped {
     pub findings: Vec<Finding>,
     pub repair: Vec<Agent>,
+    pub repair_launcher: bool,
 }
 
 impl Scoped {
