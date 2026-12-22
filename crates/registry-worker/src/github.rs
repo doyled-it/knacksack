@@ -1,4 +1,6 @@
 use std::{
+    borrow::Cow,
+    cell::RefCell,
     collections::BTreeMap,
     fmt::{self, Write as _},
     time::Duration,
@@ -111,7 +113,7 @@ pub struct FetchGitHub<H> {
     archive_origin: String,
     api_token: Option<String>,
     oauth_app: Option<OAuthApp>,
-    jwks: Option<Jwks>,
+    jwks: RefCell<Option<Jwks>>,
 }
 
 struct OAuthApp {
@@ -170,7 +172,7 @@ impl<H> FetchGitHub<H> {
             archive_origin: archive_origin.into(),
             api_token: None,
             oauth_app: None,
-            jwks: None,
+            jwks: RefCell::new(None),
         })
     }
 
@@ -193,7 +195,7 @@ impl<H> FetchGitHub<H> {
 }
 
 impl<H: HttpBackend> FetchGitHub<H> {
-    pub async fn refresh_jwks(&mut self) -> Result<(), ServiceError> {
+    pub async fn refresh_jwks(&self) -> Result<(), ServiceError> {
         let response = self
             .request("GET", self.jwks_url.clone(), None, None, API_TIMEOUT)
             .await?;
@@ -201,7 +203,7 @@ impl<H: HttpBackend> FetchGitHub<H> {
         if keys.keys.is_empty() {
             return Err(unavailable());
         }
-        self.jwks = Some(keys);
+        self.jwks.replace(Some(keys));
         Ok(())
     }
 
@@ -331,8 +333,12 @@ struct TokenApp {
 }
 
 impl<H: HttpBackend> GitHub for FetchGitHub<H> {
-    fn jwks(&self) -> Result<&Jwks, ServiceError> {
-        self.jwks.as_ref().ok_or_else(unavailable)
+    fn jwks(&self) -> Result<Cow<'_, Jwks>, ServiceError> {
+        self.jwks
+            .borrow()
+            .clone()
+            .map(Cow::Owned)
+            .ok_or_else(unavailable)
     }
 
     async fn token_app_matches(&self, token: &str) -> bool {
@@ -499,7 +505,7 @@ async fn collect(mut body: impl HttpBody, limit: usize) -> Result<Vec<u8>, BodyE
     Ok(bytes)
 }
 
-fn valid_endpoint(endpoint: &str, scheme: &str, origin_only: bool) -> bool {
+pub(crate) fn valid_endpoint(endpoint: &str, scheme: &str, origin_only: bool) -> bool {
     let Some(rest) = endpoint.strip_prefix(scheme) else {
         return false;
     };
@@ -621,7 +627,7 @@ fn unavailable() -> ServiceError {
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use wasm::{WorkerBody, WorkerHttp};
+pub use wasm::{WorkerBody, WorkerHttp, bounded_request_body};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod wasm {
@@ -639,7 +645,7 @@ mod wasm {
 
     pub struct WorkerBody {
         reader: Option<ReadableStreamDefaultReader>,
-        deadline: AbortSignal,
+        deadline: Option<AbortSignal>,
     }
 
     impl HttpBackend for WorkerHttp {
@@ -684,9 +690,36 @@ mod wasm {
             Ok(HttpResponse {
                 status: response.status_code(),
                 headers: response.headers().entries().collect(),
-                body: WorkerBody { reader, deadline },
+                body: WorkerBody {
+                    reader,
+                    deadline: Some(deadline),
+                },
             })
         }
+    }
+
+    pub async fn bounded_request_body(
+        request: &Request,
+        limit: usize,
+    ) -> Result<Vec<u8>, BodyError> {
+        let reader = request
+            .inner()
+            .body()
+            .map(|stream| {
+                stream
+                    .get_reader()
+                    .dyn_into()
+                    .map_err(|_| BodyError::Unavailable)
+            })
+            .transpose()?;
+        collect(
+            WorkerBody {
+                reader,
+                deadline: None,
+            },
+            limit,
+        )
+        .await
     }
 
     impl HttpBody for WorkerBody {
@@ -694,13 +727,13 @@ mod wasm {
             let Some(reader) = &self.reader else {
                 return Ok(None);
             };
-            if self.deadline.aborted() {
+            if self.deadline.as_ref().is_some_and(AbortSignal::aborted) {
                 return Err(BodyError::Unavailable);
             }
             let result = JsFuture::from(reader.read())
                 .await
                 .map_err(|_| BodyError::Unavailable)?;
-            if self.deadline.aborted() {
+            if self.deadline.as_ref().is_some_and(AbortSignal::aborted) {
                 return Err(BodyError::Unavailable);
             }
             let field = |key| {

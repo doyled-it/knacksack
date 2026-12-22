@@ -456,7 +456,7 @@ fn annotated_tag_peeling_stops_after_eight_lookups() {
 fn jwks_redirect_and_invalid_oauth_client_id_make_no_followup_request() {
     run(async {
         let http = FakeHttp::default();
-        let mut github = github(&http).with_oauth_app("a/../b", "fixture-secret");
+        let github = github(&http).with_oauth_app("a/../b", "fixture-secret");
         assert!(!github.token_app_matches("fixture-token").await);
         assert!(http.requests.borrow().is_empty());
         let reads = http.reply(
@@ -561,7 +561,7 @@ fn oauth_check_uses_basic_auth_and_keeps_credentials_out_of_debug_and_errors() {
 fn status_mapping_and_jwks_cache_preserve_retryability_and_the_last_good_keys() {
     run(async {
         let http = FakeHttp::default();
-        let mut github = github(&http);
+        let github = github(&http);
         assert_eq!(github.jwks().unwrap_err().http_status(), 503);
         http.json(serde_json::json!({"keys": [{"kid": "known", "kty": "RSA"}]}));
         github.refresh_jwks().await.unwrap();

@@ -114,6 +114,32 @@ impl<K: KvBackend, C: Clock> DoState<K, C> {
             .count())
     }
 
+    /// Export only decodable workflow pins and holds, without replay identifiers.
+    pub async fn export_backup(&self) -> Result<Vec<u8>, KvError> {
+        #[derive(Serialize)]
+        struct Backup {
+            v: u8,
+            pins: BTreeMap<String, Pin>,
+            holds: BTreeMap<String, Hold>,
+        }
+
+        let pins = self
+            .list::<Pin>(PIN)
+            .await?
+            .map(|(key, record)| Ok((key[PIN.len()..].to_owned(), record?)))
+            .collect::<Result<_, KvError>>()?;
+        let holds = self
+            .list::<Hold>(HOLD)
+            .await?
+            .map(|(key, record)| {
+                let mut hold = record?;
+                hold.proof.jti = None;
+                Ok((key[HOLD.len()..].to_owned(), hold))
+            })
+            .collect::<Result<_, KvError>>()?;
+        serde_json::to_vec(&Backup { v: 1, pins, holds }).map_err(|_| KvError::InvalidRecord)
+    }
+
     /// Count distinct unreadable records currently stored. A storage read error
     /// leaves the count unavailable.
     pub async fn corrupt_records(&self) -> Result<usize, KvError> {

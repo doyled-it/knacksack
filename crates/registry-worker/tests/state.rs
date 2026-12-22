@@ -248,3 +248,49 @@ fn sweep_retires_old_hold_failures_and_only_idle_provisional_pins() {
         assert_eq!(state.list_due(now()).await, [active]);
     });
 }
+
+#[test]
+fn backup_contains_only_typed_pins_and_holds_without_replay_identifiers() {
+    run(async {
+        let backend = MemoryKv::default();
+        let clock = TestClock(Cell::new(now()));
+        let state = DoState::new(&backend, &clock);
+        let mut hold = conformance::hold_at("backup", now());
+        hold.proof.jti = Some("private-replay-id".into());
+        state
+            .set_hold_workflow(&hold.verified.key, "workflow")
+            .await;
+        assert!(state.put_hold(hold).await);
+        assert!(
+            state
+                .record_jti("private-token-id", now().checked_add_seconds(300).unwrap())
+                .await
+        );
+        assert!(
+            state
+                .record_nonce("private-nonce", now().checked_add_seconds(60).unwrap())
+                .await
+        );
+        state.incr("private-counter", 60).await;
+
+        let backup = state.export_backup().await.unwrap();
+        let text = String::from_utf8(backup).unwrap();
+        for omitted in [
+            "private-replay-id",
+            "private-token-id",
+            "private-nonce",
+            "private-counter",
+        ] {
+            assert!(!text.contains(omitted));
+        }
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["v"], 1);
+        assert_eq!(json["pins"].as_object().unwrap().len(), 1);
+        assert_eq!(json["holds"]["backup"]["id"], "backup");
+        backend
+            .0
+            .borrow_mut()
+            .insert("hold/bad".into(), "unreadable".into());
+        assert_eq!(state.export_backup().await, Err(KvError::InvalidRecord));
+    });
+}

@@ -18,3 +18,15 @@ mod entry {
         Response::ok("ok")
     }
 }
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod http_response;
+
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+mod maintenance;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod writer;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use writer::Writer;
