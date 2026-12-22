@@ -301,3 +301,30 @@ fn parts_that_differ_only_in_evidence_the_prompt_does_not_show_share_one_block()
         )
     );
 }
+
+#[test]
+fn hooks_that_differ_only_in_where_their_own_launcher_sits_share_one_block() {
+    let make = |line: usize| {
+        let mut part = part(
+            CodeFindings {
+                programs: vec![
+                    found("curl", "hooks/hooks.sh", 2),
+                    found("sh", "hooks/hooks.json", line),
+                ],
+                ..CodeFindings::default()
+            },
+            "hooks/hooks.json",
+        );
+        part.definition_paths = vec!["hooks/hooks.json".into()];
+        part
+    };
+    let first = make(4);
+    let second = make(6);
+    assert_eq!(
+        render(&[("a", Some(&first)), ("b", Some(&second))]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  starts: `curl` hooks/hooks.sh:2, `sh` hooks/hooks.json:4\n",
+        )
+    );
+}

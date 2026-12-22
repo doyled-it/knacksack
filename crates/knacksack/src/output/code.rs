@@ -114,7 +114,8 @@ impl PartFindings {
 
     fn without_definition_paths(&self) -> CodeFindings {
         let mut findings = self.findings.clone();
-        // Compare definition evidence by location within the definition, regardless of its file name.
+        // Evidence inside a part's own definition (a launcher, for example) says
+        // where the part is declared. Two parts that differ only there print the same text.
         let remove_path = |path: &mut String| {
             if self.definition_paths.contains(path) {
                 path.clear();
@@ -131,11 +132,17 @@ impl PartFindings {
             &mut findings.files.remote,
         ] {
             for finding in list.iter_mut() {
+                if self.definition_paths.contains(&finding.file) {
+                    finding.line = 0;
+                }
                 remove_path(&mut finding.file);
             }
             list.sort_unstable();
         }
         for gap in &mut findings.unfollowed {
+            if self.definition_paths.contains(&gap.file) {
+                gap.line = 0;
+            }
             remove_path(&mut gap.file);
         }
         findings.unfollowed.sort_unstable();

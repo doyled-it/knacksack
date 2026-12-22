@@ -17,7 +17,7 @@ FIXTURES = Path(__file__).with_name("read-code-fixtures")
 END = "\x1b[F"
 EXPECTED = {
     "claude-security": "hooks/hooks.sh:2",
-    "nonfiction-superpowers": "ks found none of these in the code it read.",
+    "nonfiction-superpowers": "`python3`",
     "fetcher": "It runs a downloaded package",
     "launchers": "`python3`",
 }
