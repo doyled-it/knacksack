@@ -237,15 +237,7 @@ impl Needed {
         event_scripts: &EventScripts<'_>,
         runnable: Vec<Agent>,
     ) -> Self {
-        let command = match source {
-            Some(source) => match source.handler.as_deref() {
-                Some(handler) if handler != "command" => {
-                    format!("hook type not a command: {handler}")
-                }
-                _ => source.command.clone(),
-            },
-            None => "command or URL not declared".into(),
-        };
+        let command = source.map_or_else(|| "command or URL not declared".into(), review_command);
         Self {
             package: package.name.into(),
             version: package.version.map(str::to_owned),
@@ -431,42 +423,21 @@ impl Needed {
     }
 
     fn container(&self) -> Option<String> {
-        let path = self.id.rsplitn(4, ':').nth(3)?;
-        crate::output::sync::frontmatter_container(self.part_source(), path)
-            .map(|name| review_field(&name))
-            .or_else(|| self.selector.as_deref().and_then(container_name))
+        review_container(self.part_source(), &self.id, self.selector.as_deref())
     }
 
     fn script_key(&self) -> Option<String> {
-        (!matches!(
-            self.hook_launch.first(),
-            Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
-        ) && self.part_source() == PartSource::PluginHook
-            && matches!(script::parse(&self.command), Launch::Script { .. }))
-        .then(|| script::group_key(&self.command))
+        review_script_key(self.part_source(), &self.command, &self.hook_launch)
     }
 
     fn display_name(&self) -> String {
-        if self.part_kind != ApprovalKind::Hook {
-            return review_field(&self.id);
-        }
-        if let Some(name) = self.container() {
-            return name;
-        }
-        if let Some(handler) = self.handler() {
-            return format!("{} hook", review_field(handler));
-        }
-        if self.command.is_empty() {
-            return "command not declared".into();
-        }
-        if matches!(
-            self.hook_launch.first(),
-            Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
-        ) {
-            review_field(&self.command)
-        } else {
-            review_field(&script::group_key(&self.command))
-        }
+        review_part_name(
+            self.part_kind,
+            &self.id,
+            &self.command,
+            &self.hook_launch,
+            || self.container(),
+        )
     }
 
     fn noun(&self) -> &'static str {
@@ -703,6 +674,69 @@ pub(crate) fn review_sections(
         capabilities.lines.extend(preview.omission_lines(theme));
     }
     sections
+}
+
+fn review_command(source: &ExecutableCommand) -> String {
+    match source.handler.as_deref() {
+        Some(handler) if handler != "command" => format!("hook type not a command: {handler}"),
+        _ => source.command.clone(),
+    }
+}
+
+fn review_container(source: PartSource, id: &str, selector: Option<&str>) -> Option<String> {
+    let path = id.rsplitn(4, ':').nth(3)?;
+    crate::output::sync::frontmatter_container(source, path)
+        .map(|name| review_field(&name))
+        .or_else(|| selector.and_then(container_name))
+}
+
+fn review_script_key(source: PartSource, command: &str, launch: &[HookLaunch]) -> Option<String> {
+    (!matches!(
+        launch.first(),
+        Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
+    ) && source == PartSource::PluginHook
+        && matches!(script::parse(command), Launch::Script { .. }))
+    .then(|| script::group_key(command))
+}
+
+fn review_part_name(
+    kind: ApprovalKind,
+    id: &str,
+    command: &str,
+    launch: &[HookLaunch],
+    container: impl FnOnce() -> Option<String>,
+) -> String {
+    if kind != ApprovalKind::Hook {
+        return review_field(id);
+    }
+    if let Some(name) = container() {
+        return name;
+    }
+    if let Some(handler) = command.strip_prefix("hook type not a command: ") {
+        return format!("{} hook", review_field(handler));
+    }
+    if command.is_empty() {
+        return "command not declared".into();
+    }
+    if matches!(
+        launch.first(),
+        Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
+    ) {
+        review_field(command)
+    } else {
+        review_field(&script::group_key(command))
+    }
+}
+
+pub(crate) fn findings_part_name(part: &ExecPart) -> String {
+    let source = ExecutableCommand::from(part);
+    let id = &source.part;
+    let command = review_command(&source);
+    review_script_key(id.source, &command, &source.hook_launch).unwrap_or_else(|| {
+        review_part_name(id.kind, &id.id, &command, &source.hook_launch, || {
+            review_container(id.source, &id.id, id.selector().as_deref())
+        })
+    })
 }
 
 /// Whether an agent loads this part, including support for its hook event.
@@ -1824,7 +1858,7 @@ fn write_findings_slot<'a>(
     findings: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
     verbose: bool,
 ) -> io::Result<()> {
-    code::write_prompt(out, theme, findings, verbose, "")
+    code::write_prompt(out, theme, findings, verbose, "").map(|_| ())
 }
 
 fn agent_label(name: &str) -> &str {

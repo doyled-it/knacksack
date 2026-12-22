@@ -115,7 +115,7 @@ fn lists_only_found_topics_in_order_with_evidence() {
         render(&[("hook", Some(&scan))]),
         concat!(
             "ks cannot verify this code.\n",
-            "  contacts: `example.org` hook:2, (host given at run time) hook:2, (listens for connections) hook:2\n",
+            "  contacts: (host given at run time) hook:2, (listens for connections) hook:2, `example.org` hook:2\n",
             "  starts: `git` hook:3\n",
             "  writes or deletes: `./log` hook:4\n",
             "  reads variables: `HOME` hook:5\n",
@@ -162,8 +162,8 @@ fn default_caps_topics_and_verbose_lists_every_item_and_place() {
             "    `example.org` run:5, `example.org` run:6, `example.org` run:7\n",
             "  reads variables: `012345678901234567890123456789012345678901234567890123456789` run:9\n",
             "  ks could not follow 2 places: 1 command built at run time, 1 access computed at run time\n",
-            "    command built at run time hooks/run.sh:14\n",
             "    access computed at run time hooks/run.sh:9\n",
+            "    command built at run time hooks/run.sh:14\n",
         )
     );
 }
@@ -470,7 +470,7 @@ fn group_equality_ignores_only_part_definition_paths() {
     );
     assert_eq!(
         render(&[("first.sh", Some(&first)), ("second.sh", Some(&second))]),
-        "ks cannot verify this code.\n  starts: `git` a.json:1, `git` b.json:1\n"
+        "ks cannot verify this code.\n  starts: `git` a.json:1\n"
     );
     assert_eq!(
         render(&[
@@ -481,7 +481,7 @@ fn group_equality_ignores_only_part_definition_paths() {
         concat!(
             "ks cannot verify this code.\n",
             "`first.sh`, `second.sh`\n",
-            "  starts: `git` a.json:1, `git` b.json:1\n",
+            "  starts: `git` a.json:1\n",
             "`other.sh`\n",
             "  starts: `git` other.sh:1\n",
         )
@@ -531,6 +531,7 @@ fn hooks_that_differ_only_in_where_their_own_launcher_sits_share_one_block() {
             CodeFindings {
                 programs: vec![
                     found("curl", "hooks/hooks.sh", 2),
+                    found("curl", "hooks/hooks.sh", 3),
                     found("sh", "hooks/hooks.json", line),
                 ],
                 ..CodeFindings::default()
@@ -540,13 +541,22 @@ fn hooks_that_differ_only_in_where_their_own_launcher_sits_share_one_block() {
         part.definition_paths = vec!["hooks/hooks.json".into()];
         part
     };
-    let first = make(4);
-    let second = make(6);
+    let first = make(6);
+    let second = make(4);
+    let parts = [("a", Some(&first)), ("b", Some(&second))];
     assert_eq!(
-        render(&[("a", Some(&first)), ("b", Some(&second))]),
+        render(&parts),
         concat!(
             "ks cannot verify this code.\n",
-            "  starts: `curl` hooks/hooks.sh:2, `sh` hooks/hooks.json:4, `sh` hooks/hooks.json:6\n",
+            "  starts: `sh` hooks/hooks.json:6, `curl` hooks/hooks.sh:2, `curl` hooks/hooks.sh:3\n",
+        )
+    );
+    assert_eq!(
+        render_with_verbosity(&parts, true),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  starts: `sh` hooks/hooks.json:4, `sh` hooks/hooks.json:6, `curl` hooks/hooks.sh:2, `curl`\n",
+            "    hooks/hooks.sh:3\n",
         )
     );
 }
@@ -571,14 +581,18 @@ fn grouped_parts_keep_each_definition_location() {
     let parts = [("first", Some(&first)), ("second", Some(&second))];
     let default = concat!(
         "ks cannot verify this code.\n",
-        "  starts: `node` .mcp.json:3, `node` .mcp.json:9\n",
+        "  starts: `node` .mcp.json:3\n",
         "  ks could not follow 2 places: 2 accesses computed at run time\n",
     );
     assert_eq!(render(&parts), default);
     assert_eq!(
         render_with_verbosity(&parts, true),
-        format!(
-            "{default}    access computed at run time .mcp.json:3\n    access computed at run time .mcp.json:9\n"
+        concat!(
+            "ks cannot verify this code.\n",
+            "  starts: `node` .mcp.json:3, `node` .mcp.json:9\n",
+            "  ks could not follow 2 places: 2 accesses computed at run time\n",
+            "    access computed at run time .mcp.json:3\n",
+            "    access computed at run time .mcp.json:9\n",
         ),
     );
 }

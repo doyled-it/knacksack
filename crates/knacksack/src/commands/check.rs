@@ -72,7 +72,7 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
                 package
                     .parts
                     .iter()
-                    .map(|part| (part.kind, part.id.as_str(), &part.findings)),
+                    .map(|part| (part.kind, part.label.as_str(), &part.findings)),
                 globals.verbose > 0,
             );
             let _ = note.render(&mut stderr, &theme);
@@ -90,7 +90,8 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
                 .flat_map(|package| {
                     package.parts.iter().map(|part| {
                         json!({
-                            "plugin": package.folder, "kind": part.kind.as_str(), "id": part.id,
+                            "plugin": package.name, "plugin_path": package.folder,
+                            "kind": part.kind.as_str(), "id": part.id,
                             "path": part.path, "code": CodeView::from(&part.findings),
                         })
                     })

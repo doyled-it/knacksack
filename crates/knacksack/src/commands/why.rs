@@ -205,7 +205,7 @@ fn write_explanation(
             .iter()
             .zip(&reading.parts)
             .map(|(label, (_, findings))| (label.as_str(), Some(findings)));
-        return code::write_prompt(out, theme, findings, verbose, "  ");
+        return code::write_prompt(out, theme, findings, verbose, "  ").map(|_| ());
     }
     let error = reading.as_ref().err();
     if error.is_some() || package.approvals.is_empty() {
