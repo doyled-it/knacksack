@@ -154,6 +154,54 @@ fn enforcement_matrix() {
 }
 
 #[test]
+fn elf_interpreter_supports_both_classes_and_byte_orders() {
+    use super::elf::interpreter;
+
+    let loader = b"/example.org/runtime/ld.so\0";
+    for (class, header_size, entry_size, e_phoff, e_phentsize, p_offset, p_filesz) in
+        [(1, 52, 32, 28, 42, 4, 16), (2, 64, 56, 32, 54, 8, 32)]
+    {
+        for little_endian in [true, false] {
+            let data = header_size + entry_size;
+            let mut elf = vec![0; data + loader.len() + 1];
+            elf[..7].copy_from_slice(&[
+                0x7f,
+                b'E',
+                b'L',
+                b'F',
+                class,
+                if little_endian { 1 } else { 2 },
+                1,
+            ]);
+            let mut number = |offset: usize, width: usize, value: u64| {
+                let raw = if little_endian {
+                    value.to_le_bytes()
+                } else {
+                    value.to_be_bytes()
+                };
+                let start = if little_endian { 0 } else { 8 - width };
+                elf[offset..offset + width].copy_from_slice(&raw[start..start + width]);
+            };
+            let word_size = if class == 1 { 4 } else { 8 };
+            number(16, 2, 2);
+            number(20, 4, 1);
+            number(e_phoff, word_size, header_size as u64);
+            number(e_phentsize, 2, entry_size as u64);
+            number(e_phentsize + 2, 2, 1);
+            number(header_size, 4, 3);
+            number(header_size + p_offset, word_size, data as u64);
+            number(header_size + p_filesz, word_size, loader.len() as u64);
+            elf[data..data + loader.len()].copy_from_slice(loader);
+            assert_eq!(interpreter(&elf), Some(&loader[..loader.len() - 1]));
+            assert_eq!(interpreter(&elf[..data]), None);
+            elf[data + loader.len() - 1] = b'x';
+            assert_eq!(interpreter(&elf), None);
+        }
+    }
+    assert_eq!(interpreter(b"#!/bin/sh\n"), None);
+}
+
+#[test]
 fn hosts_match_exact_names_subdomains_and_ports() {
     let exact = HostRule::parse("API.Example.org.").unwrap();
     assert!(exact.allows("api.example.ORG.", 80));

@@ -4,6 +4,8 @@
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) mod capability;
 mod command;
+#[cfg(any(target_os = "linux", test))]
+mod elf;
 /// Child environment filtering and proxy settings.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) mod env;

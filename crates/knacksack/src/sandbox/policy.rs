@@ -51,8 +51,7 @@ const LINUX_RUNTIME: &[&str] = &[
     "/etc/pki/ca-trust/extracted",
     "/etc/gitconfig",
 ];
-// execve also checks the ELF interpreter. Grant individual system loaders
-// and leave custom interpreter paths to the declared exec table.
+// Keep individual system loaders as fallbacks when the ELF interpreter cannot be inferred.
 const LINUX_LOADERS: &[&str] = &[
     "/lib/ld-linux-aarch64.so.1",
     "/lib/ld-linux.so.2",

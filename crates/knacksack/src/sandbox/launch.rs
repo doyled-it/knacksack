@@ -202,9 +202,15 @@ mod unix {
         {
             let mut command = Command::new(&argv[0]);
             command.args(&argv[1..]).env_clear().envs(child_env);
-            landlock::apply(&policy, abi, parent)?;
+            let cannot_start = |error| {
+                format!(
+                    "cannot start {} under Landlock: {error}",
+                    program.escape_debug()
+                )
+            };
+            landlock::apply(&policy, abi, parent).map_err(cannot_start)?;
             let error = command.exec();
-            Err(format!("cannot execute the part under Landlock: {error}"))
+            Err(cannot_start(error.to_string()))
         }
     }
 
