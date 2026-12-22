@@ -880,6 +880,7 @@ dependencies = [
  "knacksack-index",
  "predicates",
  "pubgrub",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

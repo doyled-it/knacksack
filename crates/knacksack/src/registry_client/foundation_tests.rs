@@ -180,6 +180,26 @@ fn file_then_environment_sign_in_settings_take_precedence() {
     assert_eq!(from_env.oauth_client_id.as_deref(), Some("env-client"));
 }
 
+#[cfg(unix)]
+#[test]
+fn config_refuses_a_writable_parent_even_when_the_file_is_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("registry.toml");
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+    for mode in [0o770, 0o707] {
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        let error = with_pins(temp.path(), Default::default()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("writable configuration directory")
+        );
+    }
+    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 #[test]
 fn empty_file_root_list_is_refused_to_prevent_silently_removing_pinned_trust() {
     let temp = tempfile::tempdir().unwrap();

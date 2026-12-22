@@ -166,10 +166,28 @@ impl RegistryConfig {
                 }
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
                     if metadata.permissions().mode() & 0o022 != 0 {
                         return Err(invalid(
                             "refusing a group- or world-writable configuration file",
+                        ));
+                    }
+                    let directory = std::fs::metadata(path.parent().expect("config directory"))
+                        .map_err(|error| invalid(&error.to_string()))?;
+                    if directory.permissions().mode() & 0o022 != 0 {
+                        return Err(invalid(
+                            "refusing a group- or world-writable configuration directory",
+                        ));
+                    }
+                    let effective_user = rustix::process::geteuid().as_raw();
+                    if !trusted_config_owner(directory.uid(), effective_user) {
+                        return Err(invalid(
+                            "the configuration directory must be owned by root or the current user",
+                        ));
+                    }
+                    if !trusted_config_owner(metadata.uid(), effective_user) {
+                        return Err(invalid(
+                            "the configuration file must be owned by root or the current user",
                         ));
                     }
                 }
@@ -373,4 +391,18 @@ fn canonical_url(text: &str) -> Result<(String, String), TransportError> {
         );
         (url, parts.host)
     })
+}
+
+#[cfg(unix)]
+fn trusted_config_owner(owner: u32, effective_user: u32) -> bool {
+    owner == 0 || owner == effective_user
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn registry_configuration_trusts_only_root_and_the_effective_user() {
+    assert!(trusted_config_owner(0, 1234));
+    assert!(trusted_config_owner(1234, 1234));
+    assert!(!trusted_config_owner(5678, 1234));
+    assert!(!trusted_config_owner(1234, 0));
 }
