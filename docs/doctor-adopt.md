@@ -127,7 +127,7 @@ name) and `folder` (the cache folder path relative to the plugin root).
 | `sandbox_denials` | The sandbox proxy log records recent blocked connections. |
 | `sandbox_active` | Counts hooks and MCP servers configured to start inside the sandbox. |
 | `sandbox_partial` | Shows a part affected by platform limits. |
-| `sandbox_observation` | Reports a literal destination or path found outside the corresponding declaration. |
+| `sandbox_observation` | A note when the sandbox limits the observed access. A problem when the declaration leaves the access unrestricted, including with `--no-sandbox`. |
 | `sandbox_off` | The scope was synced with `--no-sandbox`. |
 | `sandbox_probe_failed` | The launcher could not start a sandboxed command during the probe. |
 
