@@ -134,6 +134,10 @@ mod macos {
             .iter()
             .find(|(name, _)| name == "PATH")
             .map(|(_, value)| value.clone());
+        let developer_dir = child_env
+            .iter()
+            .find(|(name, _)| name == "DEVELOPER_DIR")
+            .map(|(_, value)| PathBuf::from(value));
         let state_tmp = part_tmp(&state, part, plugin_dir.as_deref())?;
         child_env.push(tmpdir_override(&state_tmp));
         let context = Context {
@@ -142,6 +146,7 @@ mod macos {
             plugin_dir,
             state_tmp,
             path,
+            developer_dir,
         };
         let resolver = Filesystem { cwd: &context.cwd };
         let write = write_paths(table, &context, &resolver).map_err(policy_error)?;
@@ -367,16 +372,8 @@ mod macos {
                 .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         }
 
-        fn developer_dir(&self) -> Option<PathBuf> {
-            let output = Command::new("/usr/bin/xcode-select")
-                .arg("-p")
-                .env_clear()
-                .output()
-                .ok()?;
-            let path = std::str::from_utf8(&output.stdout)
-                .ok()?
-                .trim_end_matches('\n');
-            (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
+        fn read_link(&self, path: &Path) -> Option<PathBuf> {
+            fs::read_link(path).ok()
         }
     }
 
