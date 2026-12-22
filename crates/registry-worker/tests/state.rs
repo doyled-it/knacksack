@@ -7,7 +7,7 @@ use registry_service::{
     traits::Clock,
     verify::Verified,
 };
-use registry_worker::state::DoState;
+use registry_worker::state::{DoState, KvError};
 
 mod support;
 use support::run;
@@ -256,6 +256,7 @@ fn backup_contains_only_typed_pins_and_holds_without_replay_identifiers() {
         let clock = TestClock(Cell::new(now()));
         let state = DoState::new(&backend, &clock);
         let mut hold = conformance::hold_at("backup", now());
+        let pin_key = format!("pin/{}", hold.verified.key);
         hold.proof.jti = Some("private-replay-id".into());
         state
             .set_hold_workflow(&hold.verified.key, "workflow")
@@ -284,13 +285,35 @@ fn backup_contains_only_typed_pins_and_holds_without_replay_identifiers() {
             assert!(!text.contains(omitted));
         }
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 3);
         assert_eq!(json["v"], 1);
         assert_eq!(json["pins"].as_object().unwrap().len(), 1);
         assert_eq!(json["holds"]["backup"]["id"], "backup");
+        assert_eq!(
+            json["holds"]["backup"]["proof"]["jti"],
+            serde_json::Value::Null
+        );
         backend
-            .0
+            .records
             .borrow_mut()
             .insert("hold/bad".into(), "unreadable".into());
         assert_eq!(state.export_backup().await, Err(KvError::InvalidRecord));
+        assert_eq!(state.corrupt_records().await, Ok(1));
+        assert_eq!(
+            backend.records.borrow_mut().remove("hold/bad").as_deref(),
+            Some("unreadable")
+        );
+
+        let mut pin: serde_json::Value =
+            serde_json::from_str(&backend.records.borrow()[&pin_key]).unwrap();
+        pin["v"] = serde_json::json!(2);
+        let unknown = pin.to_string();
+        backend
+            .records
+            .borrow_mut()
+            .insert(pin_key.clone(), unknown.clone());
+        assert_eq!(state.export_backup().await, Err(KvError::InvalidRecord));
+        assert_eq!(state.corrupt_records().await, Ok(1));
+        assert_eq!(backend.records.borrow()[&pin_key], unknown);
     });
 }
