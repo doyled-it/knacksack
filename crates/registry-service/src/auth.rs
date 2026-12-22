@@ -5,7 +5,7 @@ use rsa::{
     sha2::{Digest, Sha256},
     traits::PublicKeyParts,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     config::ServiceConfig,
@@ -15,7 +15,7 @@ use crate::{
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Proof {
     pub owner: String,
     pub owner_id: u64,

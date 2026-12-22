@@ -13,6 +13,8 @@ pub enum Expect {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoreError {
     Conflict,
+    /// The backend rejects the object key before attempting a write.
+    InvalidKey,
 }
 
 #[allow(async_fn_in_trait)]
