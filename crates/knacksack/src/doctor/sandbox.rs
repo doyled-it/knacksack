@@ -3,8 +3,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::Value;
@@ -26,6 +27,12 @@ use crate::{
 use super::{Doctor, Finding, Scoped, Selected, Severity, ks};
 
 const LAUNCHER: &str = "sandbox_launcher";
+pub(crate) const DENIALS: &str = "sandbox_denials";
+#[cfg(target_os = "linux")]
+const MISSING_PATHS: &str = "sandbox_missing_paths";
+const TEMP_LIMIT: u64 = 256 * 1024 * 1024;
+const MAX_TEMP_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const RECENT_DENIAL_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 fn launcher_issue(link: &Path, executable: &Path) -> Option<&'static str> {
     match fs::symlink_metadata(link) {
@@ -305,11 +312,254 @@ pub(super) fn check_wrappers(
     }
 }
 
+#[derive(Default)]
+struct TempUsage {
+    bytes: u64,
+    old: usize,
+}
+
+fn real_directory(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+}
+
+fn temporary_usage(state: &Path, now: SystemTime) -> Option<TempUsage> {
+    let mut root = state.to_owned();
+    for component in crate::sandbox::TEMP_COMPONENTS {
+        root.push(component);
+        if !real_directory(&root) {
+            return None;
+        }
+    }
+    let mut usage = TempUsage::default();
+    for part in root.read_dir().ok()?.flatten() {
+        if !part.file_name().to_str().is_some_and(|name| {
+            name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) || !real_directory(&part.path())
+        {
+            continue;
+        }
+        let mut newest = None;
+        let mut remaining = vec![part.path()];
+        while let Some(path) = remaining.pop() {
+            let Ok(metadata) = path.symlink_metadata() else {
+                continue;
+            };
+            if metadata.is_symlink() {
+                continue;
+            }
+            if let Ok(modified) = metadata.modified() {
+                newest = newest.max(Some(modified));
+            }
+            if metadata.is_dir() {
+                if let Ok(children) = path.read_dir() {
+                    remaining.extend(children.flatten().map(|child| child.path()));
+                }
+            } else if metadata.is_file() {
+                usage.bytes = usage.bytes.saturating_add(metadata.len());
+            }
+        }
+        if newest
+            .and_then(|time| now.duration_since(time).ok())
+            .is_some_and(|age| age > MAX_TEMP_AGE)
+        {
+            usage.old += 1;
+        }
+    }
+    Some(usage)
+}
+
+fn recent_denials(state: &Path, now: SystemTime) -> Option<usize> {
+    #[derive(serde::Deserialize)]
+    struct Record {
+        ts: u64,
+    }
+    let sandbox = state.join("sandbox");
+    if !real_directory(&sandbox) {
+        return None;
+    }
+    let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let recent = now.saturating_sub(RECENT_DENIAL_AGE.as_secs())..=now;
+    let count = |name| {
+        let path = sandbox.join(name);
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .ok()?
+            .take(crate::sandbox::DENIAL_LOG_LIMIT)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(
+            bytes
+                .split_inclusive(|byte| *byte == b'\n')
+                .filter(|line| line.ends_with(b"\n"))
+                .filter_map(|line| serde_json::from_slice::<Record>(line).ok())
+                .filter(|record| recent.contains(&record.ts))
+                .count(),
+        )
+    };
+    Some(count("denials.jsonl")? + count("denials.jsonl.1").unwrap_or_default())
+}
+
+pub(super) fn storage(doctor: &Doctor<'_>, findings: &mut Vec<Finding>) {
+    let state = &doctor.env.state_dir;
+    let now = SystemTime::now();
+    if let Some(usage) = temporary_usage(state, now)
+        && (usage.bytes > TEMP_LIMIT || usage.old != 0)
+    {
+        let size = usage.bytes as f64 / (1024.0 * 1024.0);
+        let mut diagnostic = Diagnostic::warning(format!(
+            "sandbox temporary folders use {size:.1} MiB"
+        ))
+        .help(
+            "review the folders under `<state_dir>/sandbox/tmp` and remove ones you no longer use",
+        );
+        if usage.old != 0 {
+            diagnostic.causes.push(format!(
+                "{} folders have had no changes for over 30 days",
+                usage.old
+            ));
+        }
+        findings.push(Finding::warning(
+            "sandbox_temporary_folders",
+            None,
+            diagnostic,
+        ));
+    }
+    if (doctor.verbose || doctor.json)
+        && let Some(count) = recent_denials(state, now)
+    {
+        findings.push(Finding::new(
+            DENIALS,
+            Severity::Note,
+            None,
+            None,
+            Diagnostic::warning(format!(
+                "sandbox proxy log records {count} blocked connections in the last 7 days"
+            ))
+            .help("ask the publisher to declare the destination if the connection is needed"),
+        ));
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn missing_paths(
+    doctor: &Doctor<'_>,
+    selected: &Selected<'_>,
+    findings: &mut Vec<Finding>,
+) {
+    use crate::{
+        executable::applicability::approval_parts, lock::Approval, sandbox::policy::expand_path,
+    };
+
+    let scope = &selected.session.scope;
+    let cwd = scope
+        .root()
+        .map(Path::to_owned)
+        .or_else(|| std::env::current_dir().ok());
+    let (Some(lock), Some(cwd)) = (selected.lock, cwd) else {
+        return;
+    };
+    for package in &lock.packages {
+        let tree = doctor.store.tree_path(&package.checksum);
+        let Ok((parts, manifest)) =
+            desired::verified_executables(&package.name, &package.checksum, &tree)
+        else {
+            continue;
+        };
+        let missing: BTreeSet<_> = approval_parts(&parts)
+            .filter_map(|part| {
+                let (approval, powers) = Approval::for_part(part, &manifest);
+                (package.approvals.contains(&approval)
+                    && !package
+                        .without
+                        .iter()
+                        .any(|exclusion| approval.excluded_by(exclusion)))
+                .then_some(powers)
+                .flatten()
+            })
+            .flat_map(|powers| powers.fs.read.iter().chain(&powers.fs.write))
+            .filter(|entry| {
+                expand_path(entry, &doctor.env.home, &cwd).is_ok_and(|path| {
+                    fs::metadata(path).is_err_and(|error| {
+                        matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                    })
+                })
+            })
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let mut diagnostic = Diagnostic::warning(format!(
+            "{} declares {} filesystem paths absent from this environment", package.name, missing.len()
+        ))
+        .help("Landlock skips missing paths at launch. Use an existing parent folder if the command needs to create an entry");
+        if doctor.verbose || doctor.json {
+            diagnostic.causes.extend(
+                missing
+                    .into_iter()
+                    .take(3)
+                    .map(|entry| format!("`{}`", sanitize::entry(entry))),
+            );
+        }
+        findings.push(Finding::new(
+            MISSING_PATHS,
+            Severity::Note,
+            None,
+            Some(scope),
+            diagnostic,
+        ));
+    }
+}
+
 #[cfg(all(unix, test))]
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     use super::*;
+
+    #[test]
+    fn temporary_usage_counts_files_and_marks_old_folders_without_following_links() {
+        let scratch = tempfile::tempdir().unwrap();
+        let state = scratch.path();
+        let root = state.join("sandbox/tmp");
+        let part = root.join("0123456789abcdef0123456789abcdef");
+        fs::create_dir_all(&part).unwrap();
+        let file = fs::File::create(part.join("output")).unwrap();
+        file.set_len(256 * 1024 * 1024 + 1).unwrap();
+        symlink(state, part.join("link")).unwrap();
+        symlink(&part, root.join("11111111111111111111111111111111")).unwrap();
+        let now = SystemTime::now() + Duration::from_secs(31 * 24 * 60 * 60);
+        let usage = temporary_usage(state, now).unwrap();
+        assert_eq!(usage.bytes, 256 * 1024 * 1024 + 1);
+        assert_eq!(usage.old, 1);
+    }
+
+    #[test]
+    fn denial_count_accepts_recent_timestamps_from_both_logs() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("sandbox");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("denials.jsonl"),
+            b"{\"ts\":1000000,\"part\":\"\\u001b[7m\"}\ninvalid\n{\"ts\":1}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("denials.jsonl.1"),
+            b"{\"ts\":900000}\n{\"ts\":1000001}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            recent_denials(scratch.path(), UNIX_EPOCH + Duration::from_secs(1000000)),
+            Some(2)
+        );
+    }
 
     #[test]
     fn wrapper_check_reports_missing_and_stale_parts() {
