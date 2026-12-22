@@ -347,10 +347,13 @@ mod macos {
             result.status
         );
         let probe = |binary: &str, args: &[&std::ffi::OsStr], filter: fn(&str) -> bool, limit| {
-            let output = std::process::Command::new(binary)
-                .args(args)
-                .output()
-                .unwrap();
+            let output = match std::process::Command::new(binary).args(args).output() {
+                Ok(output) => output,
+                Err(error) => {
+                    eprintln!("{binary} {args:?}: {error}");
+                    return;
+                }
+            };
             eprintln!("{binary} {args:?}: {}", output.status);
             for line in String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -374,6 +377,8 @@ mod macos {
             }
             let bin = root.join("usr/bin");
             let xcrun = bin.join("xcrun");
+            let libxcrun = root.join("usr/lib/libxcrun.dylib");
+            probe("/bin/ls", &[os("-ldO"), libxcrun.as_os_str()], |_| true, 1);
             probe(
                 "/usr/bin/stat",
                 &[os("-f"), os("%N %Sp %Su %f"), xcrun.as_os_str()],
@@ -400,9 +405,15 @@ mod macos {
             os("sender == \"Sandbox\" OR eventMessage CONTAINS \"deny\""),
         ];
         let relevant = |line: &str| {
-            ["xcrun", "Xcode", "DEVELOPER"]
-                .iter()
-                .any(|term| line.contains(term))
+            [
+                "xcrun",
+                "Xcode",
+                "DEVELOPER",
+                "Sandbox: git(",
+                "Sandbox: python3(",
+            ]
+            .iter()
+            .any(|term| line.contains(term))
         };
         probe("/usr/bin/log", &log_args, relevant, 150);
         let mut sudo_args = vec![os("-n"), os("/usr/bin/log")];
@@ -530,6 +541,44 @@ mod macos {
             .assert()
             .success()
             .stdout("")
+            .stderr("");
+    }
+
+    #[test]
+    fn apple_xcrun_shim_loads_libxcrun_from_an_xcode_bundle() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let clt = Path::new("/Library/Developer/CommandLineTools");
+        let files = ["usr/bin/git", "usr/lib/libxcrun.dylib"];
+        if !files.iter().all(|file| clt.join(file).is_file()) {
+            eprintln!(
+                "Skipping libxcrun test because Command Line Tools git or libxcrun is unavailable"
+            );
+            return;
+        }
+
+        let app = fixture.data.join("Xcode.app");
+        let root = app.join("Contents/Developer");
+        for file in files {
+            let dest = root.join(file);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::copy(clt.join(file), dest).unwrap();
+        }
+        let alias = fixture.data.join("Xcode-alias.app");
+        std::os::unix::fs::symlink(&app, &alias).unwrap();
+
+        let table = PowerTable {
+            exec: vec!["git".into()],
+            ..PowerTable::default()
+        };
+        fixture
+            .exec(&table)
+            .env("DEVELOPER_DIR", &alias)
+            .args(["--", "/usr/bin/xcrun", "--version"])
+            .assert()
+            .success()
+            .stdout(contains("xcrun version "))
             .stderr("");
     }
 

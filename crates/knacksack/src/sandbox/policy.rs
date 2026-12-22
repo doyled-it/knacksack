@@ -99,8 +99,10 @@ pub struct Policy {
     pub read: Vec<PathBuf>,
     /// Individual runtime configuration files.
     pub read_files: Vec<PathBuf>,
-    /// Working directory spellings that need metadata for getcwd.
-    pub cwd_metadata: Vec<PathBuf>,
+    /// Directories whose own entries are readable.
+    pub read_directories: Vec<PathBuf>,
+    /// Files whose metadata is readable.
+    pub read_metadata: Vec<PathBuf>,
     /// Paths the part may write.
     pub write: Vec<PathBuf>,
     /// Executable files the part may start.
@@ -205,9 +207,16 @@ impl Policy {
         }
 
         let mut read_files = Vec::new();
+        let cwd = lexical_path(&ctx.cwd);
+        let mut read_directories = vec![resolve_path(cwd.clone(), resolver)?, cwd];
+        let mut read_metadata = Vec::new();
         let mut developer_dir = None;
         if os == Os::Macos {
             if let Some(tools) = developer_tools(&exec, ctx.developer_dir.as_deref(), resolver) {
+                if tools.opens_root {
+                    read_directories.push(tools.root.clone());
+                }
+                read_metadata.extend(tools.bundle_info);
                 developer_dir = Some(tools.root);
                 exec.extend(tools.exec);
                 read.extend(tools.read);
@@ -226,12 +235,11 @@ impl Policy {
             exec.extend(helpers);
             read_files.extend(openssl_configs(resolver));
         }
-        let cwd = lexical_path(&ctx.cwd);
-        let cwd_metadata = sorted_unique(vec![resolve_path(cwd.clone(), resolver)?, cwd]);
         Ok(Self {
             read: sorted_unique(read),
             read_files,
-            cwd_metadata,
+            read_directories: sorted_unique(read_directories),
+            read_metadata,
             write: sorted_unique(write),
             exec: sorted_unique(exec),
             hosts: sorted_unique(table.net.clone()),
@@ -424,6 +432,8 @@ struct DeveloperTools {
     exec: Vec<PathBuf>,
     read: Vec<PathBuf>,
     read_files: Vec<PathBuf>,
+    opens_root: bool,
+    bundle_info: Option<PathBuf>,
 }
 
 fn developer_tools(
@@ -502,12 +512,32 @@ fn developer_tools_at(
         read_files.extend([xcrun.clone(), resolved_xcrun.clone()]);
         exec.extend([xcrun, resolved_xcrun]);
     }
+    // Xcode can supply xcrun as a library loaded by the system shim.
+    let libxcrun = root.join("usr/lib/libxcrun.dylib");
+    let resolved_libxcrun = resolver
+        .canonicalize(&libxcrun)
+        .filter(|path| valid_rooted_path(path) && resolver.is_file(path));
+    let opens_root = resolved_libxcrun.is_some();
+    if let Some(resolved_libxcrun) = resolved_libxcrun {
+        if resolved_libxcrun != libxcrun {
+            read_files.push(resolved_libxcrun);
+        }
+        read_files.push(libxcrun);
+    }
+    let bundle_info = root
+        .ancestors()
+        .nth(2)
+        .filter(|app| opens_root && app.extension() == Some(OsStr::new("app")))
+        .filter(|app| root == app.join("Contents/Developer"))
+        .map(|app| app.join("Contents/Info.plist"));
     read.push(bin);
     Some(DeveloperTools {
         root,
         exec,
         read,
         read_files,
+        opens_root,
+        bundle_info,
     })
 }
 

@@ -568,6 +568,82 @@ fn developer_tools_select_the_first_usable_root() {
 }
 
 #[test]
+#[cfg(unix)]
+fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
+    const ROOT: &str = "/Applications/Xcode_26.6.app/Contents/Developer";
+    const BIN: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin";
+    const GIT: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/git";
+    const LIB: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/lib/libxcrun.dylib";
+
+    struct Runtime;
+    impl Resolver for Runtime {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            [ROOT, BIN, GIT, LIB, "/usr/bin/git"]
+                .contains(&path.to_str()?)
+                .then(|| path.to_owned())
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            path == Path::new(LIB)
+        }
+
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            path == Path::new(GIT)
+        }
+
+        fn read_link(&self, _: &Path) -> Option<PathBuf> {
+            Some(ROOT.into())
+        }
+    }
+
+    let resolved = Policy::resolve_for_os(
+        &PowerTable::default(),
+        "/usr/bin/git",
+        &context(),
+        &Runtime,
+        vec![],
+        Os::Macos,
+    )
+    .unwrap();
+    assert_eq!(resolved.developer_dir.as_deref(), Some(Path::new(ROOT)));
+    assert!(resolved.exec.contains(&PathBuf::from(GIT)));
+    assert!(!resolved.exec.contains(&PathBuf::from(LIB)));
+    assert!(
+        !resolved
+            .read
+            .iter()
+            .any(|dir| Path::new(LIB).starts_with(dir))
+    );
+    let profile = profile(&resolved, None);
+    assert!(
+        profile
+            .params
+            .iter()
+            .any(|(name, path)| name.starts_with('C') && path == ROOT)
+    );
+    assert!(
+        profile
+            .params
+            .iter()
+            .any(|(name, path)| name.starts_with('M')
+                && path == "/Applications/Xcode_26.6.app/Contents/Info.plist")
+    );
+    let (parameter, _) = profile
+        .params
+        .iter()
+        .find(|(parameter, value)| parameter.starts_with('F') && value == LIB)
+        .expect("missing libxcrun read grant");
+    assert!(profile.text.contains(&format!(
+        "(allow file-read* (literal (param \"{parameter}\")))"
+    )));
+}
+
+#[test]
+#[cfg(unix)]
 fn apple_shim_grants_use_canonical_developer_paths() {
     const ALIAS: &str = "/Applications/Xcode.app/Contents/Developer";
     const ROOT: &str = "/Applications/Xcode_16.4.app/Contents/Developer";
@@ -1004,7 +1080,8 @@ fn sample_policy(read: &str) -> Policy {
     Policy {
         read: vec![read.into()],
         read_files: Vec::new(),
-        cwd_metadata: Vec::new(),
+        read_directories: Vec::new(),
+        read_metadata: Vec::new(),
         write: vec!["/write/out".into()],
         exec: vec!["/bin/runner".into()],
         hosts: Vec::new(),

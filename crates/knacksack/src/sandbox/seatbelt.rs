@@ -80,13 +80,13 @@ pub fn profile(policy: &Policy, proxy_port: Option<u16>) -> Profile {
         "(allow file-read-metadata (literal \"/tmp\"))\n",
         "(allow file-read-metadata (literal \"/var\"))\n",
     ));
-    // Darwin getcwd opens "." before obtaining its path from the descriptor.
-    // Allow that directory vnode only. Its children still need their own grants.
-    if !policy.cwd_metadata.is_empty() {
+    // Darwin getcwd and libxcrun open directory vnodes for paths they need.
+    // Their children still need their own grants.
+    if !policy.read_directories.is_empty() {
         profile
             .text
             .push_str("(with-filter (vnode-type DIRECTORY)\n");
-        for (index, path) in policy.cwd_metadata.iter().enumerate() {
+        for (index, path) in policy.read_directories.iter().enumerate() {
             profile.add_rule("file-read-data", "literal", format!("C{index}"), path);
         }
         profile.text.push_str(")\n");
@@ -117,7 +117,13 @@ fn metadata_ancestors(policy: &Policy) -> BTreeSet<&Path> {
         .map(PathBuf::as_path)
         .chain(READ_DEVICES.iter().chain(WRITE_DEVICES).map(Path::new))
         .flat_map(|path| path.ancestors().skip(1))
-        .chain(policy.cwd_metadata.iter().flat_map(|path| path.ancestors()))
+        .chain(
+            policy
+                .read_directories
+                .iter()
+                .flat_map(|path| path.ancestors()),
+        )
+        .chain(policy.read_metadata.iter().map(PathBuf::as_path))
         .collect()
 }
 
