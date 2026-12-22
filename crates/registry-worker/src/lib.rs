@@ -1,3 +1,4 @@
+pub mod clock;
 pub mod signer;
 pub mod store;
 
