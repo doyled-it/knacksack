@@ -8,13 +8,13 @@ use std::{
     path::PathBuf,
 };
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
 
 use crate::{
     ExitCode,
     output::diagnostic::Diagnostic,
+    registry::decode_public_key,
     scope::{ScopeEnv, global_dir},
 };
 
@@ -195,7 +195,7 @@ impl RegistryConfig {
             {
                 return Err(invalid("invalid root key id"));
             }
-            let key = decode_key(&root.public)
+            let key = decode_public_key(&root.public)
                 .ok_or_else(|| invalid("a root public key is not a valid base64 Ed25519 key"))?;
             if roots.insert(root.key_id, key).is_some() {
                 return Err(invalid("duplicate root key id"));
@@ -255,11 +255,4 @@ impl RegistryConfig {
         }
         Ok(())
     }
-}
-
-pub(super) fn decode_key(value: &str) -> Option<VerifyingKey> {
-    let bytes = STANDARD.decode(value).ok()?.try_into().ok()?;
-    VerifyingKey::from_bytes(&bytes)
-        .ok()
-        .filter(|key| !key.is_weak())
 }
