@@ -23,6 +23,9 @@ pub(crate) struct VerifyMetaArgs {
     /// Previously verified metadata from the local mirror.
     #[arg(long)]
     previous: Option<PathBuf>,
+    /// Previously verified key list from the local mirror.
+    #[arg(long)]
+    previous_keys: Option<PathBuf>,
     /// Also check this snapshot against the digest in the signed metadata.
     #[arg(long)]
     snapshot: Option<PathBuf>,
@@ -36,6 +39,7 @@ struct Freshness {
     meta_seconds: i64,
     age_seconds: i64,
     keys_seconds: i64,
+    online_key_seconds: Option<i64>,
 }
 
 impl Freshness {
@@ -53,6 +57,15 @@ impl Freshness {
                 self.keys_seconds < 21 * DAY,
                 "keys.json expires in less than 21 days",
             ),
+            (
+                self.online_key_seconds
+                    .is_some_and(|seconds| seconds < 30 * DAY),
+                "the last currently valid online signing key expires in less than 30 days",
+            ),
+            (
+                self.online_key_seconds.is_none(),
+                "no online signing key is currently valid",
+            ),
         ]
         .into_iter()
         .filter_map(|(warn, message)| warn.then_some(message))
@@ -63,31 +76,60 @@ impl Freshness {
 pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
     let now = clock(args.now)?;
     let pins = parse_roots(&root_specs(&args.root_keys)?)?;
-    let keys =
-        KeysFile::parse(&fs::read_to_string(&args.keys)?).map_err(|_| "malformed keys.json")?;
-    keys.verify(pins.get(&keys.signature.key_id), now, None)?;
+    let keys = read_parsed(&args.keys, KeysFile::parse)?;
+    // Local baselines were verified when recorded and may have since expired.
+    let previous_keys = args
+        .previous_keys
+        .as_deref()
+        .map(|path| read_parsed(path, KeysFile::parse))
+        .transpose()?;
+    keys.verify(
+        pins.get(&keys.signature.key_id),
+        now,
+        previous_keys.as_ref().map(|previous| previous.serial),
+    )
+    .map_err(|error| file_error(&args.keys, error))?;
+    if previous_keys.is_some_and(|previous| {
+        previous.serial == keys.serial && previous.signed_message() != keys.signed_message()
+    }) {
+        return Err("keys.json serial reused with different content".into());
+    }
 
-    let meta = Meta::parse(&fs::read_to_string(&args.meta)?).map_err(|_| "malformed meta.json")?;
-    let previous_serial = args
+    let meta = read_parsed(&args.meta, Meta::parse)?;
+    let previous = args
         .previous
         .as_deref()
-        .map(read_previous_serial)
+        .map(|path| read_parsed(path, Meta::parse))
         .transpose()?;
-    meta.verify(&keys, now, previous_serial)?;
-    meta.minimum_client()?;
+    let previous_serial = previous.as_ref().map(|previous| previous.serial);
+    meta.verify(&keys, now, previous_serial)
+        .map_err(|error| file_error(&args.meta, error))?;
+    meta.minimum_client()
+        .map_err(|error| file_error(&args.meta, error))?;
+    if previous.is_some_and(|previous| {
+        previous.serial == meta.serial && previous.signed_message() != meta.signed_message()
+    }) {
+        return Err("meta.json serial reused with different content".into());
+    }
     if let Some(path) = args.snapshot {
-        let bytes = fs::read(path)?;
+        let bytes = fs::read(&path).map_err(|error| file_error(&path, error))?;
         if !meta.matches_snapshot(&bytes) {
-            return Err("registry snapshot digest does not match metadata".into());
+            return Err(file_error(
+                &path,
+                "registry snapshot digest does not match metadata",
+            ));
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| "malformed snapshot.json")?;
-        Snapshot::parse(text).map_err(|_| "malformed snapshot.json")?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| file_error(&path, error))?;
+        Snapshot::parse(text).map_err(|error| file_error(&path, error))?;
     }
 
     let freshness = Freshness {
         meta_seconds: meta.expires_at.unix_seconds() - now.unix_seconds(),
         age_seconds: now.unix_seconds() - meta.generated_at.unix_seconds(),
         keys_seconds: keys.expires_at.unix_seconds() - now.unix_seconds(),
+        online_key_seconds: keys
+            .latest_valid_key_expiry(now)
+            .map(|expiry| expiry.unix_seconds() - now.unix_seconds()),
     };
     let keys_days = freshness.keys_seconds / DAY;
     let warnings = freshness.warnings();
@@ -100,6 +142,7 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
                 "meta_expires_in_seconds": freshness.meta_seconds,
                 "generated_at_age_seconds": freshness.age_seconds,
                 "keys_expires_in_days": keys_days,
+                "online_key_expires_in_seconds": freshness.online_key_seconds,
                 "warnings": warnings,
             })
         );
@@ -114,6 +157,9 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
             freshness.age_seconds
         );
         println!("{keys_days} days left until keys.json expires");
+        if let Some(seconds) = freshness.online_key_seconds {
+            println!("{seconds} seconds until the last currently valid online signing key expires");
+        }
         for warning in &warnings {
             eprintln!("warning: {warning}");
         }
@@ -124,7 +170,8 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
 fn root_specs(input: &str) -> Result<Vec<String>> {
     let path = Path::new(input);
     let roots: Vec<String> = if path.is_file() || !input.contains(':') {
-        fs::read_to_string(path)?
+        fs::read_to_string(path)
+            .map_err(|error| file_error(path, error))?
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -139,11 +186,17 @@ fn root_specs(input: &str) -> Result<Vec<String>> {
     Ok(roots)
 }
 
-fn read_previous_serial(path: &Path) -> Result<u64> {
-    // The local copy was verified when it was recorded and may have since expired.
-    let meta =
-        Meta::parse(&fs::read_to_string(path)?).map_err(|_| "malformed previous meta.json")?;
-    Ok(meta.serial)
+fn file_error(path: &Path, cause: impl std::fmt::Display) -> Box<dyn std::error::Error> {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    format!("{name:?}: {}", cause.to_string().escape_debug()).into()
+}
+
+fn read_parsed<T>(
+    path: &Path,
+    parse: impl FnOnce(&str) -> std::result::Result<T, knacksack_index::registry::RegistryError>,
+) -> Result<T> {
+    let text = fs::read_to_string(path).map_err(|error| file_error(path, error))?;
+    parse(&text).map_err(|error| file_error(path, error))
 }
 
 #[cfg(test)]
@@ -156,6 +209,7 @@ mod tests {
             meta_seconds: 12 * HOUR,
             age_seconds: 30 * HOUR,
             keys_seconds: 21 * DAY,
+            online_key_seconds: Some(30 * DAY),
         };
         assert!(limits.warnings().is_empty());
         assert_eq!(
@@ -181,6 +235,14 @@ mod tests {
             }
             .warnings(),
             ["keys.json expires in less than 21 days"]
+        );
+        assert_eq!(
+            Freshness {
+                online_key_seconds: None,
+                ..limits
+            }
+            .warnings(),
+            ["no online signing key is currently valid"]
         );
     }
 }

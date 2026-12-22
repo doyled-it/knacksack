@@ -2,7 +2,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use knacksack_index::registry::{Meta, Snapshot};
+use knacksack_index::registry::{KeysFile, Meta, Snapshot};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -44,7 +44,7 @@ pub fn fixture(dir: &Path, id: &str, byte: u8) -> (String, String) {
 pub fn mirror_meta(dir: &Path, file: &str, serial: u64, generated: &str, expires: &str) {
     let (snapshot, digest) = Snapshot::build(&[]).unwrap();
     fs::write(dir.join("snapshot.json"), snapshot).unwrap();
-    let mut meta = json!({
+    let meta = json!({
         "index_version": 1,
         "serial": serial,
         "generated_at": generated,
@@ -54,6 +54,11 @@ pub fn mirror_meta(dir: &Path, file: &str, serial: u64, generated: &str, expires
         "snapshot_digest": digest,
         "signature": { "key_id": "z", "value": "" },
     });
+    write_signed_meta(dir, file, meta);
+}
+
+#[allow(dead_code)]
+pub fn write_signed_meta(dir: &Path, file: &str, mut meta: serde_json::Value) {
     let parsed = Meta::parse(&meta.to_string()).unwrap();
     meta["signature"]["value"] = STANDARD
         .encode(
@@ -63,4 +68,36 @@ pub fn mirror_meta(dir: &Path, file: &str, serial: u64, generated: &str, expires
         )
         .into();
     fs::write(dir.join(file), meta.to_string()).unwrap();
+}
+
+#[allow(dead_code)]
+pub fn mirror_keys(
+    dir: &Path,
+    file: &str,
+    serial: u64,
+    expires: &str,
+    windows: &[(u8, &str, &str, &str)],
+) {
+    let keys: Vec<_> = windows.iter().map(|(byte, id, start, end)| json!({
+        "key_id": id,
+        "public": STANDARD.encode(SigningKey::from_bytes(&[*byte; 32]).verifying_key().as_bytes()),
+        "not_before": start,
+        "not_after": end,
+    })).collect();
+    let mut list = json!({
+        "v": 1,
+        "serial": serial,
+        "expires_at": expires,
+        "keys": keys,
+        "signature": { "key_id": "root", "value": "" },
+    });
+    let message = KeysFile::parse(&list.to_string()).unwrap().signed_message();
+    list["signature"]["value"] = STANDARD
+        .encode(
+            SigningKey::from_bytes(&[11; 32])
+                .sign(message.as_bytes())
+                .to_bytes(),
+        )
+        .into();
+    fs::write(dir.join(file), list.to_string()).unwrap();
 }

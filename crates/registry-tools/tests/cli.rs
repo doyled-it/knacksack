@@ -393,7 +393,7 @@ fn verify_meta_authenticates_the_chain_and_reports_freshness() {
     rejected(&output, "older than previously seen serial 9");
     assert_eq!(output.status.code(), Some(1));
 
-    common::mirror_meta(dir.path(), "previous.json", 8, NOW, "2026-01-01T00:00:00Z");
+    common::mirror_meta(dir.path(), "previous.json", 7, NOW, "2026-01-01T00:00:00Z");
     common::mirror_meta(
         dir.path(),
         "meta.json",
@@ -421,6 +421,168 @@ fn verify_meta_authenticates_the_chain_and_reports_freshness() {
         .output()
         .unwrap();
     rejected(&output, "--now requires KS_REGISTRY_TOOLS_TEST_CLOCK=1");
+}
+
+fn verify_mirror(dir: &Path, roots: &str, now: &str, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "verify-meta",
+        "--meta",
+        "meta.json",
+        "--keys",
+        "keys.json",
+        "--root-keys",
+        roots,
+        "--now",
+        now,
+    ];
+    args.extend(extra);
+    run(dir, &args)
+}
+
+#[test]
+fn verify_meta_rejects_keys_rollback_and_reused_keys_serial() {
+    let dir = scratch();
+    let path = dir.path();
+    let (_, public) = fixture(path, "root", 11);
+    let pin = format!("root:{public}");
+    let windows = [(12, "z", NOW, ONLINE_END)];
+    common::mirror_meta(path, "meta.json", 8, NOW, "2026-01-03T00:00:00Z");
+    common::mirror_keys(path, "previous-keys.json", 2, EXPIRES, &windows);
+    let verify = || verify_mirror(path, &pin, NOW, &["--previous-keys", "previous-keys.json"]);
+
+    common::mirror_keys(path, "keys.json", 1, EXPIRES, &windows);
+    let output = verify();
+    assert_eq!(output.status.code(), Some(1));
+    rejected(
+        &output,
+        "registry keys serial 1 is older than previously seen serial 2",
+    );
+    common::mirror_keys(path, "keys.json", 2, "2026-06-29T00:00:00Z", &windows);
+    let output = verify();
+    assert_eq!(output.status.code(), Some(1));
+    rejected(&output, "keys.json serial reused with different content");
+    common::mirror_keys(path, "keys.json", 2, EXPIRES, &windows);
+    success(&verify());
+}
+
+#[test]
+fn verify_meta_rejects_reused_meta_serial_and_accepts_identical_signed_content() {
+    let dir = scratch();
+    let path = dir.path();
+    let (_, public) = fixture(path, "root", 11);
+    let pin = format!("root:{public}");
+    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[(12, "z", NOW, ONLINE_END)]);
+    common::mirror_meta(path, "meta.json", 8, NOW, "2026-01-03T00:00:00Z");
+    common::mirror_meta(path, "previous.json", 8, NOW, "2026-01-02T00:00:00Z");
+
+    let verify = || verify_mirror(path, &pin, NOW, &["--previous", "previous.json"]);
+    let output = verify();
+    assert_eq!(output.status.code(), Some(1));
+    rejected(&output, "meta.json serial reused with different content");
+
+    let text = fs::read_to_string(path.join("meta.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    fs::write(
+        path.join("previous.json"),
+        serde_json::to_string_pretty(&value).unwrap(),
+    )
+    .unwrap();
+    success(&verify());
+}
+
+#[test]
+fn verify_meta_warns_before_the_last_current_online_key_expires() {
+    let dir = scratch();
+    let path = dir.path();
+    let (_, public) = fixture(path, "root", 11);
+    let pin = format!("root:{public}");
+    let ending = (12, "z", NOW, "2026-01-02T00:00:00Z");
+    let future = (13, "future", "2026-01-01T00:00:01Z", ONLINE_END);
+    common::mirror_meta(path, "meta.json", 8, NOW, "2026-01-03T00:00:00Z");
+
+    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[ending, future]);
+    let output = verify_mirror(path, &pin, NOW, &[]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("online signing key expires in less than 30 days")
+    );
+
+    let overlap = (13, "overlap", NOW, "2026-01-31T00:00:00Z");
+    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[ending, overlap]);
+    success(&verify_mirror(path, &pin, NOW, &[]));
+
+    let output = verify_mirror(path, &pin, "2026-01-01T00:00:01Z", &["--json"]);
+    assert_eq!(output.status.code(), Some(3));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["online_key_expires_in_seconds"], 2_591_999);
+}
+
+#[test]
+fn verify_meta_checks_root_signature_and_key_list_expiry() {
+    let dir = scratch();
+    let path = dir.path();
+    let (_, public) = fixture(path, "root", 11);
+    let (_, other) = fixture(path, "other", 99);
+    let pin = format!("root:{public}");
+    let wrong_pin = format!("root:{other}");
+    let windows = [(12, "z", NOW, ONLINE_END)];
+    common::mirror_meta(path, "meta.json", 8, NOW, "2026-02-01T00:00:00Z");
+    common::mirror_keys(path, "keys.json", 1, "2026-01-22T00:00:00Z", &windows);
+
+    let output = verify_mirror(path, &wrong_pin, NOW, &[]);
+    assert_eq!(output.status.code(), Some(1));
+    rejected(&output, "invalid registry root signature");
+
+    let bytes = fs::read(path.join("keys.json")).unwrap();
+    let mut keys: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    keys["serial"] = 2.into();
+    fs::write(path.join("keys.json"), keys.to_string()).unwrap();
+    let output = verify_mirror(path, &pin, NOW, &[]);
+    assert_eq!(output.status.code(), Some(1));
+    rejected(&output, "invalid registry root signature");
+    fs::write(path.join("keys.json"), bytes).unwrap();
+
+    let output = verify_mirror(path, &pin, "2026-01-22T00:00:01Z", &[]);
+    assert_eq!(output.status.code(), Some(1));
+    rejected(&output, "registry keys expired");
+
+    let exact = verify_mirror(path, &pin, NOW, &[]);
+    success(&exact);
+    let warning = verify_mirror(path, &pin, "2026-01-01T00:00:01Z", &[]);
+    assert_eq!(warning.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&warning.stderr).contains("keys.json expires in less than 21 days")
+    );
+}
+
+#[test]
+fn verify_meta_reports_file_causes_and_rejects_invalid_signed_fields() {
+    let dir = scratch();
+    let path = dir.path();
+    let (_, public) = fixture(path, "root", 11);
+    let pin = format!("root:{public}");
+    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[(12, "z", NOW, ONLINE_END)]);
+    common::mirror_meta(path, "meta.json", 8, NOW, "2026-01-03T00:00:00Z");
+    let verify = |extra: &[&str]| verify_mirror(path, &pin, NOW, extra);
+    let missing = verify(&["--previous", "missing.json"]);
+    rejected(&missing, "missing.json");
+    rejected(&missing, "No such file");
+
+    let text = fs::read_to_string(path.join("meta.json")).unwrap();
+    let mut meta: serde_json::Value = serde_json::from_str(&text).unwrap();
+    meta["index_version"] = 2.into();
+    fs::write(path.join("meta.json"), meta.to_string()).unwrap();
+    let newer = verify(&[]);
+    rejected(&newer, "meta.json");
+    rejected(&newer, "newer than supported");
+
+    meta["index_version"] = 1.into();
+    meta["min_client"] = "invalid-version".into();
+    common::write_signed_meta(path, "meta.json", meta);
+    rejected(&verify(&[]), "min_client is not a semantic version");
+    common::mirror_meta(path, "meta.json", 8, "2026-01-01T01:00:00Z", NOW);
+    rejected(&verify(&[]), "expires before it was generated");
 }
 
 #[test]
