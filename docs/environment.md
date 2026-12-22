@@ -50,22 +50,42 @@ error and at least 10 rows when the prompt opens.
 
 ## Registry settings
 
-`ks search`, `ks info`, `ks publish`, `ks yank` and `ks unyank` talk to a registry. Its settings live in `registry.toml` in the config folder. On macOS and Linux `ks` refuses a `registry.toml` that other users can write to. Unknown keys are an error, and the file may not be larger than 64 KiB.
+`ks search`, `ks info`, `ks publish`, `ks yank` and `ks unyank` talk to a registry. Override its settings in `registry.toml` in the config folder. On macOS and Linux `ks` refuses a `registry.toml` that other users can write to. Unknown keys are an error, and the file may not be larger than 64 KiB.
 
 | Key | Meaning |
 | --- | --- |
 | `url` | The registry's address. |
 | `root_keys` | The root keys you trust: an array of tables, each with `key_id` and `public` (base64). Every record the client reads is verified against them. |
-| `oidc_audience` | The audience for GitHub sign-in when publishing. Defaults to `knacksack-registry`. |
-| `oauth_client_id` | The OAuth app used for device sign-in. Unset by default. |
+| `oidc_audience` | The audience for GitHub sign-in when publishing. The production audience is `knacksack-registry`. |
+| `oauth_client_id` | The OAuth app used for device sign-in. Optional. |
 | `cooling_days` | How many days a new registry package must wait before a short name can select it. Defaults to 0. |
 
 | Variable | Effect |
 | --- | --- |
-| `KNACKSACK_REGISTRY_URL` | Use this registry URL instead of the one in `registry.toml`. |
+| `KNACKSACK_REGISTRY_URL` | Override the registry URL. |
 | `KNACKSACK_REGISTRY_ROOT_KEYS` | The registry's root keys, as comma-separated `key_id:base64` pairs. |
+| `KNACKSACK_REGISTRY_OIDC_AUDIENCE` | Override the audience for GitHub sign-in. |
+| `KNACKSACK_REGISTRY_OAUTH_CLIENT_ID` | Override the OAuth app for device sign-in. |
 
-Replacing the URL without also setting the root keys makes the write commands refuse to run, because the pinned keys belong to the configured registry. An overridden URL also drops the configured sign-in settings, which belong to the configured registry.
+### Built-in registry pins
+
+Release builds embed the production index URL, trusted root public keys, and
+sign-in defaults. For each setting, the environment takes precedence over
+`registry.toml`, which takes precedence over the built-in value. A file that
+sets only `cooling_days` keeps all the built-in values. Omit `root_keys` to
+inherit the built-in roots, or provide a replacement list. An empty file list
+is refused when built-in roots are available.
+
+Write commands require replacement roots when an override changes the URL.
+Set `KNACKSACK_REGISTRY_ROOT_KEYS` alongside an environment URL override. For
+a file URL override, supply roots in the file or the environment. Changing the
+URL drops sign-in settings inherited from the previous registry. A file that
+specifies its own URL and roots can also specify sign-in settings for that URL.
+
+Before building a tagged release, `scripts/check-pinned-roots.sh` checks for
+an HTTPS production hostname, at least two 32-byte base64 public keys with
+unique, nonempty IDs, and the production audience. It also rejects any ID or
+public key listed in the optional `KS_FORBIDDEN_KEYS` environment variable.
 
 ## Exit codes
 
