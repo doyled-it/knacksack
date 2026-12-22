@@ -58,16 +58,33 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
             ),
         ));
     }
-    let result = update_installed(&exe, check, globals)?;
-    if !check && cfg!(unix) {
-        use crate::{
-            agents::state::{StateEnv, state_dir},
-            sandbox::generation::Launcher,
-        };
+    update_installed(&exe, check, globals)
+}
+
+#[cfg(unix)]
+fn refresh_launcher(exe: &Path, globals: &Globals) {
+    use crate::{
+        agents::{
+            AdapterError,
+            state::{StateEnv, state_dir},
+        },
+        sandbox::generation::{Launcher, launcher_recorded},
+    };
+    let refresh = || -> Result<(), AdapterError> {
         let state = state_dir(&StateEnv::from_process())?;
-        Launcher::inspect(&state, &exe)?.refresh()?;
+        if launcher_recorded(&state)? {
+            Launcher::inspect(&state, exe)?.refresh()?;
+        }
+        Ok(())
+    };
+    if let Err(error) = refresh() {
+        let warning =
+            Diagnostic::warning("updated knacksack but could not refresh the sandbox launcher")
+                .cause(error.to_string())
+                .help("check the launcher directory and its permissions, then run ks sync");
+        let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+        let _ = warning.render(&mut AutoStream::new(io::stderr().lock(), colour), &theme);
     }
-    Ok(result)
 }
 
 fn update_installed(exe: &Path, check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
@@ -132,6 +149,8 @@ fn update_installed(exe: &Path, check: bool, globals: &Globals) -> Result<Outcom
     }
 
     install_latest(exe, &release, &latest)?;
+    #[cfg(unix)]
+    refresh_launcher(exe, globals);
     Ok(Outcome::new(
         "updated",
         Some(&latest),

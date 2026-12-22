@@ -970,6 +970,11 @@ pub enum AdapterError {
         /// Key the adapter refused to edit.
         entry: String,
     },
+    /// The launcher bin directory is a link or has unsafe permissions.
+    SandboxLauncherDirectory {
+        /// Directory the launcher refused to use.
+        path: PathBuf,
+    },
     /// The settings file is a symbolic link.
     SettingsSymlink {
         /// Link the adapter refused to edit.
@@ -1087,6 +1092,11 @@ impl fmt::Display for AdapterError {
             Self::InvalidSettingsPath { path, .. } => {
                 write!(output, "invalid agent settings path {}", path.display())
             }
+            Self::SandboxLauncherDirectory { path } => write!(
+                output,
+                "{} must be a real sandbox launcher directory with mode 0700",
+                path.display(),
+            ),
             Self::Io { path, message } => write!(output, "{}: {message}", path.display()),
             Self::Unsupported { what } => write!(output, "unsupported agent operation: {what}"),
             Self::UntestedHookEvent => output.write_str(
@@ -1197,6 +1207,11 @@ impl From<AdapterError> for Diagnostic {
                         path.display()
                     )
                 },
+            ),
+            AdapterError::SandboxLauncherDirectory { path } => (
+                "cannot use sandbox launcher directory",
+                format!("{} must be a real directory with mode 0700", path.display()),
+                "use a real directory with mode 0700 for the launcher, then run ks sync".into(),
             ),
             AdapterError::Io { path, message } => {
                 let help = if message.contains("KNACKSACK_STATE_DIR") {

@@ -202,12 +202,8 @@ impl SandboxSetup<'_> {
     ) -> Result<(), AdapterError> {
         for package in &mut desired.packages {
             package.sandbox = match self.mode {
-                SandboxMode::Off => Generation {
-                    mode: SandboxMode::Off,
-                    ..Generation::default()
-                },
                 SandboxMode::None => Generation::default(),
-                SandboxMode::Enforced => {
+                SandboxMode::Off | SandboxMode::Enforced => {
                     let tables = match light {
                         Some(_) => BTreeMap::new(),
                         None => desired::sandbox_tables(package, agent, scope.root().is_some())?,
@@ -218,11 +214,16 @@ impl SandboxSetup<'_> {
                             .get(agent.as_str())
                             .is_some_and(|names| names.contains(&package.name))
                     });
-                    if wrap {
+                    if wrap && self.mode == SandboxMode::Enforced {
                         Generation {
-                            mode: SandboxMode::Enforced,
+                            mode: self.mode,
                             launcher: Some(self.launcher()?),
                             tables,
+                        }
+                    } else if wrap {
+                        Generation {
+                            mode: SandboxMode::Off,
+                            ..Generation::default()
                         }
                     } else {
                         Generation::default()
@@ -1120,7 +1121,7 @@ impl Engine<'_> {
                 wanted
                     .packages
                     .iter()
-                    .filter(|package| package.sandbox.mode == SandboxMode::Enforced)
+                    .filter(|package| package.sandbox.mode != SandboxMode::None)
                     .map(|package| package.name.clone())
                     .collect(),
             );

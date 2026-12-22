@@ -705,11 +705,12 @@ fn repair_bypasses_a_matching_stamp() {
         stamp: &session.stamp_path(),
         fetch: &FetchOptions::default(),
     };
-    let run = |repair| {
+    let run = |repair, no_sandbox| {
         engine
             .sync(
                 &Request {
                     repair,
+                    no_sandbox,
                     locked: true,
                     ..Request::default()
                 },
@@ -718,16 +719,22 @@ fn repair_bypasses_a_matching_stamp() {
             )
             .unwrap()
     };
-    assert!(run(false).failed.is_empty());
+    assert!(run(false, false).failed.is_empty());
     let plugin_dir = |generation| {
         marketplace_dir(&env.state_dir, Agent::Claude, &session.scope, generation)
             .join("plugins/demo")
     };
+    assert!(run(false, true).failed.is_empty());
+    let owner = ClaudeAdapter.owned(&env, &session.scope).unwrap().unwrap();
+    assert_eq!(
+        owner.generation, 1,
+        "a package without commands keeps its generation"
+    );
     fs::remove_dir_all(plugin_dir(1)).unwrap();
     let calls = runner.calls().len();
-    assert!(run(false).audited);
+    assert!(run(false, true).audited);
     assert_eq!(runner.calls().len(), calls);
-    let report = run(true);
+    let report = run(true, false);
     assert!(!report.audited);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(plugin_dir(2).is_dir());
