@@ -174,7 +174,9 @@ jobs:
       - name: Lint workflows and shell scripts
         run: |
           actionlint
-          shellcheck scripts/*.sh
+          shellcheck scripts/*.sh scripts/registry/mirror-check.sh
+      - name: Test the registry mirror checker
+        run: cargo test -p registry-tools --locked --test mirror
       - name: Build the index for WebAssembly on Rust 1.89
         run: |
           rustup toolchain install 1.89.0 --profile minimal --target wasm32-unknown-unknown
