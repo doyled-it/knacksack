@@ -3085,6 +3085,7 @@ mod tests {
         )
         .unwrap();
         let package = DesiredPackage {
+            sandbox: Default::default(),
             name: "demo".into(),
             version: None,
             source: SourceId::path("demo").unwrap(),
@@ -3589,6 +3590,7 @@ mod tests {
         let mut approved = part.approval.clone();
         approved.id = "other.json:session_start:0:0".into();
         let package = DesiredPackage {
+            sandbox: Default::default(),
             name: part.package.clone(),
             version: None,
             source: source.clone(),
@@ -3691,6 +3693,7 @@ mod tests {
             let package_source = crate::source::SourceId::path("demo").unwrap();
             let checksum = approved.digest.clone();
             let package = DesiredPackage {
+                sandbox: Default::default(),
                 name: "demo".into(),
                 version: None,
                 source: package_source.clone(),

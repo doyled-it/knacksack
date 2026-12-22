@@ -19,12 +19,11 @@ pub(super) fn decode_command(encoded: &str) -> Result<String, &'static str> {
 #[cfg(any(target_os = "macos", test))]
 use std::{
     io,
-    iter::Peekable,
     path::{Path, PathBuf},
-    str::Chars,
 };
 
-#[cfg(any(target_os = "macos", test))]
+use std::{iter::Peekable, str::Chars};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quote {
     None,
@@ -32,7 +31,6 @@ enum Quote {
     Double,
 }
 
-#[cfg(any(target_os = "macos", test))]
 struct Word {
     value: String,
     started: bool,
@@ -40,7 +38,6 @@ struct Word {
     assignment: bool,
 }
 
-#[cfg(any(target_os = "macos", test))]
 impl Default for Word {
     fn default() -> Self {
         Self {
@@ -52,7 +49,6 @@ impl Default for Word {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 impl Word {
     fn finish(&mut self, words: &mut Vec<Self>) {
         let word = std::mem::take(self);
@@ -69,15 +65,90 @@ pub(super) fn tokenize(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Vec<String>> {
     Some(
-        words(input, lookup)?
+        words(input, lookup, false)?
             .into_iter()
             .map(|word| word.value)
             .collect(),
     )
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn words(input: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Option<Vec<Word>> {
+/// Parse a static shell command without executing any shell expansions.
+/// The lookup can retain a quoted agent placeholder as a marked argument segment.
+pub(crate) fn simple_argv(
+    input: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    let words = words(input, lookup, true)?;
+    let program = &words.first()?.value;
+    if words[0].assignment
+        || program.is_empty()
+        || matches!(
+            program.as_str(),
+            "!" | "{"
+                | "}"
+                | "."
+                | ":"
+                | "["
+                | "alias"
+                | "bg"
+                | "break"
+                | "case"
+                | "cd"
+                | "command"
+                | "continue"
+                | "do"
+                | "done"
+                | "echo"
+                | "elif"
+                | "else"
+                | "esac"
+                | "eval"
+                | "exec"
+                | "exit"
+                | "export"
+                | "false"
+                | "fc"
+                | "fg"
+                | "fi"
+                | "for"
+                | "getopts"
+                | "hash"
+                | "if"
+                | "jobs"
+                | "kill"
+                | "local"
+                | "printf"
+                | "pwd"
+                | "read"
+                | "readonly"
+                | "return"
+                | "set"
+                | "shift"
+                | "test"
+                | "then"
+                | "times"
+                | "trap"
+                | "true"
+                | "type"
+                | "ulimit"
+                | "umask"
+                | "unalias"
+                | "unset"
+                | "until"
+                | "wait"
+                | "while"
+        )
+    {
+        return None;
+    }
+    Some(words.into_iter().map(|word| word.value).collect())
+}
+
+fn words(
+    input: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    static_only: bool,
+) -> Option<Vec<Word>> {
     if input.contains('\0') {
         return None;
     }
@@ -112,7 +183,10 @@ fn words(input: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Option<Vec<Wor
                 word.literal_prefix = false;
             }
             (_, '$') => {
-                let value = expand_variable(&mut chars, lookup)?;
+                if static_only && quote == Quote::None {
+                    return None;
+                }
+                let value = expand_variable(&mut chars, lookup, static_only)?;
                 let split = quote == Quote::None && !word.assignment;
                 if split && value.contains(['*', '?', '[']) {
                     return None;
@@ -154,16 +228,15 @@ fn words(input: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Option<Vec<Wor
     Some(result)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(name_start) && chars.all(|ch| name_start(ch) || ch.is_ascii_digit())
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn expand_variable(
     chars: &mut Peekable<Chars<'_>>,
     lookup: &dyn Fn(&str) -> Option<String>,
+    static_only: bool,
 ) -> Option<String> {
     let braced = chars.next_if_eq(&'{').is_some();
     let Some(first) = chars.next_if(|ch| name_start(*ch)) else {
@@ -183,11 +256,13 @@ fn expand_variable(
     if braced {
         chars.next_if_eq(&'}')?;
     }
+    if static_only {
+        return braced.then(|| lookup(&name)).flatten();
+    }
     let value = lookup(&name).unwrap_or_default();
     (!value.contains('\0')).then_some(value)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn name_start(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphabetic()
 }
@@ -198,7 +273,7 @@ pub(super) fn first_program(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let mut path_overridden = false;
-    for word in words(input, lookup)? {
+    for word in words(input, lookup, false)? {
         if word.assignment {
             path_overridden |= word.value.starts_with("PATH=");
         } else {

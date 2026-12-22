@@ -29,6 +29,9 @@ use crate::checksum::{
 use crate::output::diagnostic::Diagnostic;
 use crate::store::{Limits, NamePolicy, StoreError, policy::check_entries};
 
+mod rewrite;
+pub(crate) use rewrite::{SandboxRewrite, eligible_part};
+
 const MAX_FILES: usize = 20_000;
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -79,6 +82,11 @@ pub struct BuildOutput {
 pub trait CommandRewrite {
     /// Rewrite commands in the directory using the supplied component IDs.
     fn rewrite(&self, dir: &Path, parts: &Parts) -> Result<(), BuildError>;
+
+    /// Apply the same transformation to the approved bytes for staged-copy verification.
+    fn rewrite_entries(&self, _dir: &Path, _entries: &mut [Entry]) -> Result<(), BuildError> {
+        Ok(())
+    }
 }
 
 /// Leave commands as provided by the package.
@@ -306,6 +314,7 @@ pub(super) fn build_retained(
             write_json(&path, json)?;
         }
     }
+    spec.rewrite.rewrite(&dir, &parts::parse(&dir)?)?;
     let original_skill = if spec.kind == PackageKind::BareSkill {
         let original_skill = root_skill_file(&dir)?.ok_or_else(|| {
             BuildError::invalid(spec.tree, "a bare skill requires SKILL.md at its root")
@@ -329,7 +338,6 @@ pub(super) fn build_retained(
     };
 
     ensure_manifest(spec, &dir)?;
-    spec.rewrite.rewrite(&dir, &parts::parse(&dir)?)?;
     let rewritten = parts::parse(&dir)?;
     (spec.finish)(FinishCtx {
         name: spec.name,
@@ -1073,3 +1081,6 @@ fn write_json(path: &Path, json: &impl serde::Serialize) -> Result<(), BuildErro
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rewrite_tests;

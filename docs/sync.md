@@ -110,13 +110,29 @@ An unreachable source is reported on its package row. Other packages are
 still checked and the command exits 0. Outdated leaves the lock and agent
 installations alone. `--json` returns the same rows as structured data.
 
+## Sandbox wrappers in generated plugins
+
+On macOS, sync wraps declared command hooks and stdio MCP servers supported by
+the selected agent. An empty powers table still applies the sandbox's base
+profile. Undeclared commands, remote MCP servers, and HTTP and prompt hooks
+keep their original launch behavior. The generated configuration uses
+`<state_dir>/bin/ks` to launch wrapped parts. Sync refreshes that link when a
+scope has wrapped parts, and `ks self update` refreshes it after an update.
+
+Use `ks sync --no-sandbox` to rebuild a scope without wrappers. You can also
+pass the flag to `add`, `update`, `remove`, `adopt`, and `doctor --fix` when
+those commands build plugin copies. A later sync without the flag restores
+wrappers when sandbox enforcement is available. The lock and cached source
+tree still describe the publisher's original files and powers.
+
 ## No-op sync and the stamp
 
 A successful full sync stores `synced.json` under
 `<state>/commands/<scope-key>/`. Schema 4 records the scope key, the knacksack
 version, SHA-256 hashes of both scope files, the local package directories to
 rehash, each locked tree's package layout, and the packages skipped for each
-agent.
+agent. It also records the sandbox mode and which packages use the launcher
+for each agent.
 
 When the stamp matches and the agents' owned installations are current,
 `ks sync` reports `Audited` without starting an agent or opening a network

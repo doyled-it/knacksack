@@ -8,6 +8,7 @@ mod settings;
 #[cfg(test)]
 pub(crate) mod tests;
 mod trust;
+pub(in crate::agents) use trust::{expand_command, hook_command_supported};
 
 use std::{
     collections::BTreeSet,

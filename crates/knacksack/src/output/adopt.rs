@@ -1845,6 +1845,7 @@ mod tests {
             quiet: true,
             locked: false,
             verbose: 1,
+            no_sandbox: false,
             color: crate::output::colour::ColorChoice::Never,
         };
         let mut out = Vec::new();
@@ -2152,6 +2153,7 @@ mod tests {
             quiet: true,
             locked: false,
             verbose: 0,
+            no_sandbox: false,
             color: crate::output::colour::ColorChoice::Never,
         };
         let mut plan = Plan {
@@ -2244,6 +2246,7 @@ mod tests {
                 quiet,
                 locked: false,
                 verbose: 0,
+                no_sandbox: false,
                 color: crate::output::colour::ColorChoice::Never,
             };
             let (mut stdout, mut stderr) = (Vec::new(), Vec::new());

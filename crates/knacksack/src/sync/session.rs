@@ -19,6 +19,7 @@ use crate::{
     lock::{Approval, Lock},
     output::diagnostic::Diagnostic,
     resolve::lockgen::paths_match,
+    sandbox::generation::{NotProbed, SandboxMode},
     scope::ScopePaths,
 };
 
@@ -128,6 +129,11 @@ pub struct Stamp {
     pub(super) kinds: Kinds,
     pub(crate) skipped: Skips,
     #[serde(default)]
+    pub(super) sandbox_mode: SandboxMode,
+    #[serde(default)]
+    pub(super) sandbox_packages: BTreeMap<String, BTreeSet<String>>,
+
+    #[serde(default)]
     approvals: BTreeMap<String, StampedApprovals>,
 }
 
@@ -156,6 +162,9 @@ impl Stamp {
             path_packages: path_packages(lock),
             kinds,
             skipped: Skips::new(),
+            sandbox_mode: SandboxMode::select(false, &NotProbed),
+            sandbox_packages: BTreeMap::new(),
+
             approvals: lock
                 .packages
                 .iter()
@@ -218,6 +227,16 @@ impl Stamp {
 
     pub(super) fn with_skips(mut self, skipped: Skips) -> Self {
         self.skipped = skipped;
+        self
+    }
+
+    pub(super) fn with_sandbox(
+        mut self,
+        mode: SandboxMode,
+        packages: BTreeMap<String, BTreeSet<String>>,
+    ) -> Self {
+        self.sandbox_mode = mode;
+        self.sandbox_packages = packages;
         self
     }
 

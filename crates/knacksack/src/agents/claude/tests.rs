@@ -1012,6 +1012,7 @@ impl Fixture {
         )
         .unwrap();
         Desired::new(vec![DesiredPackage {
+            sandbox: Default::default(),
             name: name.into(),
             version: Some(version.parse().unwrap()),
             source: SourceId::path("fixture").unwrap(),
@@ -1057,6 +1058,7 @@ impl Fixture {
             powers: checksum.clone(),
         };
         Desired::new(vec![DesiredPackage {
+            sandbox: Default::default(),
             name: "hook-demo".into(),
             version: Some("1.0.0".parse().unwrap()),
             source: SourceId::path("hook-demo").unwrap(),

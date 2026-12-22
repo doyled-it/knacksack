@@ -320,6 +320,7 @@ mod tests {
 
     fn desired(name: &str, tree: &str, executable: bool) -> DesiredPackage {
         DesiredPackage {
+            sandbox: Default::default(),
             name: name.into(),
             version: Some("1.0.0".parse().unwrap()),
             source: SourceId::parse_git("https://example.test/team/demo", None).unwrap(),

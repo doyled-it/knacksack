@@ -21,6 +21,7 @@ pub struct Globals {
     pub verbose: u8,
     pub json: bool,
     pub locked: bool,
+    pub no_sandbox: bool,
     pub global: bool,
     pub color: ColorChoice,
 }
@@ -52,6 +53,10 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) locked: bool,
 
+    /// Generate plugin copies without sandbox wrappers during sync and install.
+    #[arg(long, global = true)]
+    pub(crate) no_sandbox: bool,
+
     /// Control when to use color.
     #[arg(long, global = true, value_enum, default_value = "auto")]
     pub(crate) color: ColorChoice,
@@ -67,6 +72,7 @@ impl Cli {
             verbose: self.verbose,
             json: self.json,
             locked: self.locked,
+            no_sandbox: self.no_sandbox,
             global: self.global,
             color: self.color,
         }

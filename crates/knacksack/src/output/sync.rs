@@ -942,6 +942,7 @@ mod prompt_tests {
             json: false,
             locked: false,
             global: false,
+            no_sandbox: false,
             color: crate::output::colour::ColorChoice::Never,
         };
         let io = RefCell::new((b"y\n".as_slice(), Vec::new()));

@@ -34,19 +34,24 @@ pub(super) fn mentions_hooks(block: &[u8]) -> bool {
 }
 
 pub(super) fn block(bytes: &[u8]) -> Option<&[u8]> {
+    Some(&bytes[block_range(bytes)?])
+}
+
+fn block_range(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
     let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if !rest.starts_with(b"---") {
         return None;
     }
     take_markdown_line(&mut rest)?;
+    let start = bytes.len() - rest.len();
     let body = rest;
     loop {
         let offset = body.len() - rest.len();
         let Some(line) = take_markdown_line(&mut rest) else {
-            return Some(body);
+            return Some(start..bytes.len());
         };
         if std::str::from_utf8(line).is_ok_and(|text| text.trim().starts_with("---")) {
-            return Some(&body[..offset]);
+            return Some(start..start + offset);
         }
     }
 }
@@ -215,6 +220,15 @@ pub(super) fn check_inline_commands(manifests: &ManifestFiles) -> Result<(), Exe
         }
     }
     Ok(())
+}
+
+/// Parse a Markdown frontmatter document and return the range between its delimiters.
+pub fn markdown_frontmatter(
+    bytes: &[u8],
+) -> Result<Option<(std::ops::Range<usize>, Value)>, String> {
+    block_range(bytes)
+        .map(|range| parse(&bytes[range.clone()]).map(|document| (range, document)))
+        .transpose()
 }
 
 fn parse(bytes: &[u8]) -> Result<Value, String> {

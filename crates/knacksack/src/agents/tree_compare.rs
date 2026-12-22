@@ -263,6 +263,7 @@ mod tests {
             .unwrap();
         env.store = Some(store);
         let package = DesiredPackage {
+            sandbox: Default::default(),
             name: "demo".into(),
             version: None,
             source: crate::source::SourceId::path("demo").unwrap(),

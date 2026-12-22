@@ -267,7 +267,7 @@ fn execute(
     let ready = plan.packages.iter().all(|package| package.ready);
     let needs_trust_review =
         !report.target_reviews.is_empty() || session.grant_evidence_path().exists();
-    let lock = if ready && !needs_trust_review {
+    let lock = if ready && !needs_trust_review && !globals.no_sandbox {
         existing.expect("a ready package has a lock")
     } else {
         let edits: Vec<_> = plan
@@ -325,6 +325,7 @@ fn execute(
                 },
                 recheck: Some(&recheck),
                 trust: options.trust,
+                no_sandbox: globals.no_sandbox,
                 prompter: Some(&prompter),
                 locked: globals.locked,
                 verbose: globals.verbose > 0,
@@ -530,6 +531,7 @@ mod tests {
             json: true,
             locked: false,
             global: false,
+            no_sandbox: false,
             color: ColorChoice::Auto,
         };
         crate::progress::assert_paused(|| {
@@ -548,6 +550,7 @@ mod tests {
             json: false,
             verbose: 0,
             locked: false,
+            no_sandbox: false,
             color: ColorChoice::Never,
         };
         assert!(!adoption_confirmed(Answer::Declined, &globals).unwrap());

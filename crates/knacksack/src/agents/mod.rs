@@ -259,6 +259,7 @@ pub struct DesiredPackage {
     /// Lock approvals whose executable and powers digests the core verified
     /// against this exact package source and store tree.
     pub approvals: Vec<Approval>,
+    pub(crate) sandbox: crate::sandbox::generation::Generation,
 }
 
 impl DesiredPackage {

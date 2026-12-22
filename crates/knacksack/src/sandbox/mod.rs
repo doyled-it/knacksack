@@ -1,12 +1,12 @@
 //! Sandbox policy, profile generation, and launch for executable plugin parts.
 
 /// Operating system sandbox capabilities.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) mod capability;
-mod command;
+pub(crate) mod command;
 /// Child environment filtering and proxy settings.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod env;
+pub(crate) mod generation;
 /// Proxy destination rules.
 #[allow(dead_code)]
 pub(crate) mod hosts;

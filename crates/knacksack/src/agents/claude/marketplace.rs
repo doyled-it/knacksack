@@ -6,7 +6,7 @@ use std::{
 
 use crate::agents::{
     AdapterError, Agent, AgentEnv, Desired, PackageOutcome, RestartCode, ScopeId,
-    build::{self, BuildError, BuildSpec, FinishCtx, MarketplaceEntry, NoRewrite},
+    build::{self, BuildError, BuildSpec, CommandRewrite, FinishCtx, MarketplaceEntry, NoRewrite},
     marker::{KS_VERSION, OwnedPackage},
     state, tree_compare,
 };
@@ -55,6 +55,7 @@ impl Stage {
         let mut packages = Vec::with_capacity(desired.packages.len());
         let mut outcomes = Vec::with_capacity(desired.packages.len());
         for package in &desired.packages {
+            let rewrite = package.sandbox.rewrite(Agent::Claude, None);
             let spec = BuildSpec {
                 name: &package.name,
                 version: package.version.as_ref(),
@@ -62,7 +63,9 @@ impl Stage {
                 kind: package.kind,
                 tree: &package.tree,
                 without: &package.without,
-                rewrite: &NoRewrite,
+                rewrite: rewrite
+                    .as_ref()
+                    .map_or(&NoRewrite as &dyn CommandRewrite, |rewrite| rewrite),
                 finish: &validate_manifest,
             };
             let dest = self.0.join("plugins").join(&package.name);
@@ -219,6 +222,11 @@ fn verify_staged_files(
             entry.bytes = build::json_bytes(Path::new(&entry.path), json)
                 .map_err(|error| AdapterError::io(dest, error))?;
         }
+    }
+    spec.rewrite
+        .rewrite_entries(spec.tree, &mut expected)
+        .map_err(|error| AdapterError::io(dest, error))?;
+    for entry in &mut expected {
         if spec.kind == crate::agents::PackageKind::BareSkill {
             let path = if fold_package_path(&entry.path) == "skill.md" {
                 "SKILL.md"

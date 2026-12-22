@@ -10,7 +10,7 @@ use semver::Version;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use crate::{checksum::Checksum, source::SourceId};
+use crate::{checksum::Checksum, sandbox::generation::SandboxMode, source::SourceId};
 
 use super::{
     AdapterError, Agent, Desired, DesiredPackage, ScopeId, project_key, state::write_json,
@@ -152,6 +152,10 @@ pub struct OwnedPackage {
     pub without: Vec<String>,
     /// Digest of the inputs used to generate the tree.
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "SandboxMode::is_none")]
+    pub(crate) sandbox: SandboxMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) launcher: Option<PathBuf>,
 }
 
 /// Evidence of a particular settings entry written by the adapter.
@@ -473,6 +477,12 @@ impl OwnedPackage {
             plugin_key: scope.plugin_key(&package.name)?,
             without,
             fingerprint: package_fingerprint(package, ks_version),
+            sandbox: package.sandbox.mode,
+            launcher: package
+                .sandbox
+                .launcher
+                .as_ref()
+                .map(|launcher| launcher.link.clone()),
         })
     }
 }
@@ -509,14 +519,34 @@ pub(super) fn timestamp(time: SystemTime) -> i64 {
 }
 
 fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
-    fingerprint(&FingerprintInputs {
+    let original = fingerprint(&FingerprintInputs {
         name: &package.name,
         version: package.version.as_ref(),
         kind: package.kind,
         store_checksum: &package.checksum,
         without: &package.without,
         ks_version,
-    })
+    });
+    if package.sandbox.mode == SandboxMode::None {
+        return original;
+    }
+    let mut hasher = Sha256::new_with_prefix(b"knacksack-sandbox-generation-v1\0");
+    hash_field(&mut hasher, &original);
+    if let Some(launcher) = &package.sandbox.launcher {
+        hash_field(&mut hasher, "enforced");
+        hash_field(
+            &mut hasher,
+            launcher.link.to_str().expect("validated launcher path"),
+        );
+        hash_field(
+            &mut hasher,
+            launcher.target.to_str().expect("validated launcher target"),
+        );
+        hash_field(&mut hasher, &launcher.identity);
+    } else {
+        hash_field(&mut hasher, "off");
+    }
+    format!("{hasher:x}", hasher = hasher.finalize())
 }
 
 /// Hash the package generation inputs in the v2 agent fingerprint domain.
@@ -579,6 +609,7 @@ pub(super) mod tests {
 
     pub(in crate::agents) fn package(name: &str) -> DesiredPackage {
         DesiredPackage {
+            sandbox: Default::default(),
             name: name.into(),
             version: Some("1.2.3".parse().unwrap()),
             source: SourceId::path("fixture").unwrap(),

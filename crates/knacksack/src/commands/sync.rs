@@ -337,6 +337,8 @@ fn execute(
             verbose: globals.verbose > 0,
             raw_hook_ids: globals.json,
             recheck: Some(&recheck),
+            no_sandbox: globals.no_sandbox,
+            ..Request::default()
         },
         || {
             Ok((
@@ -435,6 +437,7 @@ mod tests {
             json: false,
             locked: false,
             global: false,
+            no_sandbox: false,
             color: crate::output::colour::ColorChoice::Auto,
         };
         crate::progress::assert_paused(|| render_diff(&globals, &[]));

@@ -17,6 +17,7 @@ These options work on every command.
 | `-v`, `--verbose` | Show more detail. Repeat the flag for more. |
 | `--json` | Print one JSON document on stdout and no status lines. A failure prints `{"status":"error","error":{...}}` on stdout and the readable message on stderr. |
 | `--locked` | Fail with exit code 4 if the command would change `ks.lock`. |
+| `--no-sandbox` | Generate plugin copies without sandbox wrappers when installing or repairing a scope. |
 | `--color <auto\|always\|never>` | Choose when to use colour. The default is `auto`. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the version. |

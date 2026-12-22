@@ -620,7 +620,7 @@ impl<'a> CacheChecks<'a> {
     }
 }
 
-fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
+pub(super) fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
     let (_, market) = package
         .plugin_key
         .split_once('@')
@@ -631,7 +631,7 @@ fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
         .join(&package.name)
 }
 
-pub(super) fn hook_command_supported(command: &str) -> bool {
+pub(in crate::agents) fn hook_command_supported(command: &str) -> bool {
     unverified_expansion(command, None).is_none()
 }
 
@@ -725,7 +725,10 @@ pub(super) fn command_warning(
     })
 }
 
-pub(super) fn expand_command(command: &str, cache: &Path) -> Result<String, AdapterError> {
+pub(in crate::agents) fn expand_command(
+    command: &str,
+    cache: &Path,
+) -> Result<String, AdapterError> {
     let cache = path_str(cache)?;
     let mut expanded = command.to_owned();
     for (token, _) in ROOT_TOKENS {
