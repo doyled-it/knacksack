@@ -48,6 +48,8 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+use std::iter::Peekable;
 
 use std::str::Chars;
 
