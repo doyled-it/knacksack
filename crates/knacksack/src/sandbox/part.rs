@@ -1,6 +1,9 @@
 //! Per-part sandbox status for reviews and diagnostics.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use serde::{Serialize, Serializer, ser::SerializeMap};
 
@@ -91,6 +94,7 @@ pub(crate) enum Reason {
     NoLandlock,
     WrappedWithoutLandlock,
     NoSeatbelt,
+    WrappedWithoutSeatbelt,
     UnsupportedPlatform,
     NoTable,
     AgentLaunch,
@@ -192,6 +196,7 @@ pub(crate) fn state_for_declaration(
         let reason = match capability.os {
             Os::Linux if run == Run::InstalledWrapped => WrappedWithoutLandlock,
             Os::Linux => NoLandlock,
+            Os::Macos if run == Run::InstalledWrapped => WrappedWithoutSeatbelt,
             Os::Macos => NoSeatbelt,
             Os::Windows | Os::Other => UnsupportedPlatform,
         };
@@ -239,6 +244,7 @@ pub(crate) struct ScopeStatus {
     pub project: bool,
     pub disabled: bool,
     skipped: Skips,
+    probe_failures: BTreeMap<String, BTreeSet<String>>,
     pub owners: [(Agent, Owned); 2],
 }
 
@@ -249,6 +255,7 @@ impl ScopeStatus {
             project: scope.root().is_some(),
             disabled: stamp.is_some_and(|stamp| stamp.sandbox_mode == SandboxMode::Off),
             skipped: stamp.map(|stamp| stamp.skipped.clone()).unwrap_or_default(),
+            probe_failures: stamp.map(Stamp::probe_failures).unwrap_or_default(),
             owners: [Agent::Claude, Agent::Codex].map(|agent| {
                 let owner = Owner::read(
                     &owner_path(state_dir, agent, scope),
@@ -267,10 +274,17 @@ impl ScopeStatus {
             .map(|installed| installed.sandbox)
         {
             Some(SandboxMode::Enforced) => Run::InstalledWrapped,
-            Some(SandboxMode::Off) if !self.disabled => Run::ProbeFailed,
-            _ if self.disabled => Run::Off,
-            Some(SandboxMode::None) => Run::InstalledUnwrapped,
-            _ => Run::On,
+            Some(SandboxMode::Off) if self.disabled => Run::Off,
+            Some(SandboxMode::Off)
+                if self
+                    .probe_failures
+                    .get(agent.as_str())
+                    .is_some_and(|packages| packages.contains(&package.name)) =>
+            {
+                Run::ProbeFailed
+            }
+            Some(SandboxMode::Off | SandboxMode::None) => Run::InstalledUnwrapped,
+            None => Run::On,
         }
     }
 

@@ -1,7 +1,5 @@
 //! List packages and recorded install status for each present agent.
 
-use std::fs;
-
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -99,17 +97,7 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
     let scope = scope::scope_id(globals, &paths)?;
     let env = AgentEnv::from_process_with_real_runner()?;
     let session = Session::new(paths, scope, &env.state_dir);
-    let stamp = fs::read_to_string(&session.paths.manifest)
-        .ok()
-        .and_then(|manifest| {
-            Stamp::matching(
-                &session.stamp_path(),
-                &session,
-                &manifest,
-                &lock_bytes,
-                &lock,
-            )
-        });
+    let stamp = Stamp::for_lock(&session, &lock_bytes);
     let mut agents = Vec::new();
     for adapter in ADAPTERS {
         let agent = adapter.agent();

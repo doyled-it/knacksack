@@ -2447,37 +2447,34 @@ pub(super) fn prepare(
             let source = commands.iter().find(|command| {
                 command.part.kind == approval.kind && command.part.id == approval.id
             });
-            let status = runs_here.then(|| {
-                let run = if package.sandbox.mode == SandboxMode::Off {
-                    Run::Off
-                } else {
-                    Run::On
-                };
-                let launch = if scope.root().is_some()
+            let status = (runs_here
+                && !(scope.root().is_some()
                     && agent == Agent::Codex
-                    && approval.kind == ApprovalKind::Mcp
-                {
-                    SandboxLaunch::NotRun
-                } else {
-                    source
+                    && approval.kind == ApprovalKind::Mcp))
+                .then(|| {
+                    let run = if package.sandbox.mode == SandboxMode::Off {
+                        Run::Off
+                    } else {
+                        Run::On
+                    };
+                    let launch = source
                         .and_then(|command| {
                             command
                                 .sandbox_launch
                                 .iter()
                                 .find(|(target, _)| *target == agent)
                         })
-                        .map_or(SandboxLaunch::Unknown, |(_, launch)| *launch)
-                };
-                PartStatus {
-                    package: package.name.clone(),
-                    agent: agent.as_str().into(),
-                    kind: approval.kind,
-                    id: approval.id.clone(),
-                    run,
-                    launch,
-                    declares_hosts: declaration.as_ref().map(|powers| !powers.net.is_empty()),
-                }
-            });
+                        .map_or(SandboxLaunch::Unknown, |(_, launch)| *launch);
+                    PartStatus {
+                        package: package.name.clone(),
+                        agent: agent.as_str().into(),
+                        kind: approval.kind,
+                        id: approval.id.clone(),
+                        run,
+                        launch,
+                        declares_hosts: declaration.as_ref().map(|powers| !powers.net.is_empty()),
+                    }
+                });
             let grant = if runs_here
                 && agent == Agent::Codex
                 && source.is_some_and(supports_hook_command)
@@ -3377,6 +3374,16 @@ mod tests {
                 Launch::Command,
                 true,
                 "This Linux kernel has no Landlock, so the part runs without ks sandbox limits.",
+            ),
+            (
+                SandboxCapability {
+                    sandbox_exec: false,
+                    ..mac
+                },
+                Run::InstalledWrapped,
+                Launch::Command,
+                true,
+                "This Mac has no sandbox-exec. The installed sandbox launcher cannot start this part.",
             ),
             (
                 windows,

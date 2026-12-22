@@ -61,6 +61,9 @@ pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
         Some(Reason::WrappedWithoutLandlock) => {
             "This Linux kernel has no Landlock. The installed sandbox launcher cannot start this part."
         }
+        Some(Reason::WrappedWithoutSeatbelt) => {
+            "This Mac has no sandbox-exec. The installed sandbox launcher cannot start this part."
+        }
         Some(Reason::NoSeatbelt | Reason::UnsupportedPlatform) => DECLARED_NOTE,
         Some(Reason::Disabled) => "You turned the sandbox off, so nothing enforces this.",
         Some(Reason::ProbeFailed) => {

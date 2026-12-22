@@ -675,6 +675,11 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .assert()
         .success();
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    fs::write(
+        root.join("ks.toml"),
+        "# Edited since sync\n[dependencies]\ndemo={path='plugin',agents=['codex']}\n",
+    )
+    .unwrap();
     command(root)
         .args(["list", "--json"])
         .assert()
@@ -698,6 +703,56 @@ fn codex_skips_multi_file_hooks_without_prompting() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+fn local_queries_keep_the_installed_opt_out_after_a_manifest_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir(root.join("plugin")).unwrap();
+    let manifest = "[dependencies]\ndemo={path='plugin',agents=['claude','codex']}\n";
+    fs::write(root.join("ks.toml"), manifest).unwrap();
+    fs::write(root.join("plugin/ks.toml"), "[mcp.local]\n").unwrap();
+    fs::write(
+        root.join("plugin/.mcp.json"),
+        br#"{"mcpServers":{"local":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["sync", "--trust", "--no-sandbox", "--json"][..],
+        &["sync", "--no-sandbox", "--json"],
+    ] {
+        let result = command(root).args(args).assert().success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let rows = report["executables"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{report}");
+        assert_eq!(rows[0]["agent"], "claude");
+        assert_eq!(rows[0]["sandbox"]["reason"], "disabled");
+    }
+    fs::write(
+        root.join("ks.toml"),
+        format!("# Edited since sync\n{manifest}"),
+    )
+    .unwrap();
+
+    for args in [
+        &["info", "--local", "demo"][..],
+        &["why", "demo"],
+        &["list", "-v"],
+    ] {
+        command(root)
+            .args(args)
+            .env("COLUMNS", "100")
+            .assert()
+            .success()
+            .stdout(contains(
+                "You turned the sandbox off, so nothing enforces this.",
+            ))
+            .stdout(contains("launch probe").not());
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
 fn remote_mcp_helper_status_agrees_across_queries_and_sync() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -709,7 +764,7 @@ fn remote_mcp_helper_status_agrees_across_queries_and_sync() {
     )
     .unwrap();
     fs::write(root.join("plugin/ks.toml"), "[mcp.remote]\n").unwrap();
-    fs::write(root.join("plugin/.mcp.json"), br#"{"remote":{"type":"http","url":"https://example.org/api","headersHelper":"echo headers"}}"#).unwrap();
+    fs::write(root.join("plugin/.mcp.json"), br#"{"remote":{"type":"http","url":"https://user:secret@example.org/api?token=secret#secret","headersHelper":"echo headers"}}"#).unwrap();
     let run = |args: &[&str]| command(root).args(args).arg("--json").assert().success();
     let fresh = run(&["sync", "--trust"]);
     let fresh: serde_json::Value = serde_json::from_slice(&fresh.get_output().stdout).unwrap();
@@ -753,6 +808,9 @@ fn remote_mcp_helper_status_agrees_across_queries_and_sync() {
                 .assert()
                 .success()
                 .stdout(contains("ks limits only the header helper command."))
+                .stdout(contains(
+                    "The agent reaches the server itself. ks only shows its address: `https://example.org/api`",
+                ))
                 .stdout(contains("ks holds it to this on this computer.").not());
         }
     }

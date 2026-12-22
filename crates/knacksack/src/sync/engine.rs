@@ -333,7 +333,7 @@ impl Engine<'_> {
                     continue;
                 };
                 for part in approval_parts(&parts).filter(|part| {
-                    trust::locked_part_runs_on(part, agent)
+                    inspector.runs(package, part, agent)
                         && build::part_survives_wrapping(*kind, part.source)
                         && !package
                             .without
@@ -342,15 +342,10 @@ impl Engine<'_> {
                 }) {
                     let (_, powers) = Approval::for_part(part, &manifest);
                     let table = powers.map(crate::manifest::Powers::table);
-                    let launch = if inspector.runs(package, part, agent) {
-                        Launch::for_part(part, agent)
-                    } else {
-                        Launch::NotRun
-                    };
                     let sandbox = state(
                         capability,
                         inspector.run(package, agent),
-                        launch,
+                        Launch::for_part(part, agent),
                         table.as_ref(),
                     );
                     rows.push(serde_json::json!({
@@ -505,9 +500,10 @@ impl Engine<'_> {
                     inputs
                         .iter()
                         .filter(|input| {
-                            agents
-                                .iter()
-                                .any(|adapter| adapter.agent().as_str() == input.agent)
+                            input.launch != crate::sandbox::part::Launch::NotRun
+                                && agents
+                                    .iter()
+                                    .any(|adapter| adapter.agent().as_str() == input.agent)
                         })
                         .map(|input| input.render(capability))
                         .collect()
