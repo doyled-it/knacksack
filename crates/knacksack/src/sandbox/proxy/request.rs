@@ -1,8 +1,9 @@
 use std::{
     borrow::Cow,
     fmt::Write as _,
-    io::{self, BufRead},
-    net::{Ipv6Addr, SocketAddr},
+    io::{self, BufRead, BufReader},
+    net::{Ipv6Addr, SocketAddr, TcpStream},
+    time::{Duration, Instant},
 };
 
 use super::{HEAD_LIMIT, valid_hostname};
@@ -201,9 +202,32 @@ fn token(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte))
 }
 
+pub(super) const CLIENT_HEAD_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) fn read_client_head(
+    reader: &mut BufReader<TcpStream>,
+    deadline: Instant,
+) -> io::Result<Vec<u8>> {
+    read_head_with(reader, |reader| {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        reader.get_ref().set_read_timeout(Some(remaining))
+    })
+}
+
 pub(super) fn read_head(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    read_head_with(reader, |_| Ok(()))
+}
+
+fn read_head_with<R: BufRead>(
+    reader: &mut R,
+    mut before_read: impl FnMut(&R) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
     while head.len() < HEAD_LIMIT {
+        before_read(reader)?;
         let buffer = reader.fill_buf()?;
         if buffer.is_empty() {
             return Err(io::ErrorKind::UnexpectedEof.into());

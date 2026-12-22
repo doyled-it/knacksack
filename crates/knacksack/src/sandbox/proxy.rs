@@ -20,7 +20,7 @@ use super::hosts::{Allowlist, valid_hostname};
 
 mod request;
 mod upstream;
-use request::{Request, read_head};
+use request::{Request, read_client_head, read_head};
 use upstream::Upstream;
 pub(super) use upstream::Upstreams;
 
@@ -60,7 +60,6 @@ impl Proxy {
         upstream: Upstreams,
     ) -> io::Result<Self> {
         let (listener, ipv6_reservation) = bind_proxy_port()?;
-        listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let proxy = Arc::new(ConnectionPolicy {
             allowlist,
@@ -96,8 +95,11 @@ impl Drop for Proxy {
     fn drop(&mut self) {
         self.stopped.store(true, Relaxed);
         if let Some(listener) = self.listener.take() {
-            listener.thread().unpark();
-            let _ = listener.join();
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+            // If the wake fails, do not hold up the launcher while it exits.
+            if TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok() {
+                let _ = listener.join();
+            }
         }
     }
 }
@@ -124,18 +126,25 @@ fn listen(listener: TcpListener, policy: &Arc<ConnectionPolicy>, stop: &AtomicBo
     let active = Arc::new(AtomicUsize::new(0));
     while !stop.load(Relaxed) {
         match listener.accept() {
+            Ok(_) if stop.load(Relaxed) => break,
             Ok((stream, _)) if active.load(Relaxed) < MAX_CONNECTIONS => {
                 active.fetch_add(1, Relaxed);
                 let slot = ConnectionSlot(Arc::clone(&active));
                 let policy = Arc::clone(policy);
+                let head_deadline = Instant::now() + request::CLIENT_HEAD_TIMEOUT;
                 let _ = thread::Builder::new().spawn(move || {
                     let _slot = slot;
-                    let _ = policy.serve(stream);
+                    let _ = policy.serve(stream, head_deadline);
                 });
             }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::park_timeout(Duration::from_millis(5));
+            Ok((mut stream, _)) => {
+                // A caller that does not read the reply must not block accept.
+                if stream.set_nonblocking(true).is_ok() {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                    );
+                    let _ = stream.shutdown(Shutdown::Write);
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
@@ -160,11 +169,14 @@ struct ConnectionPolicy {
 }
 
 impl ConnectionPolicy {
-    fn serve(&self, client: TcpStream) -> io::Result<()> {
-        client.set_nonblocking(false)?;
+    fn serve(
+        &self,
+        client: TcpStream,
+        head_deadline: Instant,
+    ) -> io::Result<()> {
         set_timeouts(&client)?;
         let mut client = BufReader::new(client);
-        let head = match read_head(&mut client) {
+        let head = match read_client_head(&mut client, head_deadline) {
             Ok(head) => head,
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                 return reply(
@@ -176,6 +188,7 @@ impl ConnectionPolicy {
             }
             Err(error) => return Err(error),
         };
+        client.get_ref().set_read_timeout(Some(TIMEOUT))?;
         let Some(request) = Request::parse(&head) else {
             return reply(client.get_mut(), "400 Bad Request", "", "");
         };

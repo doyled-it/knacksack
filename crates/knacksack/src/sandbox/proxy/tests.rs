@@ -290,6 +290,41 @@ fn reserves_the_same_port_on_ipv6_loopback() {
 }
 
 #[test]
+fn caps_waiting_connections_and_recovers_after_the_head_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let proxy = proxy(dir.path(), &[], Upstreams::default());
+    let addr = (Ipv4Addr::LOCALHOST, proxy.port());
+    let mut waiting: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(b"G").unwrap();
+            stream
+        })
+        .collect();
+    let reject_excess = TcpStream::connect(addr).unwrap();
+    reject_excess
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let response = read_head(&mut BufReader::new(reject_excess)).unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 503 "));
+    for _ in 0..3 {
+        thread::sleep(Duration::from_secs(1));
+        for stream in &mut waiting {
+            stream.write_all(b"E").unwrap();
+        }
+    }
+    thread::sleep(Duration::from_secs(3));
+    let response = request(
+        &proxy,
+        &format!(
+            "CONNECT example.org:443 HTTP/1.1\r\n{}\r\n",
+            authorization()
+        ),
+    );
+    assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+}
+
+#[test]
 fn denial_log_rejects_symlinks_and_insecure_modes() {
     use std::os::unix::fs::symlink;
 
