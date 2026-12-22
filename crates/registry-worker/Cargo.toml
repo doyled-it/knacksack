@@ -1,0 +1,18 @@
+[package]
+name = "registry-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+registry-service = { path = "../registry-service" }
+worker.workspace = true
+
+[lints]
+workspace = true
