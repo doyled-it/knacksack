@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, fmt::Write};
 
-use serde::Deserialize;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signature as EdSignature, VerifyingKey};
+use serde::{Deserialize, Serialize};
 
 use super::{RegistryError, Signature, Timestamp, strict};
 
@@ -12,7 +14,7 @@ pub struct KeysFile {
     keys: BTreeMap<String, OnlineKey>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 pub struct OnlineKey {
     pub key_id: String,
     pub public: String,
@@ -78,6 +80,34 @@ impl KeysFile {
         message
     }
 
+    /// Check the root signature, expiry and optional previously accepted serial.
+    pub fn verify(
+        &self,
+        root: Option<&VerifyingKey>,
+        now: Timestamp,
+        highest_seen_serial: Option<u64>,
+    ) -> Result<(), RegistryError> {
+        let root = root.ok_or_else(|| {
+            RegistryError::invalid("no pinned root key matches the registry keys signature")
+        })?;
+        if !verifies_signature(root, &self.signature.value, &self.signed_message()) {
+            return Err(RegistryError::invalid("invalid registry root signature"));
+        }
+        if now > self.expires_at {
+            return Err(RegistryError::invalid(format!(
+                "registry keys expired at {}",
+                self.expires_at
+            )));
+        }
+        if let Some(highest) = highest_seen_serial.filter(|highest| self.serial < *highest) {
+            return Err(RegistryError::invalid(format!(
+                "registry keys serial {} is older than previously seen serial {highest}",
+                self.serial
+            )));
+        }
+        Ok(())
+    }
+
     pub fn key(&self, key_id: &str) -> Option<&OnlineKey> {
         self.keys.get(key_id)
     }
@@ -86,4 +116,19 @@ impl KeysFile {
         self.key(key_id)
             .is_some_and(|key| key.not_before <= time && time <= key.not_after)
     }
+}
+
+pub fn decode_public_key(value: &str) -> Option<VerifyingKey> {
+    let bytes = STANDARD.decode(value).ok()?.try_into().ok()?;
+    VerifyingKey::from_bytes(&bytes)
+        .ok()
+        .filter(|key| !key.is_weak())
+}
+
+pub fn verifies_signature(key: &VerifyingKey, value: &str, message: &str) -> bool {
+    STANDARD
+        .decode(value)
+        .ok()
+        .and_then(|bytes| EdSignature::from_slice(&bytes).ok())
+        .is_some_and(|signature| key.verify_strict(message.as_bytes(), &signature).is_ok())
 }

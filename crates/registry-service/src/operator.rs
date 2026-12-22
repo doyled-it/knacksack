@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::Signature;
 use knacksack_index::registry::Timestamp;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
 
 const WINDOW: u64 = 600;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperatorRequest {
     pub action: String,
@@ -25,7 +25,7 @@ pub struct OperatorRequest {
     pub signatures: Vec<OperatorSignature>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperatorSignature {
     pub key_id: String,
@@ -45,7 +45,7 @@ impl OperatorRequest {
     }
 }
 
-pub(crate) fn supported_action(action: &str) -> bool {
+pub fn supported_action(action: &str) -> bool {
     matches!(
         action,
         "malware-yank"
@@ -56,6 +56,14 @@ pub(crate) fn supported_action(action: &str) -> bool {
             | "unfreeze"
             | "clear-pin"
     )
+}
+
+pub fn valid_nonce(nonce: &str) -> bool {
+    !nonce.is_empty()
+        && nonce.len() <= 128
+        && nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 pub async fn authorize_operator(
@@ -82,13 +90,7 @@ pub(crate) fn verify_operator(
             "operator action does not match the route",
         ));
     }
-    if request.nonce.is_empty()
-        || request.nonce.len() > 128
-        || !request
-            .nonce
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
+    if !valid_nonce(&request.nonce) {
         return Err(ServiceError::new(
             "invalid_nonce",
             Status::BadRequest,

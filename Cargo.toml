@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/knacksack", "crates/knacksack-index", "crates/registry-service"]
+members = ["crates/knacksack", "crates/knacksack-index", "crates/registry-service", "crates/registry-tools"]
 default-members = ["crates/knacksack"]
 resolver = "3"
 
