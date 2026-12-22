@@ -14,7 +14,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -61,7 +61,10 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           KS_FORBIDDEN_KEYS: ${{ vars.KS_FORBIDDEN_KEYS }}
-        run: scripts/check-pinned-roots.sh
+          KS_REQUIRE_RELEASE_PINS: '1'
+        run: |
+          scripts/check-pinned-roots.sh
+          cargo +stable test -p knacksack --lib --locked registry_client::compiled_registry_pins_match_client_configuration -- --exact
 
   build:
     needs: check
