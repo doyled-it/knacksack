@@ -170,7 +170,11 @@ fn check(
         if scoped.repair_launcher
             && let Err(error) = crate::doctor::repair_launcher(doctor, session)
         {
-            failures.push(error);
+            failures.push(Finding::failure(
+                "sandbox_launcher_repair_failed",
+                Some(&session.scope),
+                error,
+            ));
         }
         if !scoped.repair.is_empty() && !globals.quiet && !globals.json {
             crate::progress::end();

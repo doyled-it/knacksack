@@ -87,27 +87,21 @@ pub(super) fn check_launcher(
     }
 }
 
-pub(crate) fn repair_launcher(doctor: &Doctor<'_>, session: &Session) -> Result<(), Finding> {
-    let finding = |diagnostic| Finding::failure(LAUNCHER, Some(&session.scope), diagnostic);
-    let _guard = session.acquire().map_err(finding)?;
+pub(crate) fn repair_launcher(doctor: &Doctor<'_>, session: &Session) -> Result<(), Diagnostic> {
+    let _guard = session.acquire()?;
     for adapter in doctor.adapters {
-        let owned = adapter
-            .owned(doctor.env, &session.scope)
-            .map_err(|error| finding(error.into()))?;
+        let owned = adapter.owned(doctor.env, &session.scope)?;
         if owned
             .iter()
             .flat_map(|owner| &owner.packages)
             .any(|package| package.launcher.is_some())
         {
             let executable = std::env::current_exe().map_err(|error| {
-                finding(
-                    Diagnostic::problem("could not locate the running binary")
-                        .cause(error.to_string()),
-                )
+                Diagnostic::problem("could not locate the running binary").cause(error.to_string())
             })?;
             return Launcher::inspect(&doctor.env.state_dir, &executable)
                 .and_then(|launcher| launcher.refresh())
-                .map_err(|error| finding(error.into()));
+                .map_err(Into::into);
         }
     }
     Ok(())

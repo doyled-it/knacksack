@@ -892,7 +892,7 @@ impl Engine<'_> {
                     Diagnostic::warning("sandboxing is off for new or changed commands in this run")
                         .cause(crate::output::sanitize::text(reason).into_owned())
                         .help(format!(
-                            "run {} from an environment that can start the sandbox. Existing wrapped commands keep their sandbox",
+                            "{} from an environment that can start the sandbox. Existing wrapped commands keep their sandbox",
                             retry(&self.session.scope)
                         )),
                 );
