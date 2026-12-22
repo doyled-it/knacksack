@@ -180,6 +180,12 @@ mod macos {
             .args(args)
             .env_clear()
             .envs(child_env)
+            .envs(
+                policy
+                    .developer_dir
+                    .as_ref()
+                    .map(|dir| ("DEVELOPER_DIR", dir)),
+            )
             .exec();
         Err(format!("cannot run the macOS sandbox launcher: {error}"))
     }
