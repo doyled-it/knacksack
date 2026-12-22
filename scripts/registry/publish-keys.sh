@@ -40,12 +40,15 @@ show_tool jq "$jq_bin"
 require_tool registry-tools "$tools_bin"
 require_tool curl "$curl_bin"
 require_tool jq "$jq_bin"
-require_tool jq "$jq_bin"
 
 [ -f "$input" ] || fail 'Specify a readable keys.json file.'
 registry_scratch publish-keys
 candidate=$run/keys.json
 cp -- "$input" "$candidate"
+if [ "$yes" = true ]; then
+    candidate_digest=$(registry_file_digest "$candidate") || fail 'Could not hash keys.json.'
+    config_digest=$(registry_config_digest) || fail 'Could not hash the Worker configuration.'
+fi
 
 set -f
 set -- verify-keys
@@ -74,24 +77,34 @@ candidate_serial=$(serial "$candidate") || fail 'Could not read the verified key
 origin=$(registry_origin)
 bucket=$(registry_bucket) || fail "Could not read the INDEX bucket for $environment."
 printf 'Publish keys serial %s to %s/v1/keys.json for %s.\n' "$candidate_serial" "$bucket" "$environment"
-if code=$(registry_curl -fsS -H 'Cache-Control: no-cache' -o "$run/live.json" -w '%{http_code}' "$origin/v1/keys.json"); then
-    [ "$code" = 200 ] || fail "Live keys.json responded with HTTP $code."
-    live_serial=$(serial "$run/live.json") || fail 'Could not read the live keys serial.'
-    [ "$candidate_serial" -gt "$live_serial" ] ||
-        fail "Candidate serial $candidate_serial must be higher than live serial $live_serial."
-    printf 'Candidate serial exceeds live serial %s.\n' "$live_serial"
-else
-    case "$code" in
-        404) echo 'Live keys.json is absent.' ;;
-        000)
-            if [ "$yes" = true ] && [ "$live_list_unreachable" = false ]; then
-                fail 'Uploading without reachability requires --live-list-unreachable. Confirm the serial from deployment records.'
-            fi
-            echo 'warning: live keys.json is unreachable. Confirm the serial from deployment records.' >&2
-            ;;
-        *) fail "Live keys.json responded with HTTP $code." ;;
-    esac
-fi
+read_live_binding() {
+    if code=$(registry_curl -fsS -H 'Cache-Control: no-cache' -o "$run/live.json" -w '%{http_code}' "$origin/v1/keys.json"); then
+        [ "$code" = 200 ] || fail "Live keys.json responded with HTTP $code."
+        serial "$run/live.json" || fail 'Could not read the live keys serial.'
+    else
+        case "$code" in
+            404) echo 'absent' ;;
+            000) echo 'unreachable' ;;
+            *) fail "Live keys.json responded with HTTP $code." ;;
+        esac
+    fi
+}
+
+live_binding=$(read_live_binding) || exit 1
+case "$live_binding" in
+    absent) echo 'Live keys.json is absent.' ;;
+    unreachable)
+        if [ "$yes" = true ] && [ "$live_list_unreachable" = false ]; then
+            fail 'Uploading without reachability requires --live-list-unreachable. Confirm the serial from deployment records.'
+        fi
+        echo 'warning: live keys.json is unreachable. Confirm the serial from deployment records.' >&2
+        ;;
+    *)
+        [ "$candidate_serial" -gt "$live_binding" ] ||
+            fail "Candidate serial $candidate_serial must be higher than live serial $live_binding."
+        printf 'Candidate serial exceeds live serial %s.\n' "$live_binding"
+        ;;
+esac
 
 if [ "$yes" = false ]; then
     echo 'Plan only. Use --yes and type the environment name to upload.'
@@ -99,5 +112,11 @@ if [ "$yes" = false ]; then
 fi
 require_tool wrangler "$wrangler_bin"
 confirm_environment
+[ "$(read_live_binding)" = "$live_binding" ] ||
+    fail 'Live keys list changed while waiting for confirmation.'
+require_unchanged_registry_config "$config_digest"
+[ "$(registry_file_digest "$input")" = "$candidate_digest" ] &&
+    [ "$(registry_file_digest "$candidate")" = "$candidate_digest" ] ||
+    fail 'keys.json changed while waiting for confirmation.'
 wrangler r2 object put "$bucket/v1/keys.json" --file "$candidate" \
     --content-type application/json --remote --env "$environment"

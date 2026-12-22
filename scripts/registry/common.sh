@@ -76,6 +76,20 @@ registry_config() {
     sed '/^[[:space:]]*\/\//d' "$worker_dir/wrangler.jsonc"
 }
 
+registry_file_digest() {
+    digest=$(shasum -a 256 < "$1") || return 1
+    printf '%s\n' "${digest%% *}"
+}
+
+registry_config_digest() {
+    registry_file_digest "$worker_dir/wrangler.jsonc"
+}
+
+require_unchanged_registry_config() {
+    [ "$(registry_config_digest)" = "$1" ] ||
+        fail 'Worker configuration changed after the preflight.'
+}
+
 registry_bucket() {
     # shellcheck disable=SC2016
     registry_config | "$jq_bin" -er --arg env "$environment" '

@@ -25,6 +25,9 @@ jq_bin=$(tool_path "${KS_JQ:-jq}")
 show_tool wrangler "$wrangler_bin"
 show_tool jq "$jq_bin"
 require_tool jq "$jq_bin"
+if [ "$yes" = true ]; then
+    config_digest=$(registry_config_digest) || fail 'Could not hash the Worker configuration.'
+fi
 bucket=$(registry_bucket) || fail "Could not read the INDEX bucket for $environment."
 
 printf '%s\n' \
@@ -35,6 +38,7 @@ if [ "$yes" = true ]; then
     require_tool wrangler "$wrangler_bin"
     [ -t 0 ] || fail 'Bootstrap requires a terminal for Wrangler secret prompts.'
     confirm_environment
+    require_unchanged_registry_config "$config_digest"
     if output=$(wrangler r2 bucket create "$bucket" --env "$environment" </dev/null 2>&1); then
         printf '%s\n' "$output"
     elif printf '%s\n' "$output" | grep -Eq 'code: 10004([^0-9]|$)'; then
@@ -43,7 +47,9 @@ if [ "$yes" = true ]; then
         printf '%s\n' "$output" >&2
         fail "Could not create bucket $bucket."
     fi
+    require_unchanged_registry_config "$config_digest"
     wrangler secret put GITHUB_API_TOKEN --env "$environment"
+    require_unchanged_registry_config "$config_digest"
     wrangler secret put OAUTH_CLIENT_SECRET --env "$environment"
 else
     echo 'Plan only. Run with --yes in a terminal to enter the secrets at Wrangler prompts.'

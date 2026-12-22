@@ -69,12 +69,18 @@ if [ "${1-}" = -C ]; then
     shift 2
 fi
 case "$*" in
-    'status --porcelain --untracked-files=normal') printf '%s' "${DIRTY_TREE:-}" ;;
+    'status --porcelain --untracked-files=normal')
+        if [ -f "${UNTRACKED_MARKER:-/dev/null}" ]; then
+            echo '?? after-confirmation'
+        else
+            printf '%s' "${DIRTY_TREE:-}"
+        fi
+        ;;
     'status --porcelain') : ;;
     'branch --show-current') printf '%s' "${TEST_BRANCH:-test-branch}" ;;
     'branch -r --contains HEAD') [ "${UNPUSHED:-0}" = 1 ] || echo origin/test-branch ;;
     'rev-parse HEAD')
-        if [ -f "${CHANGE_CHECKOUT:-/dev/null}" ]; then
+        if [ -f "${PROMPT_CHECKOUT:-${CHANGE_CHECKOUT:-/dev/null}}" ]; then
             echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         else
             echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -158,6 +164,7 @@ esac
 case "${1#https://*/}" in
     v1/health)
         if [ -n "${CHANGE_CHECKOUT:-}" ]; then : > "$CHANGE_CHECKOUT"; fi
+        if [ -n "${DIRTY_AFTER_HEALTH:-}" ]; then : > "$DIRTY_AFTER_HEALTH"; fi
         code=200
         case "${HEALTH:-healthy}" in
             unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
@@ -189,6 +196,7 @@ case "${1#https://*/}" in
             unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
             broken) [ -z "$format" ] || printf '503'; exit 22 ;;
             file) body=$(cat "$PUBLIC_FILES/v1/keys.json") ;;
+            changing) body=$(cat "$LIVE_KEYS_FILE") ;;
             *) body=$LIVE_KEYS ;;
         esac
         ;;
@@ -297,6 +305,45 @@ environment_cases() {
 }
 
 
+change_at_prompt() {
+    python3 -c '
+import os
+import pty
+import select
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+path, contents, reply = sys.argv[1:4]
+master, slave = pty.openpty()
+with subprocess.Popen(sys.argv[4:], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+    os.close(slave)
+    received = b""
+    deadline = time.monotonic() + 20
+    try:
+        while b" to continue: " not in received:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                sys.exit("Confirmation prompt did not appear")
+            chunk = os.read(child.stdout.fileno(), 4096)
+            if not chunk:
+                sys.exit("Exited before prompting: " + received.decode(errors="replace"))
+            received += chunk
+        Path(path).write_text(contents)
+        os.write(master, reply.encode())
+        output, _ = child.communicate(timeout=20)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+        os.close(master)
+    sys.stdout.buffer.write(received + output)
+    sys.exit(child.returncode)
+' "$@"
+}
+
+
 deploy_cases() {
     deploy=$scripts/registry/deploy.sh
     clear_logs
@@ -342,6 +389,20 @@ EOF_INPUT
         sh "$deploy" staging --yes < /dev/null
     no_deploy
     test -f "$scratch/changed-after-health"
+
+    clear_logs
+    marker=$scratch/changed-at-prompt
+    answer=$(printf 'staging\n.')
+    PROMPT_CHECKOUT=$marker reject 'The Git checkout changed during the dry run.' \
+        change_at_prompt "$marker" changed "${answer%.}" sh "$deploy" staging --yes
+    test -f "$marker"
+    no_deploy
+
+    marker=$scratch/untracked-at-prompt
+    UNTRACKED_MARKER=$marker reject 'The Git checkout changed during the dry run.' \
+        change_at_prompt "$marker" changed "${answer%.}" sh "$deploy" staging --yes
+    test -f "$marker"
+    no_deploy
 
     clear_logs
     HEALTH=frozen reject 'recover staging to continue' sh "$deploy" staging --yes --recover < /dev/null
@@ -425,6 +486,13 @@ bootstrap_cases() {
     reject 'type staging to continue' with_tty "${with_input%.}" sh "$bootstrap" staging --yes
     test ! -s "$WRANGLER_LOG"
 
+    cp "$config" "$scratch/bootstrap-config.json"
+    with_input=$(printf 'staging\nfixture-token\nfixture-secret\n.')
+    reject 'Worker configuration changed' change_at_prompt "$config" '{}' "${with_input%.}" \
+        sh "$bootstrap" staging --yes
+    test ! -s "$WRANGLER_LOG"
+    mv "$scratch/bootstrap-config.json" "$config"
+
     with_input=$(printf 'production\nfixture-token\nfixture-secret\n.')
     BUCKET_RESULT=exists with_tty "${with_input%.}" sh "$bootstrap" production --yes > result
     grep -F 'already exists' result
@@ -462,6 +530,18 @@ publish_keys_cases() {
     sh "$publish" staging "$candidate" > result 2>&1
     grep -F 'Use --yes' result
     printf 'production\n' | reject 'type staging to continue' sh "$publish" staging "$candidate" --yes
+    test ! -s "$WRANGLER_LOG"
+
+    answer=$(printf 'staging\n.')
+    reject 'keys.json changed while waiting for confirmation' \
+        change_at_prompt "$candidate" '{"serial":3}' "${answer%.}" sh "$publish" staging "$candidate" --yes
+    test ! -s "$WRANGLER_LOG"
+    printf '%s\n' '{"serial":2}' > "$candidate"
+
+    live=$scratch/live-list-at-prompt.json
+    printf '%s\n' '{"serial":1}' > "$live"
+    LIVE_KEYS=changing LIVE_KEYS_FILE=$live reject 'Live keys list changed while waiting for confirmation' \
+        change_at_prompt "$live" '{"serial":2}' "${answer%.}" sh "$publish" staging "$candidate" --yes
     test ! -s "$WRANGLER_LOG"
 
     printf 'staging\n' | VERIFY_KEYS_EXIT=3 LIVE_KEYS='{"serial":1}'         sh "$publish" staging "$candidate" --yes > result

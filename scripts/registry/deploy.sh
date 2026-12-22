@@ -118,15 +118,20 @@ else
     fi
 fi
 
-[ "$("$git_bin" -C "$repo" rev-parse HEAD)" = "$head" ] &&
-    [ "$("$git_bin" -C "$repo" branch --show-current)" = "$branch" ] ||
-    fail 'The Git checkout changed during the dry run.'
-tree_status=$("$git_bin" -C "$repo" status --porcelain --untracked-files=normal) || fail 'Could not recheck the Git tree.'
-[ -z "$tree_status" ] || fail 'Git tree is dirty.'
+recheck_checkout() {
+    [ "$("$git_bin" -C "$repo" rev-parse HEAD)" = "$head" ] &&
+        [ "$("$git_bin" -C "$repo" branch --show-current)" = "$branch" ] &&
+        tree_status=$("$git_bin" -C "$repo" status --porcelain --untracked-files=normal) &&
+        [ -z "$tree_status" ] ||
+        fail 'The Git checkout changed during the dry run.'
+}
+
+recheck_checkout
 phrase=$environment
 if [ "$recover" = true ]; then
     phrase="recover $environment"
 fi
 echo 'Git checkout is unchanged and clean.'
 confirm_environment "$phrase"
+recheck_checkout
 wrangler deploy --env "$environment"
