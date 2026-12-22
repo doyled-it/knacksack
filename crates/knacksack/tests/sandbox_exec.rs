@@ -372,6 +372,64 @@ mod macos {
     }
 
     #[test]
+    fn apple_shims_start_with_a_symlinked_developer_directory() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let clt = Path::new("/Library/Developer/CommandLineTools");
+        let shims = [("git", "git version "), ("python3", "Python 3.")];
+        if !shims
+            .iter()
+            .all(|(name, _)| clt.join("usr/bin").join(name).is_file())
+        {
+            eprintln!("Skipping Apple shim alias tests because Command Line Tools are unavailable");
+            return;
+        }
+
+        let root_link = fixture.data.join("developer-link");
+        let parent_link = fixture.data.join("developer-parent-link");
+        std::os::unix::fs::symlink(clt, &root_link).unwrap();
+        std::os::unix::fs::symlink(clt.parent().unwrap(), &parent_link).unwrap();
+        for developer_dir in [root_link, parent_link.join("CommandLineTools")] {
+            for (name, expected) in shims {
+                fixture
+                    .exec(&PowerTable::default())
+                    .env("DEVELOPER_DIR", &developer_dir)
+                    .args(["--", &format!("/usr/bin/{name}"), "--version"])
+                    .assert()
+                    .success()
+                    .stdout(contains(expected))
+                    .stderr("");
+            }
+        }
+    }
+
+    #[test]
+    fn apple_git_shim_runs_xcrun_through_developer_tool_symlinks() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let root = fixture.data.join("Developer");
+        let bin = root.join("Tools/bin");
+        let libexec = root.join("Tools/libexec");
+        fs::create_dir_all(root.join("usr")).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&libexec).unwrap();
+        fs::copy("/usr/bin/true", libexec.join("xcrun")).unwrap();
+        std::os::unix::fs::symlink(libexec.join("xcrun"), bin.join("xcrun")).unwrap();
+        std::os::unix::fs::symlink(&bin, root.join("usr/bin")).unwrap();
+
+        fixture
+            .exec(&PowerTable::default())
+            .env("DEVELOPER_DIR", &root)
+            .args(["--", "/usr/bin/git", "--version"])
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+    }
+
+    #[test]
     fn homebrew_python_starts_the_framework_app() {
         let Some(fixture) = Fixture::new() else {
             return;
