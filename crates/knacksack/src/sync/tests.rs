@@ -2722,19 +2722,20 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
         source.join("hooks/hooks.json"),
         json!({"hooks":{"PreToolUse":[{"hooks":[
             {"command":"\"${CLAUDE_PLUGIN_ROOT}/guard\" 'a b'"},
-            {"command":"/bin/echo plain"}
+            {"command":"/bin/echo plain"},
+            {"command":"/bin/cat '${user_config.key}' | /bin/cat"}
         ]}]}})
         .to_string(),
     )
     .unwrap();
     fs::write(
         source.join(".mcp.json"),
-        br#"{"stdio":{"command":"node","args":["server.js"]},"plain":{"command":"node"}}"#,
+        br#"{"stdio":{"command":"node","args":["server.js"]},"plain":{"command":"node"},"remote":{"type":"http","url":"https://example.org","headersHelper":"/bin/cat '${user_config.header}'"}}"#,
     )
     .unwrap();
     fs::write(
         source.join("ks.toml"),
-        "[hooks.'hooks/hooks.json:pre_tool_use:0:0']\n[mcp.stdio]\nenv = ['KEEP']\n",
+        "[hooks.'hooks/hooks.json:pre_tool_use:0:0']\n[hooks.'hooks/hooks.json:pre_tool_use:0:2']\n[mcp.stdio]\nenv = ['KEEP']\n[mcp.remote]\n",
     )
     .unwrap();
     let cache = root.join("cache");
@@ -2849,7 +2850,26 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
         .join("plugins/demo");
         (result, owner, generated)
     };
-    let (_, first, generated) = run(false);
+    let (report, first, generated) = run(false);
+    let warnings: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|warning| warning.headline.contains("without the sandbox"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", report.warnings);
+    assert!(warnings[0].headline.contains("demo"));
+    for id in ["hooks/hooks.json:pre_tool_use:0:2", "remote"] {
+        assert!(
+            warnings[0].causes.iter().any(|cause| cause.contains(id)),
+            "{warnings:?}"
+        );
+    }
+    assert!(
+        warnings[0]
+            .help
+            .iter()
+            .any(|help| help.contains("exec form"))
+    );
     let hook: Value =
         serde_json::from_slice(&fs::read(generated.join("hooks/hooks.json")).unwrap()).unwrap();
     let mcp: Value =

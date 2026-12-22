@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::{
     parts::{self, PartsError, View},
     state::rename,
-    types::{PackageKind, Parts},
+    types::{PackageKind, PartId, Parts},
 };
 use crate::ExitCode;
 use crate::checksum::{
@@ -76,12 +76,37 @@ pub struct BuildOutput {
     pub generated_checksum: Checksum,
     /// Parts in the completed plugin.
     pub parts: Parts,
+    /// Result of transforming commands in the generated copy.
+    pub rewrite: RewriteResult,
+}
+
+/// Declared commands that could not be wrapped during a build.
+#[derive(Debug, Default)]
+pub struct RewriteResult {
+    /// Parts kept as authored, with the reason each could not use the launcher.
+    pub unwrapped: Vec<UnwrappedPart>,
+}
+
+/// A part kept in its original form by the command rewriter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnwrappedPart {
+    /// The part's lock identity.
+    pub part: PartId,
+    /// The restriction that prevents wrapping this part.
+    pub reason: UnwrappedReason,
+}
+
+/// Reason a declared part keeps its original command.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnwrappedReason {
+    /// The agent cannot substitute user configuration in encoded shell text.
+    UserConfigInEncodedCommand,
 }
 
 /// A hook for transforming executable commands in the staged plugin.
 pub trait CommandRewrite {
     /// Rewrite commands in the directory using the supplied component IDs.
-    fn rewrite(&self, dir: &Path, parts: &Parts) -> Result<(), BuildError>;
+    fn rewrite(&self, dir: &Path, parts: &Parts) -> Result<RewriteResult, BuildError>;
 
     /// Apply the same transformation to the approved bytes for staged-copy verification.
     fn rewrite_entries(&self, _dir: &Path, _entries: &mut [Entry]) -> Result<(), BuildError> {
@@ -93,8 +118,8 @@ pub trait CommandRewrite {
 pub struct NoRewrite;
 
 impl CommandRewrite for NoRewrite {
-    fn rewrite(&self, _: &Path, _: &Parts) -> Result<(), BuildError> {
-        Ok(())
+    fn rewrite(&self, _: &Path, _: &Parts) -> Result<RewriteResult, BuildError> {
+        Ok(RewriteResult::default())
     }
 }
 
@@ -314,7 +339,7 @@ pub(super) fn build_retained(
             write_json(&path, json)?;
         }
     }
-    spec.rewrite.rewrite(&dir, &parts::parse(&dir)?)?;
+    let rewrite = spec.rewrite.rewrite(&dir, &parts::parse(&dir)?)?;
     let original_skill = if spec.kind == PackageKind::BareSkill {
         let original_skill = root_skill_file(&dir)?.ok_or_else(|| {
             BuildError::invalid(spec.tree, "a bare skill requires SKILL.md at its root")
@@ -368,6 +393,7 @@ pub(super) fn build_retained(
     Ok(BuildOutput {
         generated_checksum,
         parts,
+        rewrite,
     })
 }
 
