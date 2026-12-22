@@ -15,8 +15,10 @@ text = text.replace(home, "<home>")
 uuid = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 text = re.sub(r"^<home>/.*$", lambda match: uuid.sub("<id>", match[0]), text, flags=re.MULTILINE)
 if text.startswith("# Sandbox launch transcript\n"):
-    notes = re.findall(r"^Latency recording on .+ after waiting ten minutes for a load of 8 or lower\.$",
-                       text, flags=re.MULTILINE)
+    notes = re.findall(
+        r"^(?:Latency recording on .+ after waiting fifteen minutes for a load of 8 or lower\."
+        r"|The one-minute load on .+ stayed above 20 throughout that wait .+\.)$",
+        text, flags=re.MULTILINE)
     if notes:
         text = text.replace("<!-- diataxis: reference -->\n",
                             "<!-- diataxis: reference -->\n\n" + "\n".join(notes) + "\n", 1)

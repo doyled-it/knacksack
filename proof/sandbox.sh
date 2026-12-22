@@ -284,7 +284,31 @@ TOML
   endblock
 
   heading "$OS sandbox disabled"
-  run -g sync --no-sandbox --trust
+  if [ "$MODE" = real ]; then
+    launcher_state > "$SCRATCH/wrappers.before"
+    run -g sync --no-sandbox
+    expect_exit 0 "unattended sandbox switch deferred"
+    if grep -Fq 'Codex hook trust' "$SCRATCH/command.out"; then
+      check ok "unattended sync warned about Codex hook trust"
+    else
+      check bad "unattended sync warned about Codex hook trust"
+    fi
+    launcher_state > "$SCRATCH/wrappers.after"
+    if cmp -s "$SCRATCH/wrappers.before" "$SCRATCH/wrappers.after"; then
+      check ok "unattended sync kept both wrapped generations"
+    else
+      check bad "unattended sync kept both wrapped generations"
+    fi
+    record text "$PYTHON" -I "$PROOF_DIR/pty-answer.py" y "$KS" -g sync --no-sandbox
+    expect_exit 0 "accepted the sandbox switch"
+    if grep -Fq 'this hook needs a Codex trust grant' "$SCRATCH/command.out"; then
+      check ok "the sandbox switch reviewed the new Codex hook commands"
+    else
+      check bad "the sandbox switch reviewed the new Codex hook commands"
+    fi
+  else
+    run -g sync --no-sandbox --trust
+  fi
   launcher_state
   if [ "$OS" = Darwin ]; then run -g info --local proofkit; fi
   if [ "$MODE" = real ]; then
@@ -292,6 +316,16 @@ TOML
     agent_turn codex off
   fi
   endblock
+
+  if [ "$MODE" = real ] && [ "$OS" = Darwin ]; then
+    heading "$OS sandbox restored"
+    record text "$PYTHON" -I "$PROOF_DIR/pty-answer.py" y "$KS" -g sync
+    expect_exit 0 "accepted the switch back to wrapped hooks"
+    launcher_state
+    agent_turn claude hook
+    agent_turn codex hook
+    endblock
+  fi
 
   if [ "$MODE" = real ]; then
     heading "$OS fresh installation with sandbox disabled"

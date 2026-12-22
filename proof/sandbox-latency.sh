@@ -34,16 +34,21 @@ def uptime():
 def wait_for_load():
     print("Load before recording:", flush=True)
     load = uptime()
-    for minute in range(1, 11):
+    lowest = load
+    for minute in range(1, 16):
         if load <= 8:
             break
-        print(f"One-minute load is above 8. Waiting one minute ({minute}/10).", flush=True)
+        print(f"One-minute load is above 8. Waiting one minute ({minute}/15).", flush=True)
         time.sleep(60)
         load = uptime()
+        lowest = min(lowest, load)
     if load > 8:
         platform = "macOS" if sys.platform == "darwin" else "Linux"
         print(f"Latency recording on {platform} started at a one-minute load of "
-              f"{load:.2f} after waiting ten minutes for a load of 8 or lower.")
+              f"{load:.2f} after waiting fifteen minutes for a load of 8 or lower.")
+        if lowest > 20:
+            print(f"The one-minute load on {platform} stayed above 20 throughout that wait "
+                  f"(lowest observed load {lowest:.2f}).")
 
 def launch(command):
     start = time.monotonic_ns()

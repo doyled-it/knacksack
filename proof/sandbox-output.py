@@ -135,6 +135,7 @@ def wrappers(root):
     for owner in sorted(Path(root, "state", "agents").glob("*/global/owner.json")):
         agent = owner.parent.parent.name
         generation = json.loads(owner.read_text())["generation"]
+        print(f"{agent}: marketplace generation {generation}")
         market = owner.parent / f"marketplace-{generation}"
         for path in market.rglob("proofkit/hooks/hooks.json"):
             hooks = json.loads(path.read_text())["hooks"]
