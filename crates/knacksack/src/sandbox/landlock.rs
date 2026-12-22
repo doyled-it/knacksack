@@ -5,7 +5,7 @@ use std::{
     io::{self, Read},
     os::{
         fd::{AsFd, AsRawFd},
-        unix::ffi::OsStrExt,
+        unix::{ffi::OsStrExt, fs::PermissionsExt},
     },
     path::{Path, PathBuf},
 };
@@ -14,9 +14,15 @@ use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, PathBeneath, PathFd, PathFdError,
     Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
 };
-use rustix::process::{Pid, Signal, getppid, set_parent_process_death_signal};
+use rustix::{
+    fs::{CWD, Mode, OFlags, ResolveFlags, openat2},
+    process::{Pid, Signal, getppid, set_parent_process_death_signal},
+};
 
 use super::{elf, policy::Policy};
+
+#[cfg(test)]
+mod tests;
 
 /// Restrict the launcher before it replaces itself. An ordinary exec preserves the
 /// parent-death signal, so the launched part receives SIGTERM when its parent dies.
@@ -25,7 +31,12 @@ use super::{elf, policy::Policy};
 /// A declared host list leaves TCP unrestricted because Landlock matches ports
 /// without matching hosts. An empty list blocks TCP bind and connect on ABI 4+.
 /// UDP and pathname Unix sockets remain outside this policy.
-pub(super) fn apply(policy: &Policy, level: u8, parent: Option<Pid>) -> Result<(), String> {
+pub(super) fn apply(
+    policy: &Policy,
+    level: u8,
+    parent: Option<Pid>,
+    original: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     set_parent_process_death_signal(Some(Signal::TERM))
         .map_err(|error| format!("cannot set the parent-death signal: {error}"))?;
     if getppid() != parent {
@@ -83,9 +94,13 @@ pub(super) fn apply(policy: &Policy, level: u8, parent: Option<Pid>) -> Result<(
         rules = add(rules, path, write)?;
     }
     let mut interpreters = BTreeSet::new();
+    let mut original_interpreter = None;
     for path in &policy.exec {
         let fd = open_executable(path)?;
         if let Some(interpreter) = elf_interpreter(&fd) {
+            if Some(path.as_path()) == original {
+                original_interpreter = Some(interpreter.clone());
+            }
             interpreters.insert(interpreter);
         }
         rules = rules
@@ -93,11 +108,15 @@ pub(super) fn apply(policy: &Policy, level: u8, parent: Option<Pid>) -> Result<(
             .map_err(apply_error)?;
     }
     for path in interpreters {
-        if policy.exec.binary_search(&path).is_err() {
-            let fd = open_executable(&path)?;
+        if let Some(file) = open_interpreter(&path, &policy.write) {
             rules = rules
-                .add_rule(PathBeneath::new(fd, exec))
-                .map_err(apply_error)?;
+                .add_rule(PathBeneath::new(file, exec))
+                .map_err(|error| {
+                    format!(
+                        "cannot grant ELF interpreter {path:?}: {}",
+                        apply_error(error)
+                    )
+                })?;
         }
     }
 
@@ -108,7 +127,7 @@ pub(super) fn apply(policy: &Policy, level: u8, parent: Option<Pid>) -> Result<(
             "Landlock ABI {abi} did not enforce the launch policy"
         ));
     }
-    Ok(())
+    Ok(original_interpreter)
 }
 
 fn metadata(fd: &PathFd) -> Result<Metadata, String> {
@@ -121,7 +140,9 @@ fn metadata(fd: &PathFd) -> Result<Metadata, String> {
 fn open_executable(path: &Path) -> Result<PathFd, String> {
     let fd = PathFd::new(path).map_err(|error| error.to_string())?;
     if !metadata(&fd)?.is_file() {
-        return Err("a sandbox executable is not a regular file".into());
+        return Err(format!(
+            "a sandbox executable is not a regular file: {path:?}"
+        ));
     }
     Ok(fd)
 }
@@ -133,7 +154,38 @@ fn elf_interpreter(fd: &PathFd) -> Option<PathBuf> {
     file.take(elf::HEADER_LIMIT as u64)
         .read_to_end(&mut prefix)
         .ok()?;
-    Path::new(OsStr::from_bytes(elf::interpreter(&prefix)?))
-        .canonicalize()
-        .ok()
+    Some(PathBuf::from(OsStr::from_bytes(elf::interpreter(&prefix)?)))
+}
+
+fn open_interpreter(path: &Path, write: &[PathBuf]) -> Option<File> {
+    let is_writable = |path: &Path| write.iter().any(|root| path.starts_with(root));
+    if !path.is_absolute() || is_writable(path) {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    if is_writable(&canonical) {
+        return None;
+    }
+    // Open the canonical path without following any replacement symlinks.
+    // Inspect and grant the same descriptor, even if the path later changes.
+    let file = File::from(
+        openat2(
+            CWD,
+            &canonical,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
+        .ok()?,
+    );
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return None;
+    }
+    let mut prefix = Vec::new();
+    (&file)
+        .take(elf::HEADER_LIMIT as u64)
+        .read_to_end(&mut prefix)
+        .ok()?;
+    elf::is_loader(&prefix).then_some(file)
 }

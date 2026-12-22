@@ -208,9 +208,15 @@ mod unix {
                     program.escape_debug()
                 )
             };
-            landlock::apply(&policy, abi, parent).map_err(cannot_start)?;
+            let original = Path::new(&argv[0]).canonicalize().ok();
+            let interpreter =
+                landlock::apply(&policy, abi, parent, original.as_deref()).map_err(cannot_start)?;
             let error = command.exec();
-            Err(cannot_start(error.to_string()))
+            let detail = match interpreter {
+                Some(path) => format!("{error} (ELF interpreter {path:?})"),
+                None => error.to_string(),
+            };
+            Err(cannot_start(detail))
         }
     }
 
