@@ -3,12 +3,15 @@
 use std::{
     fs,
     future::Future,
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     pin::pin,
     process::{Command, Output},
     task::{Context, Poll, Waker},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::SigningKey;
 use knacksack_index::registry::{KeysFile, Timestamp};
 use registry_service::{
     config::ServiceConfig,
@@ -44,9 +47,17 @@ fn authorize(request: &OperatorRequest, action: &str, cfg: &ServiceConfig) -> bo
     result.is_ok()
 }
 
-fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_registry-tools"))
+fn command(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_registry-tools"));
+    command
         .current_dir(dir)
+        .env_remove("KS_REGISTRY_TOOLS_TEST_CLOCK");
+    command
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    command(dir)
+        .env("KS_REGISTRY_TOOLS_TEST_CLOCK", "1")
         .args(args)
         .output()
         .unwrap()
@@ -65,9 +76,71 @@ fn success(output: &Output) {
     );
 }
 
+fn rejected(output: &Output, message: &str) {
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(message),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn generate(dir: &Path, path: &Path, id: &str) -> Output {
+    run(
+        dir,
+        &["gen-key", "--id", id, "--out", path.to_str().unwrap()],
+    )
+}
+
+#[test]
+fn gen_key_writes_only_public_stdout_and_uses_private_modes() {
+    let dir = scratch();
+    let out = dir.path().join("keys");
+    let result = generate(dir.path(), &out, "root1");
+    success(&result);
+    let seed = fs::read_to_string(out.join("root1.seed")).unwrap();
+    let bytes: [u8; 32] = STANDARD.decode(seed.trim()).unwrap().try_into().unwrap();
+    let public = STANDARD.encode(SigningKey::from_bytes(&bytes).verifying_key().as_bytes());
+    no_seed(&result, seed.trim());
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout),
+        format!("root1 {public}\n")
+    );
+    assert!(result.stderr.is_empty());
+    assert_eq!(
+        fs::read_to_string(out.join("root1.pub")).unwrap(),
+        format!("ed25519-public:{public}\n")
+    );
+    assert_eq!(
+        fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(out.join("root1.seed"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    rejected(
+        &generate(dir.path(), &out, "root1"),
+        "a key file already exists",
+    );
+    assert_eq!(fs::read_to_string(out.join("root1.seed")).unwrap(), seed);
+    fs::copy(out.join("root1.seed"), out.join("existing.seed")).unwrap();
+    rejected(
+        &generate(dir.path(), &out, "existing"),
+        "a key file already exists",
+    );
+    assert!(!out.join("existing.pub").exists());
+    assert_eq!(fs::read_to_string(out.join("existing.seed")).unwrap(), seed);
+}
+
 #[test]
 fn gen_key_refuses_git_directories_gitfiles_and_canonical_paths() {
     let dir = scratch();
+    fs::create_dir(dir.path().join("neighbor")).unwrap();
     for name in ["git-directory", "git-file"] {
         let repo = dir.path().join(name);
         fs::create_dir(&repo).unwrap();
@@ -77,24 +150,43 @@ fn gen_key_refuses_git_directories_gitfiles_and_canonical_paths() {
             fs::write(repo.join(".git"), "gitdir: elsewhere\n").unwrap();
         }
         let alias = dir.path().join(format!("{name}-alias"));
-        std::os::unix::fs::symlink(&repo, &alias).unwrap();
-        let out = alias.join("secrets");
-        let output = run(
-            dir.path(),
-            &[
-                "gen-key",
-                "--kind",
-                "root",
-                "--id",
-                "root1",
-                "--out",
-                out.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(output.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Git work tree"));
-        assert!(!out.exists());
+        symlink(&repo, &alias).unwrap();
+        for out in [
+            repo.join("keys"),
+            alias.join("keys"),
+            dir.path().join("neighbor/..").join(name).join("keys"),
+        ] {
+            rejected(&generate(dir.path(), &out, "root1"), "Git work tree");
+            assert!(!out.exists());
+        }
     }
+}
+
+#[test]
+fn gen_key_refuses_bare_git_repositories() {
+    let dir = scratch();
+    let result = Command::new("git")
+        .current_dir(dir.path())
+        .args(["init", "--bare", "bare"])
+        .output()
+        .unwrap();
+    success(&result);
+    let out = dir.path().join("bare/keys");
+    rejected(&generate(dir.path(), &out, "root1"), "Git repository");
+    assert!(!out.exists());
+}
+
+#[test]
+fn gen_key_refuses_accessible_directories_and_path_like_ids() {
+    let dir = scratch();
+    let out = dir.path().join("keys");
+    fs::create_dir(&out).unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    rejected(&generate(dir.path(), &out, "root1"), "must be private");
+    for id in ["../root", "a/b", "a\\b"] {
+        rejected(&generate(dir.path(), dir.path(), id), "ASCII letters");
+    }
+    assert!(fs::read_dir(&out).unwrap().next().is_none());
 }
 
 fn sign(dir: &Path, expires: &str, online_end: &str) -> Output {
@@ -108,6 +200,7 @@ fn sign(dir: &Path, expires: &str, online_end: &str) -> Output {
             "root",
             "--serial",
             "1",
+            "--initial",
             "--expires-at",
             expires,
             "--now",
@@ -131,6 +224,8 @@ fn signs_and_verifies_key_lists_and_warns_with_less_than_twenty_one_days() {
     let signed = sign(dir.path(), EXPIRES, ONLINE_END);
     no_seed(&signed, &seed);
     success(&signed);
+    let summary = String::from_utf8_lossy(&signed.stdout);
+    assert!(summary.contains(EXPIRES) && summary.contains(ONLINE_END));
     let path = dir.path().join("keys.json");
     let bytes = fs::read_to_string(&path).unwrap();
     let keys = KeysFile::parse(&bytes).unwrap();
@@ -139,37 +234,49 @@ fn signs_and_verifies_key_lists_and_warns_with_less_than_twenty_one_days() {
         keys.signed_message().find("key=a,").unwrap()
             < keys.signed_message().find("key=z,").unwrap()
     );
-    let verify = |root: &str, now: &str| {
-        let result = run(
-            dir.path(),
-            &[
-                "verify-keys",
-                "--root",
-                &format!("{root}:{public}"),
-                "--file",
-                "keys.json",
-                "--now",
-                now,
-            ],
-        );
+    let verify = |root: &str, now: &str, extra: &[&str]| {
+        let mut args = vec![
+            "verify-keys",
+            "--root",
+            &public,
+            "--file",
+            "keys.json",
+            "--now",
+            now,
+        ];
+        let pin = format!("{root}:{public}");
+        args[2] = &pin;
+        args.extend(extra);
+        let result = run(dir.path(), &args);
         no_seed(&result, &seed);
         result
     };
-    let fresh = verify("root", "2026-06-09T00:00:00Z");
+    let fresh = verify("root", "2026-06-09T00:00:00Z", &[]);
     success(&fresh);
     assert!(String::from_utf8_lossy(&fresh.stdout).contains("21 days left"));
-    let warning = verify("root", "2026-06-09T00:00:01Z");
+    let warning = verify("root", "2026-06-09T00:00:01Z", &[]);
     assert_eq!(warning.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&warning.stderr).contains("warning"));
     assert_eq!(
-        verify("root", "2026-06-30T00:00:01Z").status.code(),
+        verify("root", "2026-06-30T00:00:01Z", &[]).status.code(),
         Some(1)
     );
-    assert_eq!(verify("other", NOW).status.code(), Some(1));
+    let expired_now = "2026-06-30T00:00:01Z";
+    let allowed = verify("root", expired_now, &["--allow-expired"]);
+    success(&allowed);
+    assert!(String::from_utf8_lossy(&allowed.stdout).contains("expired at"));
+    rejected(
+        &verify("other", expired_now, &["--allow-expired"]),
+        "no pinned root key",
+    );
+    assert_eq!(verify("other", NOW, &[]).status.code(), Some(1));
     let mut tampered: serde_json::Value = serde_json::from_str(&bytes).unwrap();
     tampered["serial"] = 2.into();
     fs::write(path, tampered.to_string()).unwrap();
-    assert_eq!(verify("root", NOW).status.code(), Some(1));
+    rejected(
+        &verify("root", expired_now, &["--allow-expired"]),
+        "invalid registry root signature",
+    );
 }
 
 #[test]
@@ -178,7 +285,11 @@ fn refuses_out_of_policy_expiry_without_writing_output() {
     let (seed, _) = fixture(dir.path(), "root", 11);
     fixture(dir.path(), "online", 12);
     fixture(dir.path(), "second", 13);
-    for (expires, online_end) in [("2026-07-20T00:00:01Z", ONLINE_END), (ONLINE_END, EXPIRES)] {
+    for (expires, online_end) in [
+        ("2026-06-30T00:00:01Z", ONLINE_END),
+        ("2026-04-30T23:59:59Z", ONLINE_END),
+        (EXPIRES, "2026-05-01T00:00:01Z"),
+    ] {
         let rejected = sign(dir.path(), expires, online_end);
         no_seed(&rejected, &seed);
         assert_eq!(rejected.status.code(), Some(1));
@@ -229,6 +340,16 @@ fn assembles_service_requests_enforcing_distinct_two_key_signatures() {
                 &fs::read_to_string(dir.path().join(seed_file)).unwrap(),
             );
             success(&result);
+            let review = String::from_utf8_lossy(&result.stderr);
+            for field in [
+                action,
+                "staging",
+                NOW,
+                "example",
+                "body SHA-256: 70ef7a5ecb5411ff9028c235134bfd72d90d027ad9a3f601582edd2360316fbe",
+            ] {
+                assert!(review.contains(field), "{review}");
+            }
         }
         for sig_count in [1, 2] {
             let out = dir.path().join("request.json");
@@ -306,4 +427,401 @@ fn config_fragments_use_service_and_client_formats() {
         pins["root_keys"][0]["public"].as_str(),
         Some(public.as_str())
     );
+}
+
+fn sign_one(
+    dir: &Path,
+    serial: &str,
+    public_file: &str,
+    not_before: &str,
+    serial_mode: &[&str],
+) -> Output {
+    let entry = format!("online:{public_file}:{not_before}:{ONLINE_END}");
+    let mut args = vec![
+        "sign-keys",
+        "--root-seed",
+        "root.seed",
+        "--root-id",
+        "root",
+        "--serial",
+        serial,
+        "--expires-at",
+        EXPIRES,
+        "--now",
+        NOW,
+        "--online",
+        &entry,
+        "--out",
+        "keys.json",
+    ];
+    args.extend(serial_mode);
+    run(dir, &args)
+}
+
+#[test]
+fn refuses_bare_or_mislabeled_seed_material_as_public_keys() {
+    let dir = scratch();
+    let (root_seed, _) = fixture(dir.path(), "root", 3);
+    for byte in 3..=10 {
+        let (seed, _) = fixture(dir.path(), "test", byte);
+        fs::copy(dir.path().join("test.seed"), dir.path().join("x.bak")).unwrap();
+        let result = sign_one(dir.path(), "1", "x.bak", NOW, &["--initial"]);
+        rejected(&result, "looks like a seed");
+        no_seed(&result, &seed);
+        assert!(!dir.path().join("keys.json").exists());
+    }
+    fs::copy(dir.path().join("test.pub"), dir.path().join("example.seed")).unwrap();
+    rejected(
+        &sign_one(dir.path(), "1", "example.seed", NOW, &["--initial"]),
+        "looks like a seed",
+    );
+    fs::write(
+        dir.path().join("root-mislabeled.pub"),
+        format!("ed25519-public:{root_seed}"),
+    )
+    .unwrap();
+    let result = sign_one(dir.path(), "1", "root-mislabeled.pub", NOW, &["--initial"]);
+    rejected(&result, "looks like a seed");
+    no_seed(&result, &root_seed);
+}
+
+#[test]
+fn enforces_the_online_start_boundary_and_hides_the_test_clock() {
+    let dir = scratch();
+    let (_, public) = fixture(dir.path(), "root", 11);
+    fixture(dir.path(), "online", 12);
+    for subcommand in ["sign-keys", "verify-keys"] {
+        let help = run(dir.path(), &[subcommand, "--help"]);
+        success(&help);
+        assert!(!String::from_utf8_lossy(&help.stdout).contains("--now"));
+    }
+    let rejected_start = sign_one(
+        dir.path(),
+        "1",
+        "online.pub",
+        "2026-01-01T00:05:01Z",
+        &["--initial"],
+    );
+    rejected(&rejected_start, "5 minutes");
+    success(&sign_one(
+        dir.path(),
+        "1",
+        "online.pub",
+        "2026-01-01T00:05:00Z",
+        &["--initial"],
+    ));
+    let output = command(dir.path())
+        .args([
+            "verify-keys",
+            "--file",
+            "keys.json",
+            "--root",
+            &format!("root:{public}"),
+            "--now",
+            NOW,
+        ])
+        .output()
+        .unwrap();
+    rejected(&output, "KS_REGISTRY_TOOLS_TEST_CLOCK=1");
+    let output = command(dir.path())
+        .args([
+            "sign-keys",
+            "--initial",
+            "--root-seed",
+            "root.seed",
+            "--root-id",
+            "root",
+            "--serial",
+            "1",
+            "--expires-at",
+            EXPIRES,
+            "--now",
+            NOW,
+            "--online",
+            &format!("online:online.pub:{NOW}:{ONLINE_END}"),
+            "--out",
+            "new.json",
+        ])
+        .output()
+        .unwrap();
+    rejected(&output, "KS_REGISTRY_TOOLS_TEST_CLOCK=1");
+}
+
+#[test]
+fn signs_only_initial_or_strictly_newer_verified_serials() {
+    let dir = scratch();
+    fixture(dir.path(), "root", 11);
+    fixture(dir.path(), "online", 12);
+    for serial in ["0", "2", "9007199254740992"] {
+        let output = sign_one(dir.path(), serial, "online.pub", NOW, &["--initial"]);
+        assert!(!output.status.success());
+        assert!(!dir.path().join("keys.json").exists());
+    }
+    assert!(
+        !sign_one(dir.path(), "1", "online.pub", NOW, &[])
+            .status
+            .success()
+    );
+    success(&sign_one(
+        dir.path(),
+        "1",
+        "online.pub",
+        NOW,
+        &["--initial"],
+    ));
+    let prior = dir.path().join("prior.json");
+    fs::rename(dir.path().join("keys.json"), &prior).unwrap();
+    for serial in ["0", "1", "9007199254740992"] {
+        assert!(
+            !sign_one(
+                dir.path(),
+                serial,
+                "online.pub",
+                NOW,
+                &["--current", "prior.json"]
+            )
+            .status
+            .success()
+        );
+    }
+    success(&sign_one(
+        dir.path(),
+        "9007199254740991",
+        "online.pub",
+        NOW,
+        &["--current", "prior.json"],
+    ));
+    fs::remove_file(dir.path().join("keys.json")).unwrap();
+    let (_, old_public) = fixture(dir.path(), "old", 11);
+    fixture(dir.path(), "root", 19);
+    rejected(
+        &sign_one(
+            dir.path(),
+            "2",
+            "online.pub",
+            NOW,
+            &["--current", "prior.json"],
+        ),
+        "invalid registry root signature",
+    );
+    let pin = format!("root:{old_public}");
+    rejected(
+        &sign_one(
+            dir.path(),
+            "2",
+            "online.pub",
+            NOW,
+            &["--current", "prior.json", "--root", &pin],
+        ),
+        "conflicts",
+    );
+}
+
+#[test]
+fn advances_the_serial_during_rotation_with_an_explicit_old_root_pin() {
+    let dir = scratch();
+    let (_, old_public) = fixture(dir.path(), "root", 11);
+    let (_, new_public) = fixture(dir.path(), "next", 12);
+    fixture(dir.path(), "online", 13);
+    success(&sign_one(
+        dir.path(),
+        "1",
+        "online.pub",
+        NOW,
+        &["--initial"],
+    ));
+    let args = [
+        "sign-keys",
+        "--current",
+        "keys.json",
+        "--root-seed",
+        "next.seed",
+        "--root-id",
+        "next",
+        "--serial",
+        "2",
+        "--expires-at",
+        EXPIRES,
+        "--now",
+        NOW,
+        "--online",
+        &format!("online:online.pub:{NOW}:{ONLINE_END}"),
+        "--out",
+        "rotated.json",
+    ];
+    rejected(&run(dir.path(), &args), "no pinned root key");
+    let mut pinned = args.to_vec();
+    let old_pin = format!("root:{old_public}");
+    pinned.extend(["--root", &old_pin]);
+    success(&run(dir.path(), &pinned));
+    success(&run(
+        dir.path(),
+        &[
+            "verify-keys",
+            "--file",
+            "rotated.json",
+            "--now",
+            NOW,
+            "--root",
+            &format!("next:{new_public}"),
+        ],
+    ));
+}
+
+fn operator_sign(dir: &Path, seed: &str, id: &str, action: &str, nonce: &str) -> Output {
+    run(
+        dir,
+        &[
+            "operator-sign",
+            "--seed",
+            seed,
+            "--key-id",
+            id,
+            "--deployment-id",
+            "staging",
+            "--action",
+            action,
+            "--issued-at",
+            NOW,
+            "--nonce",
+            nonce,
+            "--body",
+            "body.json",
+            "--out",
+            &format!("{id}.json"),
+        ],
+    )
+}
+
+#[test]
+fn operator_sign_refuses_unsafe_seed_files_and_invalid_envelopes() {
+    let dir = scratch();
+    let (seed, _) = fixture(dir.path(), "one", 7);
+    fs::write(dir.path().join("body.json"), "{}").unwrap();
+    let path = dir.path().join("one.seed");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let output = operator_sign(dir.path(), "one.seed", "one", "transfer", "nonce");
+    rejected(&output, "must be private");
+    no_seed(&output, &seed);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&path, dir.path().join("alias.seed")).unwrap();
+    rejected(
+        &operator_sign(dir.path(), "alias.seed", "one", "transfer", "nonce"),
+        "regular file",
+    );
+    rejected(
+        &operator_sign(dir.path(), "one.seed", "one", "unknown", "nonce"),
+        "unsupported operator action",
+    );
+    rejected(
+        &operator_sign(dir.path(), "one.seed", "one", "transfer", "x/y"),
+        "invalid operator nonce",
+    );
+    assert!(!dir.path().join("one.json").exists());
+}
+
+#[test]
+fn operator_assembly_checks_encoding_signatures_and_distinct_keys() {
+    let dir = scratch();
+    fixture(dir.path(), "one", 7);
+    fixture(dir.path(), "two", 8);
+    fs::write(dir.path().join("body.json"), "{}").unwrap();
+    success(&operator_sign(
+        dir.path(),
+        "one.seed",
+        "one",
+        "transfer",
+        "nonce",
+    ));
+    success(&operator_sign(
+        dir.path(),
+        "one.seed",
+        "alias",
+        "transfer",
+        "nonce",
+    ));
+    success(&operator_sign(
+        dir.path(),
+        "two.seed",
+        "two",
+        "transfer",
+        "nonce",
+    ));
+    fs::write(
+        dir.path().join("broken.json"),
+        r#"{"key_id":"broken","value":"YWJj"}"#,
+    )
+    .unwrap();
+    let assemble = |extra: &[&str]| {
+        let mut args = vec![
+            "operator-assemble",
+            "--action",
+            "transfer",
+            "--issued-at",
+            NOW,
+            "--nonce",
+            "nonce",
+            "--body",
+            "body.json",
+            "--sig",
+            "one.json",
+            "--out",
+            "request.json",
+        ];
+        args.extend(extra);
+        run(dir.path(), &args)
+    };
+    rejected(
+        &assemble(&["--sig", "one.json"]),
+        "duplicate operator signature key id",
+    );
+    rejected(
+        &assemble(&["--sig", "broken.json"]),
+        "invalid operator signature encoding",
+    );
+    rejected(
+        &assemble(&["--operator-key", "one:one.pub"]),
+        "--deployment-id",
+    );
+    rejected(
+        &assemble(&[
+            "--deployment-id",
+            "production",
+            "--operator-key",
+            "one:one.pub",
+        ]),
+        "invalid operator signature",
+    );
+    rejected(
+        &assemble(&[
+            "--deployment-id",
+            "staging",
+            "--operator-key",
+            "one:two.pub",
+        ]),
+        "invalid operator signature",
+    );
+    rejected(
+        &assemble(&[
+            "--deployment-id",
+            "staging",
+            "--operator-key",
+            "one:one.pub",
+            "--sig",
+            "alias.json",
+            "--operator-key",
+            "alias:one.pub",
+        ]),
+        "repeated operator public key",
+    );
+    success(&assemble(&[
+        "--deployment-id",
+        "staging",
+        "--operator-key",
+        "one:one.pub",
+        "--sig",
+        "two.json",
+        "--operator-key",
+        "two:two.pub",
+    ]));
 }

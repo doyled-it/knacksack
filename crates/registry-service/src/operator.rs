@@ -35,13 +35,17 @@ pub struct OperatorSignature {
 impl OperatorRequest {
     pub fn signed_message(&self, deployment_id: &str) -> String {
         format!(
-            "knacksack-operator-v1\n{}\n{}\n{}\n{}\n{:x}\n",
+            "knacksack-operator-v1\n{}\n{}\n{}\n{}\n{}\n",
             deployment_id,
             self.action,
             self.issued_at,
             self.nonce,
-            Sha256::digest(self.body.as_bytes())
+            self.body_sha256()
         )
+    }
+
+    pub fn body_sha256(&self) -> String {
+        format!("{:x}", Sha256::digest(self.body.as_bytes()))
     }
 }
 

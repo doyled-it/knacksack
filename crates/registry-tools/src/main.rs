@@ -2,6 +2,7 @@ mod key_files;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    env,
     error::Error,
     fs,
     path::{Path, PathBuf},
@@ -11,16 +12,20 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use ed25519_dalek::Signer;
-use knacksack_index::registry::{KeysFile, OnlineKey, Timestamp, decode_public_key};
+use ed25519_dalek::{Signer, VerifyingKey};
+use knacksack_index::registry::{
+    KeysFile, OnlineKey, Timestamp, decode_public_key, verifies_signature,
+};
 use registry_service::operator::{
     OperatorRequest, OperatorSignature, supported_action, valid_nonce,
 };
 use serde_json::json;
+use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const DAY: i64 = 86_400;
+const MAX_SERIAL: u64 = 9_007_199_254_740_991;
 
 #[derive(Parser)]
 #[command(about = "Generate and sign registry keys and operator requests offline")]
@@ -33,38 +38,24 @@ struct Cli {
 enum Command {
     /// Generate a private seed and its public key.
     GenKey {
-        #[arg(long, value_enum)]
-        kind: KeyKind,
         #[arg(long, value_parser = key_id)]
         id: String,
         #[arg(long)]
         out: PathBuf,
     },
     /// Sign a new keys.json with an offline root seed.
-    SignKeys {
-        #[arg(long)]
-        root_seed: PathBuf,
-        #[arg(long, value_parser = key_id)]
-        root_id: String,
-        #[arg(long)]
-        serial: u64,
-        #[arg(long)]
-        expires_at: Timestamp,
-        #[arg(long, required = true, value_name = "ID:PUBFILE:NOT_BEFORE:NOT_AFTER")]
-        online: Vec<String>,
-        #[arg(long)]
-        out: PathBuf,
-        #[arg(long)]
-        now: Option<Timestamp>,
-    },
+    SignKeys(SignKeysArgs),
     /// Verify keys.json against explicit pinned roots.
     VerifyKeys {
         #[arg(long, required = true, value_name = "ID:PUBLIC_BASE64")]
         root: Vec<String>,
         #[arg(long)]
         file: PathBuf,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         now: Option<Timestamp>,
+        /// Verify an expired list for recovery.
+        #[arg(long)]
+        allow_expired: bool,
     },
     /// Sign the exact operator action and body for one deployment.
     OperatorSign {
@@ -83,6 +74,10 @@ enum Command {
         request: RequestArgs,
         #[arg(long, required = true)]
         sig: Vec<PathBuf>,
+        #[arg(long, requires = "deployment_id", value_name = "ID:PUBFILE")]
+        operator_key: Vec<String>,
+        #[arg(long, value_parser = key_id)]
+        deployment_id: Option<String>,
     },
     /// Print separate service configuration and client pin fragments.
     ConfigFragment {
@@ -109,11 +104,38 @@ enum Command {
     },
 }
 
-#[derive(Clone, ValueEnum)]
-enum KeyKind {
-    Root,
-    Online,
-    Operator,
+#[derive(Args)]
+struct SignKeysArgs {
+    #[arg(long)]
+    root_seed: PathBuf,
+    #[arg(long, value_parser = key_id)]
+    root_id: String,
+    #[arg(long)]
+    serial: u64,
+    #[arg(long)]
+    expires_at: Timestamp,
+    #[arg(long, required = true, value_name = "ID:PUBFILE:NOT_BEFORE:NOT_AFTER")]
+    online: Vec<String>,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long, hide = true)]
+    now: Option<Timestamp>,
+    #[command(flatten)]
+    serial_base: SerialBase,
+    /// Additional pinned root for verifying the current list during root rotation.
+    #[arg(long, requires = "current", value_name = "ID:PUBLIC_BASE64")]
+    root: Vec<String>,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct SerialBase {
+    /// Start a new registry key list at serial 1.
+    #[arg(long)]
+    initial: bool,
+    /// Verify the current list and advance its serial.
+    #[arg(long)]
+    current: Option<PathBuf>,
 }
 
 #[derive(Clone, ValueEnum)]
@@ -171,37 +193,22 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<u8> {
     match command {
-        Command::GenKey {
-            kind: _kind,
-            id,
-            out,
-        } => {
+        Command::GenKey { id, out } => {
             let directory = key_files::check_directory(&out)?;
             key_files::create_directory(&directory)?;
             let directory = key_files::check_directory(&directory)?;
             let public = key_files::write_key_pair(&directory, &id)?;
             println!("{id} {public}");
         }
-        Command::SignKeys {
-            root_seed,
-            root_id,
-            serial,
-            expires_at,
-            online,
-            out,
+        Command::SignKeys(args) => sign_keys(args)?,
+        Command::VerifyKeys {
+            root,
+            file,
             now,
+            allow_expired,
         } => {
-            sign_keys(
-                &root_seed,
-                &root_id,
-                serial,
-                expires_at,
-                &online,
-                &out,
-                clock(now)?,
-            )?;
+            return verify_keys(&root, &file, clock(now)?, allow_expired);
         }
-        Command::VerifyKeys { root, file, now } => return verify_keys(&root, &file, clock(now)?),
         Command::OperatorSign {
             seed,
             key_id,
@@ -215,28 +222,21 @@ fn run(command: Command) -> Result<u8> {
                     .to_bytes(),
             );
             write_json(&out, &json!(OperatorSignature { key_id, value }))?;
+            eprintln!(
+                "Action: {}\nDeployment ID: {deployment_id}\nIssued at: {}\nNonce: {}\nbody SHA-256: {}",
+                request.action,
+                request.issued_at,
+                request.nonce,
+                request.body_sha256()
+            );
         }
-        Command::OperatorAssemble { request, sig } => {
-            let (mut request, out) = request.envelope()?;
-            let mut ids = BTreeSet::new();
-            for path in sig {
-                let signature: OperatorSignature =
-                    serde_json::from_str(&fs::read_to_string(path)?)?;
-                key_id(&signature.key_id)?;
-                if !ids.insert(signature.key_id.clone()) {
-                    return Err("duplicate operator signature key id".into());
-                }
-                if STANDARD
-                    .decode(&signature.value)
-                    .ok()
-                    .filter(|bytes| bytes.len() == 64)
-                    .is_none()
-                {
-                    return Err("invalid operator signature encoding".into());
-                }
-                request.signatures.push(signature);
-            }
-            write_json(&out, &json!(request))?;
+        Command::OperatorAssemble {
+            request,
+            sig,
+            operator_key,
+            deployment_id,
+        } => {
+            assemble(request, &sig, &operator_key, deployment_id.as_deref())?;
         }
         Command::ConfigFragment {
             env,
@@ -251,7 +251,7 @@ fn run(command: Command) -> Result<u8> {
         }
         Command::CheckKeyPair { seed, public } => {
             let key = key_files::read_seed(&seed)?;
-            if read_public(&public)? != STANDARD.encode(key.verifying_key().as_bytes()) {
+            if read_public(&public, None)? != STANDARD.encode(key.verifying_key().as_bytes()) {
                 return Err("existing public key does not match the private seed".into());
             }
         }
@@ -278,7 +278,7 @@ fn pair(value: &str) -> Result<(String, &str)> {
     Ok((key_id(id)?, tail))
 }
 
-fn online_key(value: &str) -> Result<OnlineKey> {
+fn online_key(value: &str, root_seed: &str) -> Result<OnlineKey> {
     let (key_id, rest) = pair(value)?;
     // UTC timestamps each have 20 bytes and contain colons themselves.
     let (file, times) = rest
@@ -297,25 +297,36 @@ fn online_key(value: &str) -> Result<OnlineKey> {
         .ok_or("expected ':' before not_after")?;
     Ok(OnlineKey {
         key_id,
-        public: read_public(Path::new(file))?,
+        public: read_public(Path::new(file), Some(root_seed))?,
         not_before: not_before.parse()?,
         not_after: not_after.parse()?,
     })
 }
 
-fn read_public(path: &Path) -> Result<String> {
+fn read_public(path: &Path, root_seed: Option<&str>) -> Result<String> {
+    const SEED_LIKE: &str = "the file looks like a seed; use a tagged ed25519-public file";
     if path.extension().is_some_and(|ext| ext == "seed") {
-        return Err("expected a public key file".into());
+        return Err(SEED_LIKE.into());
     }
-    let value = fs::read_to_string(path)?.trim().to_owned();
-    if decode_public_key(&value).is_none() {
+    let text = Zeroizing::new(fs::read_to_string(path)?);
+    let value = text
+        .trim()
+        .strip_prefix(key_files::PUBLIC_PREFIX)
+        .ok_or(SEED_LIKE)?;
+    if root_seed == Some(value) {
+        return Err(SEED_LIKE.into());
+    }
+    if decode_public_key(value).is_none() {
         return Err("invalid public key file".into());
     }
-    Ok(value)
+    Ok(value.to_owned())
 }
 
 fn clock(now: Option<Timestamp>) -> Result<Timestamp> {
     if let Some(now) = now {
+        if env::var_os("KS_REGISTRY_TOOLS_TEST_CLOCK").as_deref() != Some("1".as_ref()) {
+            return Err("--now requires KS_REGISTRY_TOOLS_TEST_CLOCK=1".into());
+        }
         return Ok(now);
     }
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -323,43 +334,80 @@ fn clock(now: Option<Timestamp>) -> Result<Timestamp> {
         .ok_or_else(|| "invalid system time".into())
 }
 
-fn sign_keys(
-    root_seed: &Path,
-    root_id: &str,
-    serial: u64,
-    expires_at: Timestamp,
-    online: &[String],
-    out: &Path,
-    now: Timestamp,
-) -> Result<()> {
-    let seconds_left = expires_at.unix_seconds() - now.unix_seconds();
-    if !(1..=200 * DAY).contains(&seconds_left) {
-        return Err("keys.json expiry must be in the future and at most 200 days away".into());
+fn sign_keys(args: SignKeysArgs) -> Result<()> {
+    let now = clock(args.now)?;
+    let seconds_left = args.expires_at.unix_seconds() - now.unix_seconds();
+    if !(1..=180 * DAY).contains(&seconds_left) {
+        return Err("keys.json expiry must be in the future and at most 180 days away".into());
     }
-    let mut keys = online
+    let root = key_files::read_seed(&args.root_seed)?;
+    check_serial(&args, root.verifying_key(), now)?;
+    let root_seed = Zeroizing::new(STANDARD.encode(root.as_bytes()));
+    let mut keys = args
+        .online
         .iter()
-        .map(|value| online_key(value))
+        .map(|value| online_key(value, &root_seed))
         .collect::<Result<Vec<_>>>()?;
-    if keys.iter().any(|key| key.not_after > expires_at) {
-        return Err("an online key expires after keys.json".into());
+    for key in &keys {
+        if key.not_after > args.expires_at {
+            return Err("an online key expires after keys.json".into());
+        }
+        if key.not_after.unix_seconds() - key.not_before.unix_seconds() > 120 * DAY {
+            return Err("an online key window exceeds 120 days".into());
+        }
+        if key.not_before.unix_seconds() - now.unix_seconds() > 300 {
+            return Err("an online key starts more than 5 minutes in the future".into());
+        }
     }
     keys.sort_by(|left, right| left.key_id.cmp(&right.key_id));
     let mut file = json!({
         "v": 1,
-        "serial": serial,
-        "expires_at": expires_at,
+        "serial": args.serial,
+        "expires_at": args.expires_at,
         "keys": keys,
-        "signature": { "key_id": root_id, "value": "" },
+        "signature": { "key_id": args.root_id, "value": "" },
     });
     let unsigned = KeysFile::parse(&file.to_string())?;
-    let root = key_files::read_seed(root_seed)?;
     file["signature"]["value"] = STANDARD
         .encode(root.sign(unsigned.signed_message().as_bytes()).to_bytes())
         .into();
-    write_json(out, &file)
+    write_json(&args.out, &file)?;
+    println!("keys.json expires at {}", args.expires_at);
+    for key in &keys {
+        println!("Online key {} expires at {}", key.key_id, key.not_after);
+    }
+    Ok(())
 }
 
-fn verify_keys(roots: &[String], file: &Path, now: Timestamp) -> Result<u8> {
+fn check_serial(args: &SignKeysArgs, root: VerifyingKey, now: Timestamp) -> Result<()> {
+    if !(1..=MAX_SERIAL).contains(&args.serial) {
+        return Err("serial must be between 1 and 9007199254740991".into());
+    }
+    if let Some(path) = &args.serial_base.current {
+        let mut pins = parse_roots(&args.root)?;
+        if pins
+            .insert(args.root_id.clone(), root)
+            .is_some_and(|previous| previous != root)
+        {
+            return Err("the supplied root pin conflicts with the signing root id".into());
+        }
+        let current = KeysFile::parse(&fs::read_to_string(path)?)?;
+        // An expired signed list still establishes the serial to advance.
+        current.verify(
+            pins.get(&current.signature.key_id),
+            now.min(current.expires_at),
+            None,
+        )?;
+        if args.serial <= current.serial {
+            return Err("the new serial must exceed the verified current serial".into());
+        }
+    } else if args.serial != 1 {
+        return Err("the initial list must use serial 1".into());
+    }
+    Ok(())
+}
+
+fn parse_roots(roots: &[String]) -> Result<BTreeMap<String, VerifyingKey>> {
     let mut pins = BTreeMap::new();
     for root in roots {
         let (id, public) = pair(root)?;
@@ -368,8 +416,23 @@ fn verify_keys(roots: &[String], file: &Path, now: Timestamp) -> Result<u8> {
             return Err("duplicate pinned root key id".into());
         }
     }
+    Ok(pins)
+}
+
+fn verify_keys(roots: &[String], file: &Path, now: Timestamp, allow_expired: bool) -> Result<u8> {
+    let pins = parse_roots(roots)?;
     let keys = KeysFile::parse(&fs::read_to_string(file)?)?;
-    keys.verify(pins.get(&keys.signature.key_id), now, None)?;
+    // Use the shared verifier, relaxing its clock only for the explicit recovery path.
+    let verify_at = if allow_expired {
+        now.min(keys.expires_at)
+    } else {
+        now
+    };
+    keys.verify(pins.get(&keys.signature.key_id), verify_at, None)?;
+    if now > keys.expires_at {
+        println!("keys.json expired at {}", keys.expires_at);
+        return Ok(0);
+    }
     let days = (keys.expires_at.unix_seconds() - now.unix_seconds()) / DAY;
     println!("{days} days left until keys.json expires");
     if days < 21 {
@@ -379,6 +442,67 @@ fn verify_keys(roots: &[String], file: &Path, now: Timestamp) -> Result<u8> {
     Ok(0)
 }
 
+fn assemble(
+    args: RequestArgs,
+    paths: &[PathBuf],
+    operator_keys: &[String],
+    deployment: Option<&str>,
+) -> Result<()> {
+    let (mut request, out) = args.envelope()?;
+    let mut ids = BTreeSet::new();
+    for path in paths {
+        let signature: OperatorSignature = serde_json::from_str(&fs::read_to_string(path)?)?;
+        key_id(&signature.key_id)?;
+        if !ids.insert(signature.key_id.clone()) {
+            return Err("duplicate operator signature key id".into());
+        }
+        if STANDARD
+            .decode(&signature.value)
+            .ok()
+            .filter(|bytes| bytes.len() == 64)
+            .is_none()
+        {
+            return Err("invalid operator signature encoding".into());
+        }
+        request.signatures.push(signature);
+    }
+    if !operator_keys.is_empty() {
+        let deployment = deployment.ok_or("--operator-key requires --deployment-id")?;
+        verify_operator_signatures(&request, operator_keys, deployment)?;
+    }
+    write_json(&out, &json!(request))
+}
+
+fn verify_operator_signatures(
+    request: &OperatorRequest,
+    specs: &[String],
+    deployment: &str,
+) -> Result<()> {
+    let mut pins = BTreeMap::new();
+    let mut distinct = BTreeSet::new();
+    for spec in specs {
+        let (id, path) = pair(spec)?;
+        let public = read_public(Path::new(path), None)?;
+        if !distinct.insert(public.clone()) {
+            return Err("repeated operator public key".into());
+        }
+        let key = decode_public_key(&public).ok_or("invalid operator public key")?;
+        if pins.insert(id, key).is_some() {
+            return Err("duplicate operator public key id".into());
+        }
+    }
+    let message = request.signed_message(deployment);
+    for signature in &request.signatures {
+        let key = pins
+            .get(&signature.key_id)
+            .ok_or("no public key for the operator signature")?;
+        if !verifies_signature(key, &signature.value, &message) {
+            return Err("invalid operator signature".into());
+        }
+    }
+    Ok(())
+}
+
 fn config_fragment(
     env: &Environment,
     root: &str,
@@ -386,12 +510,12 @@ fn config_fragment(
     deployment: &str,
 ) -> Result<()> {
     let (root_id, path) = pair(root)?;
-    let root = read_public(Path::new(path))?;
+    let root = read_public(Path::new(path), None)?;
     let mut distinct = BTreeSet::from([root.clone()]);
     let mut operator_keys = BTreeMap::new();
     for operator in operators {
         let (id, path) = pair(operator)?;
-        let public = read_public(Path::new(path))?;
+        let public = read_public(Path::new(path), None)?;
         if id == root_id
             || !distinct.insert(public.clone())
             || operator_keys.insert(id, public).is_some()

@@ -2,10 +2,14 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
+use zeroize::Zeroizing;
+
+pub const PUBLIC_PREFIX: &str = "ed25519-public:";
 
 pub fn check_directory(directory: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(directory)?;
@@ -31,6 +35,20 @@ pub fn check_directory(directory: &Path) -> io::Result<PathBuf> {
     reject_git_ancestors(&resolved)?;
     if !resolved.is_dir() {
         return Err(io::Error::other("the key path must be a directory"));
+    }
+    if let Ok(output) = Command::new("git")
+        .current_dir(&resolved)
+        .args(["rev-parse", "--is-inside-work-tree", "--is-bare-repository"])
+        .output()
+        && output.status.success()
+        && output
+            .stdout
+            .split(|&byte| byte == b'\n')
+            .any(|line| line == b"true")
+    {
+        return Err(io::Error::other(
+            "the key directory is inside a Git repository",
+        ));
     }
     if missing.is_empty() {
         require_private(&resolved)?;
@@ -89,9 +107,9 @@ pub fn read_seed(path: &Path) -> io::Result<SigningKey> {
         return Err(io::Error::other("the seed must be a regular file"));
     }
     require_private(path)?;
-    let text = fs::read_to_string(path)?;
-    let mut seed = [0; 32];
-    if STANDARD.decode_slice(text.trim(), &mut seed).ok() != Some(seed.len()) {
+    let text = Zeroizing::new(fs::read_to_string(path)?);
+    let mut seed = Zeroizing::new([0; 32]);
+    if STANDARD.decode_slice(text.trim(), seed.as_mut()).ok() != Some(seed.len()) {
         return Err(io::Error::other("invalid Ed25519 seed file"));
     }
     Ok(SigningKey::from_bytes(&seed))
@@ -135,15 +153,16 @@ pub fn write_key_pair(directory: &Path, id: &str) -> io::Result<String> {
         }
     }
 
-    let mut seed = [0; 32];
-    getrandom::getrandom(&mut seed)
+    let mut seed = Zeroizing::new([0; 32]);
+    getrandom::getrandom(seed.as_mut())
         .map_err(|_| io::Error::other("OS randomness is unavailable"))?;
     let signing_key = SigningKey::from_bytes(&seed);
     let public = STANDARD.encode(signing_key.verifying_key().as_bytes());
 
-    let seed = pending(&seed_path, &STANDARD.encode(signing_key.to_bytes()))?;
-    let public_file = pending(&public_path, &public)?;
-    seed.persist_noclobber(&seed_path)?;
+    let encoded_seed = Zeroizing::new(STANDARD.encode(signing_key.as_bytes()));
+    let seed_file = pending(&seed_path, &encoded_seed)?;
+    let public_file = pending(&public_path, &format!("{PUBLIC_PREFIX}{public}"))?;
+    seed_file.persist_noclobber(&seed_path)?;
     if let Err(error) = public_file.persist_noclobber(&public_path) {
         fs::remove_file(seed_path)?;
         return Err(error.into());
@@ -160,12 +179,19 @@ mod tests {
 
     #[test]
     fn key_pair_is_private_and_never_overwrites_either_file() {
-        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        fs::create_dir_all(&target).unwrap();
-        let directory = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(target)
-            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        assert!(
+            directory
+                .path()
+                .canonicalize()
+                .unwrap()
+                .ancestors()
+                .all(|path| {
+                    fs::symlink_metadata(path.join(".git"))
+                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                })
+        );
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let path = directory.path();
         let public = write_key_pair(path, "example").unwrap();
         let seed_path = path.join("example.seed");
@@ -181,7 +207,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(path.join("example.pub")).unwrap().trim(),
-            public
+            format!("{PUBLIC_PREFIX}{public}")
         );
         assert!(write_key_pair(path, "example").is_err());
         assert_eq!(fs::read_to_string(seed_path).unwrap(), seed);
