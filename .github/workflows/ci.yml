@@ -183,3 +183,4 @@ jobs:
         run: |
           scripts/test-package.sh
           scripts/test-formula.sh
+          scripts/test-check-pinned-roots.sh
