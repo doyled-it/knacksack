@@ -581,6 +581,7 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     const PLATFORMS: &str = "/Applications/Xcode_26.6.app/Contents/Developer/Platforms";
     const TOOLCHAINS: &str = "/Applications/Xcode_26.6.app/Contents/Developer/Toolchains";
     const INFO: &str = "/Applications/Xcode_26.6.app/Contents/Info.plist";
+    const VERSION: &str = "/Applications/Xcode_26.6.app/Contents/version.plist";
     const LICENSE: &str = "/Applications/Xcode_26.6.app/Contents/Resources/LicenseInfo.plist";
     const PREFS: &str = "/Library/Preferences/com.apple.dt.Xcode.plist";
 
@@ -653,7 +654,7 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
             .iter()
             .any(|(name, path)| name.starts_with('C') && path == ROOT)
     );
-    for path in [LIB, INFO, LICENSE, PREFS] {
+    for path in [LIB, INFO, VERSION, LICENSE, PREFS] {
         let (parameter, _) = profile
             .params
             .iter()

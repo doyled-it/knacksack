@@ -392,6 +392,18 @@ mod macos {
                 "git"
             };
             let sdk = root.join("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+            probe(
+                "/bin/ls",
+                &[os("-ldO"), os("/Applications/Xcode.app")],
+                |_| true,
+                1,
+            );
+            probe(
+                "/usr/bin/readlink",
+                &[os("/Applications/Xcode.app")],
+                |_| true,
+                1,
+            );
             let build = fixture
                 .exec(&PowerTable {
                     exec: vec![name.into()],
@@ -405,6 +417,23 @@ mod macos {
                 .args(["-find", name])
                 .output();
             eprintln!("Sandboxed xcodebuild -find {name}: {build:?}");
+            for script in [
+                "exec \"$0\" -sdk \"$1\" -find \"$2\"",
+                "exec \"$0\" -sdk \"$1\" -find \"$2\" 2>/dev/null",
+            ] {
+                let build = fixture
+                    .exec(&PowerTable {
+                        exec: vec![name.into()],
+                        ..PowerTable::default()
+                    })
+                    .env("DEVELOPER_DIR", root)
+                    .args(["--", "/bin/sh", "-c", script])
+                    .arg(&xcodebuild)
+                    .arg(&sdk)
+                    .arg(name)
+                    .output();
+                eprintln!("Sandboxed shell {script}: {build:?}");
+            }
             probe(
                 "/usr/bin/stat",
                 &[os("-f"), os("%N %Sp %Su %f"), xcrun.as_os_str()],
@@ -512,7 +541,7 @@ mod macos {
             }
         }
 
-        for variant in ["shell", "clt-sdk"] {
+        for variant in ["developer-usr", "selected-alias", "simulator", "verbose"] {
             let replay = command
                 .env("KS_CI_APPLE_SHIM_PROBE", variant)
                 .output()
@@ -523,7 +552,10 @@ mod macos {
                 String::from_utf8_lossy(&replay.stdout)
             );
             for line in String::from_utf8_lossy(&replay.stderr).lines() {
-                if line.contains("error:")
+                if (variant == "verbose"
+                    && !line.starts_with("APPLE_SHIM")
+                    && !line.starts_with('('))
+                    || line.contains("error:")
                     || line.contains("Library not loaded:")
                     || line.contains("Reason: tried:")
                 {

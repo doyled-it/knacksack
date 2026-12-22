@@ -194,12 +194,19 @@ mod macos {
                 profile.params.push(("TRACE".into(), trace));
             }
             match env::var("KS_CI_APPLE_SHIM_PROBE").as_deref() {
-                Ok("shell") => profile
-                    .text
-                    .push_str("(allow process-exec (literal \"/bin/sh\"))\n"),
-                Ok("clt-sdk") => profile.text.push_str(
-                    "(allow file-read* (subpath \"/Library/Developer/CommandLineTools/SDKs\"))\n",
-                ),
+                Ok("developer-usr") => {
+                    if let Some(root) = &policy.developer_dir {
+                        profile.text.push_str("(allow file-read* (subpath (param \"PROBE_USR\")))\n");
+                        profile.params.push(("PROBE_USR".into(), root.join("usr").display().to_string()));
+                    }
+                }
+                Ok("selected-alias") => profile.text.push_str("(allow file-read-metadata (literal \"/Applications/Xcode.app\"))\n"),
+                Ok("simulator") => profile.text.push_str("(allow file-read* (subpath \"/Library/Developer/PrivateFrameworks/CoreSimulator.framework\"))\n"),
+                Ok("verbose") => {
+                    child_env.push(("xcrun_verbose".into(), "1".into()));
+                    child_env.push(("xcrun_log".into(), "1".into()));
+                    child_env.push(("xcrun_nocache".into(), "1".into()));
+                }
                 _ => {}
             }
         }

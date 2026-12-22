@@ -539,6 +539,7 @@ fn developer_tools_at(
         exec.extend([xcodebuild, PathBuf::from("/bin/sh")]);
         read_files.extend([
             contents.join("Info.plist"),
+            contents.join("version.plist"),
             contents.join("Resources/LicenseInfo.plist"),
             PathBuf::from("/Library/Preferences/com.apple.dt.Xcode.plist"),
         ]);
