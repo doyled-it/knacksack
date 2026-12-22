@@ -571,6 +571,109 @@ fn shebang_inference_only_considers_read_only_plugin_files() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn developer_tools_select_the_first_usable_root() {
+    use std::{fs, os::unix::fs::symlink};
+
+    const CLT: &str = "/Library/Developer/CommandLineTools";
+    const GIT: &str = "/usr/bin/git";
+
+    struct Runtime<'a> {
+        selection: &'a Path,
+        clt: &'a Path,
+    }
+
+    impl Runtime<'_> {
+        fn fixture_path(&self, path: &Path) -> PathBuf {
+            match path.strip_prefix(CLT) {
+                Ok(relative) => self.clt.join(relative),
+                Err(_) => path.to_owned(),
+            }
+        }
+    }
+
+    impl Resolver for Runtime<'_> {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            (path == Path::new(GIT) || self.fixture_path(path).is_file()).then(|| path.to_owned())
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            self.fixture_path(path).is_file()
+        }
+
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            self.is_file(path)
+        }
+
+        fn read_link(&self, path: &Path) -> Option<PathBuf> {
+            assert_eq!(path, Path::new("/var/db/xcode_select_link"));
+            fs::read_link(self.selection).ok()
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let selection = temp.path().join("xcode_select_link");
+    let xcode = temp.path().join("Xcode.app/Contents/Developer");
+    let clt = temp.path().join("CommandLineTools");
+    symlink(&xcode, &selection).unwrap();
+    fs::create_dir_all(clt.join("usr/bin")).unwrap();
+    fs::write(clt.join("usr/bin/git"), "").unwrap();
+    let runtime = Runtime {
+        selection: &selection,
+        clt: &clt,
+    };
+    let resolve = |developer_dir| {
+        let ctx = Context {
+            developer_dir,
+            ..context()
+        };
+        Policy::resolve_for_os(
+            &PowerTable::default(),
+            GIT,
+            &ctx,
+            &runtime,
+            vec![],
+            Os::Macos,
+        )
+        .unwrap()
+    };
+    let assert_root = |policy: Policy, chosen: &Path, skipped: &Path| {
+        assert_eq!(policy.developer_dir.as_deref(), Some(chosen));
+        assert!(policy.exec.contains(&chosen.join("usr/bin/git")));
+        assert!(!policy.exec.contains(&skipped.join("usr/bin/git")));
+        assert!(policy.read.contains(&chosen.join("usr/bin")));
+        assert!(!policy.read.contains(&skipped.join("usr/bin")));
+    };
+
+    let clt_root = Path::new(CLT);
+    assert_root(resolve(None), clt_root, &xcode);
+
+    fs::create_dir_all(xcode.join("usr/bin")).unwrap();
+    fs::write(xcode.join("usr/bin/git"), "").unwrap();
+    assert_root(resolve(None), &xcode, clt_root);
+    assert_root(resolve(Some(temp.path().join("missing"))), &xcode, clt_root);
+
+    fs::remove_file(xcode.join("usr/bin/git")).unwrap();
+    fs::write(xcode.join("usr/bin/xcrun"), "").unwrap();
+    let xcrun_only = resolve(None);
+    assert_eq!(xcrun_only.developer_dir.as_deref(), Some(xcode.as_path()));
+    assert_eq!(xcrun_only.exec, [PathBuf::from(GIT)]);
+    assert!(xcrun_only.read.contains(&xcode.join("usr/bin")));
+
+    fs::remove_file(xcode.join("usr/bin/xcrun")).unwrap();
+    fs::remove_file(clt.join("usr/bin/git")).unwrap();
+    let neither = resolve(None);
+    assert!(neither.developer_dir.is_none());
+    assert_eq!(neither.exec, [PathBuf::from(GIT)]);
+    assert!(!neither.read.contains(&xcode.join("usr/bin")));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn macos_runtime_helpers_use_exact_exec_and_config_rules() {
     const APP: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/Resources/Python.app/Contents/MacOS/Python";
     const RESOURCES: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/Resources";
@@ -802,6 +905,7 @@ fn policy_selects_the_macos_runtime_and_expands_bare_home() {
         .map(PathBuf::from)
     );
     assert_eq!(result.write, [PathBuf::from("/state/part-tmp")]);
+    assert!(result.developer_dir.is_none());
     assert!(!result.proxy);
 }
 
@@ -967,6 +1071,7 @@ fn sample_policy(read: &str) -> Policy {
         hosts: Vec::new(),
         env: Vec::new(),
         proxy: false,
+        developer_dir: None,
     }
 }
 
