@@ -533,7 +533,7 @@ fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
     if package.sandbox.mode == SandboxMode::None {
         return original;
     }
-    let mut hasher = Sha256::new_with_prefix(b"knacksack-sandbox-generation-v1\0");
+    let mut hasher = Sha256::new_with_prefix(b"knacksack-sandbox-generation-v2\0");
     hash_field(&mut hasher, &original);
     if let Some(launcher) = &package.sandbox.launcher {
         hash_field(&mut hasher, "enforced");

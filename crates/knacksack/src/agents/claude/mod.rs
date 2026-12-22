@@ -215,6 +215,7 @@ impl Adapter for ClaudeAdapter {
         next.claude_settings = Some(files::user_settings(env));
         let stage;
         let mut outcomes;
+        let mut warnings = Vec::new();
         if desired.packages.is_empty() {
             next.generation = latest(Some(&previous));
             stage = None;
@@ -231,6 +232,7 @@ impl Adapter for ClaudeAdapter {
             )?;
             next.packages = built.packages;
             outcomes = built.outcomes;
+            warnings = built.warnings;
             if next.packages == previous.packages
                 && outcomes.iter().all(|outcome| outcome.result.is_err())
             {
@@ -316,10 +318,10 @@ impl Adapter for ClaudeAdapter {
             next.last_files
                 .push(read_stamp(&dest.join(marketplace::MANIFEST))?);
         }
-        let mut warnings = vec![restart_code.map_or(
+        warnings.push(restart_code.map_or(
             AdapterWarning::NeedsRestart,
             AdapterWarning::NeedsRestartAfterExecutableChange,
-        )];
+        ));
         plan.check_stale_cleanup(scope)?;
         for edit in edits {
             edit.write()?;

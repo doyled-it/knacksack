@@ -538,22 +538,9 @@ esac
                 );
             } else {
                 let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+                let summary = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
                 assert!(
-                    stderr
-                        .lines()
-                        .any(|line| line == format!("warning: {headline}")),
-                    "{stderr}"
-                );
-                assert!(
-                    stderr
-                        .lines()
-                        .any(|line| line.trim() == format!("cause: {cause}")),
-                    "{stderr}"
-                );
-                assert!(
-                    stderr
-                        .lines()
-                        .any(|line| line.trim() == format!("help: {help}")),
+                    summary.contains(&format!("Problem {headline} cause: {cause} help: {help}")),
                     "{stderr}"
                 );
             }

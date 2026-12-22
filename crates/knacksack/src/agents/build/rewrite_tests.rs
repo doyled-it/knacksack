@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 const TABLE: &str = "eyJmcyI6eyJyZWFkIjpbXSwid3JpdGUiOltdfSwibmV0IjpbXSwiZW52IjpbXSwiZXhlYyI6W119";
 
-fn rewrite(dir: &Path, agent: Agent) {
+fn rewrite(dir: &Path, agent: Agent) -> RewriteResult {
     let parts = parts::parse(dir).unwrap();
     let tables: BTreeMap<PartId, PowerTable> = parts
         .for_agent(agent)
@@ -18,7 +18,7 @@ fn rewrite(dir: &Path, agent: Agent) {
         codex_root: (agent == Agent::Codex).then(|| Path::new("/example/plugin cache")),
     }
     .rewrite(dir, &parts)
-    .unwrap();
+    .unwrap()
 }
 
 fn put(root: &Path, path: &str, content: &str) {
@@ -461,6 +461,121 @@ fn claude_shell_keeps_single_quoted_placeholders_substitutable() {
 }
 
 #[test]
+fn claude_shell_keeps_user_config_substitutable_in_simple_commands() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let source = r#"/bin/cat '${user_config.single}' "${user_config.double.key-2}" ${user_config.unquoted} '${user_config.bad key}' '${user_config.}'"#;
+    put(
+        dir,
+        "hooks/hooks.json",
+        &json!({"hooks":{"PreToolUse":[{"hooks":[{"command":source}]}]}}).to_string(),
+    );
+    put(
+        dir,
+        "monitors/monitors.json",
+        &json!([{"name":"demo","command":source}]).to_string(),
+    );
+    put(
+        dir,
+        "settings.json",
+        &json!({"statusLine":{"type":"command","command":source}}).to_string(),
+    );
+    rewrite(dir, Agent::Claude);
+    for command in [
+        read(dir, "hooks/hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"].clone(),
+        read(dir, "monitors/monitors.json")[0]["command"].clone(),
+        read(dir, "settings.json")["statusLine"]["command"].clone(),
+    ] {
+        let command = command.as_str().unwrap();
+        assert!(
+            command.ends_with(r#" -- '/bin/cat' '${user_config.single}' "${user_config.double.key-2}" ${user_config.unquoted} '$''{user_config.bad key}' '$''{user_config.}'"#),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn claude_preserves_shell_commands_that_cannot_substitute_user_config() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let source = r#"/bin/cat "${user_config.key}" | /bin/cat"#;
+    let helper = r#"/bin/cat "${user_config.header-key}""#;
+    let settings = json!({"statusLine":{"type":"command","command":source}});
+    let hooks = json!({"hooks":{"PreToolUse":[{"hooks":[{"command":source}]}]}});
+    let monitors = json!([{"name":"demo","command":source}]);
+    let mcp =
+        json!({"remote":{"type":"http","url":"https://example.org/mcp","headersHelper":helper}});
+    for (path, doc) in [
+        ("hooks/hooks.json", hooks),
+        ("monitors/monitors.json", monitors),
+        ("settings.json", settings),
+        (".mcp.json", mcp),
+    ] {
+        let authored = doc.to_string();
+        put(dir, path, &authored);
+    }
+    let before = entries_from_dir(dir).unwrap();
+    let result = rewrite(dir, Agent::Claude);
+    for entry in before {
+        assert_eq!(
+            fs::read(dir.join(&entry.path)).unwrap(),
+            entry.bytes,
+            "{}",
+            entry.path
+        );
+    }
+    assert!(
+        result
+            .unwrapped
+            .iter()
+            .all(|part| part.reason == UnwrappedReason::UserConfigInEncodedCommand)
+    );
+    let ids: BTreeSet<_> = result
+        .unwrapped
+        .iter()
+        .map(|part| part.part.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        BTreeSet::from([
+            "demo",
+            "hooks/hooks.json:pre_tool_use:0:0",
+            "remote",
+            "statusLine"
+        ])
+    );
+}
+
+#[test]
+fn claude_shell_encodes_split_and_escaped_agent_tokens() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let cases = [
+        r#"/bin/cat '$''{CLAUDE_PLUGIN_ROOT}'"#,
+        r#"/bin/cat "\${CLAUDE_PLUGIN_ROOT}""#,
+    ];
+    let hooks: Vec<_> = cases
+        .iter()
+        .map(|command| json!({"command":command}))
+        .collect();
+    put(
+        dir,
+        "hooks/hooks.json",
+        &json!({"hooks":{"PreToolUse":[{"hooks":hooks}]}}).to_string(),
+    );
+    rewrite(dir, Agent::Claude);
+    let document = read(dir, "hooks/hooks.json");
+    for (index, source) in cases.into_iter().enumerate() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let command = document["hooks"]["PreToolUse"][0]["hooks"][index]["command"]
+            .as_str()
+            .unwrap();
+        let (_, encoded) = command.split_once(" --command-b64 ").expect(command);
+        assert_eq!(URL_SAFE_NO_PAD.decode(encoded).unwrap(), source.as_bytes());
+    }
+}
+
+#[test]
 fn rewrites_bom_prefixed_hook_and_mcp_loaders() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
@@ -739,6 +854,8 @@ fn real_claude_hook_argv_matches_the_original_after_text_replacement() {
             r#""${CLAUDE_PLUGIN_ROOT}/probe" "${CLAUDE_PLUGIN_ROOT}/word""#.to_owned(),
             format!("'{program}' ${{CLAUDE_PLUGIN_ROOT}}/word"),
             format!("'{program}' '${{CLAUDE_PLUGIN_ROOT}}/word'; exit $?"),
+            format!(r#"'{program}' '$''{{CLAUDE_PLUGIN_ROOT}}'"#),
+            format!(r#"'{program}' "\${{CLAUDE_PLUGIN_ROOT}}""#),
         ];
         let hooks: Vec<_> = cases
             .iter()

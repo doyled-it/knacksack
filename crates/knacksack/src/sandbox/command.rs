@@ -49,7 +49,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use std::{iter::Peekable, str::Chars};
+use std::str::Chars;
+
+fn user_config_name(name: &str) -> bool {
+    name.strip_prefix("user_config.").is_some_and(|key| {
+        !key.is_empty()
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+    })
+}
+
+fn claude_placeholder(text: &str) -> Option<&str> {
+    let suffix = text.strip_prefix("${")?;
+    let len = suffix
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+        .count();
+    let name = &suffix[..len];
+    (suffix.as_bytes().get(len) == Some(&b'}')
+        && (AGENT_TOKENS.contains(&name) || user_config_name(name)))
+    .then_some(name)
+}
+
+pub(crate) fn has_user_config(text: &str) -> bool {
+    text.match_indices("${user_config.")
+        .any(|(index, _)| claude_placeholder(&text[index..]).is_some())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quote {
@@ -92,7 +118,7 @@ pub(super) fn tokenize(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Vec<String>> {
     Some(
-        words(input, lookup, false)?
+        words(input, lookup, false, false)?
             .into_iter()
             .map(|word| word.value)
             .collect(),
@@ -100,12 +126,22 @@ pub(super) fn tokenize(
 }
 
 /// Parse a static shell command without executing any shell expansions.
-/// The lookup can retain a quoted agent placeholder as a marked argument segment.
-pub(crate) fn simple_argv(
-    input: &str,
-    lookup: &dyn Fn(&str) -> Option<String>,
-) -> Option<Vec<String>> {
-    let words = words(input, lookup, true)?;
+/// Mark contiguous Claude placeholders so rendering can preserve their quote context.
+pub(crate) fn simple_argv(input: &str, claude: bool) -> Option<Vec<String>> {
+    let words = words(input, &|_| None, true, claude)?;
+    if claude
+        && words.iter().any(|word| {
+            word.value.split('\0').step_by(2).any(|literal| {
+                literal
+                    .match_indices("${")
+                    .any(|(index, _)| claude_placeholder(&literal[index..]).is_some())
+            })
+        })
+    {
+        // The shell would assemble this placeholder from quoted or escaped
+        // pieces. Encoding keeps the original spelling for textual substitution.
+        return None;
+    }
     let program = &words.first()?.value;
     if words[0].assignment
         || program.is_empty()
@@ -175,15 +211,43 @@ fn words(
     input: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
     static_only: bool,
+    claude: bool,
 ) -> Option<Vec<Word>> {
     if input.contains('\0') {
         return None;
     }
-    let mut chars = input.chars().peekable();
+    let mut chars = input.chars();
     let mut quote = Quote::None;
     let mut result = Vec::new();
     let mut word = Word::default();
     while let Some(ch) = chars.next() {
+        if claude && ch == '$' {
+            let index = input.len() - chars.as_str().len() - 1;
+            if let Some(name) = claude_placeholder(&input[index..]) {
+                let escaped = input[..index]
+                    .bytes()
+                    .rev()
+                    .take_while(|&byte| byte == b'\\')
+                    .count()
+                    % 2
+                    != 0;
+                if escaped || (quote == Quote::None && !user_config_name(name)) {
+                    return None;
+                }
+                word.value.push('\0');
+                word.value.push(match quote {
+                    Quote::None => 'u',
+                    Quote::Single => 's',
+                    Quote::Double => 'd',
+                });
+                word.value.push_str(name);
+                word.value.push('\0');
+                word.started = true;
+                word.literal_prefix = false;
+                chars = input[index + name.len() + 3..].chars();
+                continue;
+            }
+        }
         match (quote, ch) {
             (Quote::Single, '\'') | (Quote::Double, '"') => quote = Quote::None,
             (Quote::Single, _) => word.value.push(ch),
@@ -261,14 +325,17 @@ fn variable_name(name: &str) -> bool {
 }
 
 fn expand_variable(
-    chars: &mut Peekable<Chars<'_>>,
+    chars: &mut Chars<'_>,
     lookup: &dyn Fn(&str) -> Option<String>,
     static_only: bool,
 ) -> Option<String> {
-    let braced = chars.next_if_eq(&'{').is_some();
-    let Some(first) = chars.next_if(|ch| name_start(*ch)) else {
+    let braced = chars.as_str().starts_with('{');
+    if braced {
+        chars.next();
+    }
+    let Some(first) = chars.clone().next().filter(|ch| name_start(*ch)) else {
         if braced
-            || chars.peek().is_some_and(|ch| {
+            || chars.clone().next().is_some_and(|ch| {
                 ch.is_ascii_digit() || matches!(ch, '(' | '$' | '?' | '-' | '!' | '#' | '*' | '@')
             })
         {
@@ -276,12 +343,18 @@ fn expand_variable(
         }
         return Some("$".into());
     };
+    chars.next();
     let mut name = String::from(first);
-    while let Some(ch) = chars.next_if(|ch| name_start(*ch) || ch.is_ascii_digit()) {
+    while let Some(ch) = chars
+        .clone()
+        .next()
+        .filter(|ch| name_start(*ch) || ch.is_ascii_digit())
+    {
         name.push(ch);
+        chars.next();
     }
-    if braced {
-        chars.next_if_eq(&'}')?;
+    if braced && chars.next() != Some('}') {
+        return None;
     }
     if static_only {
         return braced.then(|| lookup(&name)).flatten();
@@ -300,7 +373,7 @@ pub(super) fn first_program(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let mut path_overridden = false;
-    for word in words(input, lookup, false)? {
+    for word in words(input, lookup, false, false)? {
         if word.assignment {
             path_overridden |= word.value.starts_with("PATH=");
         } else {

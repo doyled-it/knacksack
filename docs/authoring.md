@@ -182,6 +182,10 @@ entries are short and plain: at most 32 entries per list, 128 bytes per entry an
 bytes per table. An entry has no quotes, backticks, control or invisible characters.
 An `env` entry starts with an ASCII letter or underscore. The rest may contain
 ASCII letters, digits, underscores, and parentheses, as in `ProgramFiles(x86)`.
+The sandbox passes `CLAUDE_CODE_MCP_SERVER_NAME` and
+`CLAUDE_CODE_MCP_SERVER_URL` to wrapped commands when Claude Code supplies them.
+Declare each `CLAUDE_PLUGIN_OPTION_<KEY>` variable the part reads in its `env`
+list. These values can contain secrets.
 A `net` entry has no spaces. A filesystem entry is a rooted path without `..`.
 
 Use `exec` to name a program. Keep command lines and arguments out of the entry.

@@ -511,6 +511,13 @@ pub enum AdapterWarning {
         /// Component ignored by the agent.
         part: String,
     },
+    /// Declared commands in a package that must run in their original form.
+    UnwrappedCommands {
+        /// Package containing the commands.
+        package: String,
+        /// Parts and the reason each kept its original command.
+        parts: Vec<build::UnwrappedPart>,
+    },
     /// Hooks in one package need variable substitutions the adapter cannot verify.
     HookCommandUnsupported {
         /// Package containing the hooks.
@@ -576,6 +583,24 @@ impl AdapterWarning {
             Self::PartIgnored { package, part } => {
                 Diagnostic::warning(format!("a component in {package:?} was ignored"))
                     .cause(format!("the agent does not support {part}"))
+            }
+            Self::UnwrappedCommands { package, parts } => {
+                let mut warning = Diagnostic::warning(format!(
+                    "parts in {package:?} run without the sandbox"
+                ))
+                .help(
+                    "remove the placeholder from the shell text or use exec form where supported",
+                );
+                warning.causes.extend(parts.iter().map(|part| {
+                    let id = crate::output::sanitize::entry(&part.part.id);
+                    let explanation = match part.reason {
+                        build::UnwrappedReason::UserConfigInEncodedCommand => {
+                            "Claude Code cannot substitute the user configuration placeholder inside a wrapped command"
+                        }
+                    };
+                    format!("{id}: {explanation}")
+                }));
+                warning
             }
             Self::HookCommandUnsupported { package, hooks } => {
                 Self::hook_command_diagnostic(package, hooks, verbose)

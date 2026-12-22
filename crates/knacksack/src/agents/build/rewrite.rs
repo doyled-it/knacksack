@@ -1,6 +1,7 @@
 //! Rewrite only runnable, declared commands in the generated plugin tree.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use base64::{
     Engine as _,
@@ -13,7 +14,7 @@ use knacksack_index::{
 
 use super::*;
 use crate::agents::{PartId, codex, types::codex_hook_event_supported};
-use crate::sandbox::command::{AGENT_TOKENS, simple_argv};
+use crate::sandbox::command::{AGENT_TOKENS, has_user_config, simple_argv};
 
 pub(crate) struct SandboxRewrite<'a> {
     pub launcher: &'a Path,
@@ -33,6 +34,31 @@ pub(crate) fn uses_launcher(command: &str, launcher: &Path) -> bool {
                 &["exec".into(), "--powers".into()],
                 false,
             ))
+    })
+}
+
+fn needs_encoded_user_config(part: &ExecPart) -> bool {
+    part.definitions.iter().any(|(_, definition)| {
+        let handler = if part.kind == PartKind::Hook {
+            &definition["hook"]
+        } else {
+            definition
+        };
+        if part.kind == PartKind::Mcp
+            && HEADER_HELPERS
+                .iter()
+                .any(|key| handler[key].as_str().is_some_and(has_user_config))
+        {
+            return true;
+        }
+        let shell_command = matches!(part.kind, PartKind::Monitor | PartKind::Setting)
+            || (part.kind == PartKind::Hook && handler.get("args").is_none());
+        shell_command
+            && handler["command"].as_str().is_some_and(|command| {
+                has_user_config(command)
+                    && (handler["shell"].as_str() == Some("powershell")
+                        || simple_argv(command, true).is_none())
+            })
     })
 }
 
@@ -67,21 +93,22 @@ pub(crate) fn eligible_part(agent: Agent, part: &ExecPart) -> bool {
 }
 
 impl CommandRewrite for SandboxRewrite<'_> {
-    fn rewrite(&self, dir: &Path, _: &Parts) -> Result<(), BuildError> {
+    fn rewrite(&self, dir: &Path, _: &Parts) -> Result<RewriteResult, BuildError> {
         if self.tables.is_empty() {
-            return Ok(());
+            return Ok(RewriteResult::default());
         }
         let entries = entries_from_dir(dir).map_err(|error| BuildError::io(dir, error))?;
-        for (path, bytes) in self.edits(dir, &entries)? {
+        let (edits, result) = self.edits(dir, &entries)?;
+        for (path, bytes) in edits {
             let path = dir.join(path);
             fs::write(&path, bytes).map_err(|error| BuildError::io(&path, error))?;
         }
-        Ok(())
+        Ok(result)
     }
 
     fn rewrite_entries(&self, dir: &Path, entries: &mut [Entry]) -> Result<(), BuildError> {
         if !self.tables.is_empty() {
-            let mut edits = self.edits(dir, entries)?;
+            let (mut edits, _) = self.edits(dir, entries)?;
             for entry in entries {
                 if let Some(bytes) = edits.remove(&entry.path) {
                     entry.bytes = bytes;
@@ -97,16 +124,25 @@ impl SandboxRewrite<'_> {
         &self,
         dir: &Path,
         entries: &[Entry],
-    ) -> Result<BTreeMap<String, Vec<u8>>, BuildError> {
+    ) -> Result<(BTreeMap<String, Vec<u8>>, RewriteResult), BuildError> {
         let discovered = executable::executable_parts(entries, &EntryFiles::new(entries))
             .map_err(|error| BuildError::invalid(dir, error.to_string()))?;
         let mut loaders: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut result = RewriteResult::default();
         for part in discovered
             .parts
             .iter()
             .filter(|part| eligible_part(self.agent, part))
         {
-            if let Some(table) = self.tables.get(&PartId::from(part)) {
+            let id = PartId::from(part);
+            if let Some(table) = self.tables.get(&id) {
+                if self.agent == Agent::Claude && needs_encoded_user_config(part) {
+                    result.unwrapped.push(UnwrappedPart {
+                        part: id,
+                        reason: UnwrappedReason::UserConfigInEncodedCommand,
+                    });
+                    continue;
+                }
                 for (path, definition) in &part.definitions {
                     loaders
                         .entry(path.as_str())
@@ -168,7 +204,7 @@ impl SandboxRewrite<'_> {
                 edits.insert(entry.path.clone(), bytes);
             }
         }
-        Ok(edits)
+        Ok((edits, result))
     }
 
     fn wrap(
@@ -295,23 +331,19 @@ impl SandboxRewrite<'_> {
             }
             None => command.to_owned(),
         };
-        let placeholder = |name: &str| {
-            (self.agent == Agent::Claude && AGENT_TOKENS.contains(&name))
-                .then(|| format!("\0{name}\0"))
-        };
         let mut line = shell_prefix(
             launcher,
             &argv,
             self.codex_root.is_none() && part.kind == PartKind::Mcp,
         );
         if let Some(words) = (field == "command")
-            .then(|| simple_argv(&command, &placeholder))
+            .then(|| simple_argv(&command, self.agent == Agent::Claude))
             .flatten()
         {
             line.push_str(" --");
             for word in words {
                 line.push(' ');
-                line.push_str(&quote_word(&word, self.agent == Agent::Claude));
+                line.push_str(&quote_word(&word));
             }
         } else {
             if self.agent == Agent::Claude
@@ -481,7 +513,6 @@ fn markdown_bytes(original: &[u8], range: std::ops::Range<usize>, document: &Val
 }
 
 fn yaml_escapes(text: &str) -> String {
-    use std::fmt::Write as _;
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
         if matches!(ch, '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}') {
@@ -493,35 +524,46 @@ fn yaml_escapes(text: &str) -> String {
     escaped
 }
 
-fn quote_literal(text: &str, claude: bool) -> String {
-    let mut quoted = quote(text);
-    if claude {
-        for name in AGENT_TOKENS {
-            quoted = quoted.replace(&format!("$''{{{name}}}"), &format!("${{{name}}}"));
-        }
-    }
-    quoted
+fn escape_single(text: &str) -> String {
+    text.replace('\'', "'\\''").replace("${", "$''{")
 }
 
 fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''").replace("${", "$''{"))
+    format!("'{}'", escape_single(text))
 }
 
-fn quote_word(word: &str, claude: bool) -> String {
+fn quote_word(word: &str) -> String {
     if !word.contains('\0') {
-        return quote_literal(word, claude);
+        return quote(word);
     }
     let mut rendered = String::new();
+    let mut single = false;
     for (index, piece) in word
         .split('\0')
         .enumerate()
         .filter(|(_, piece)| !piece.is_empty())
     {
-        if index % 2 == 0 {
-            rendered.push_str(&quote_literal(piece, claude));
-        } else {
-            rendered.push_str(&format!("\"${{{piece}}}\""));
+        let literal = index % 2 == 0;
+        let single_piece = literal || piece.starts_with('s');
+        if single_piece != single {
+            rendered.push('\'');
+            single = single_piece;
         }
+        if literal {
+            rendered.push_str(&escape_single(piece));
+            continue;
+        }
+        let (context, name) = piece.split_at(1);
+        if context == "d" {
+            rendered.push('"');
+        }
+        write!(rendered, "${{{name}}}").expect("writing to a String");
+        if context == "d" {
+            rendered.push('"');
+        }
+    }
+    if single {
+        rendered.push('\'');
     }
     rendered
 }

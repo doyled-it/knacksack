@@ -32,6 +32,7 @@ mod command_tests;
 mod tests;
 
 /// Whether this kind has a launch form the sandbox can wrap.
+/// This is kind-level only. An individual part still needs a supported command.
 pub(crate) fn held(kind: crate::executable::PartKind) -> bool {
     use crate::executable::PartKind;
     match kind {

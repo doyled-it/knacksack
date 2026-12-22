@@ -119,8 +119,18 @@ as the status line. HTTP and prompt hooks, remote MCP connections, and modules
 loaded inside the agent keep their original behavior. An empty powers table
 still applies the sandbox's base profile.
 
+Claude Code substitutes `${user_config.KEY}` in simple wrapped commands. If a
+command needs encoding and contains one of these placeholders, sync leaves
+the part as authored and warns that it runs without the sandbox. Remove the
+placeholder from the shell text or use exec form where the loader supports it.
+Simple Claude Code wrappers preserve the original textual substitution in the
+outer shell, where quotes, dollar signs or backticks in a plugin or project
+directory name can inject shell syntax before `ks exec` starts, while encoded
+wrappers substitute directory tokens inside the launcher.
+
 Wrapped commands use `<state_dir>/bin/ks`. Sync refreshes the link and prefers
-a stable install path on PATH when it resolves to the running executable.
+a stable install path on PATH when it resolves to the running executable and
+the path passes the launcher permission checks.
 A successful self-update refreshes an existing or recorded link. If the link
 or its target is missing, a shell hook exits 127 and a blocking hook can let
 the action proceed. Run `ks sync` to restore the link.

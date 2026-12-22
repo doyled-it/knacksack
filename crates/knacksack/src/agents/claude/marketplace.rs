@@ -5,7 +5,8 @@ use std::{
 };
 
 use crate::agents::{
-    AdapterError, Agent, AgentEnv, Desired, DesiredPackage, PackageOutcome, RestartCode, ScopeId,
+    AdapterError, AdapterWarning, Agent, AgentEnv, Desired, DesiredPackage, PackageOutcome,
+    RestartCode, ScopeId,
     build::{self, BuildError, BuildSpec, CommandRewrite, FinishCtx, MarketplaceEntry, NoRewrite},
     marker::{KS_VERSION, OwnedPackage},
     state, tree_compare,
@@ -24,6 +25,7 @@ pub(super) struct Stage(PathBuf);
 pub(super) struct Built {
     pub packages: Vec<OwnedPackage>,
     pub outcomes: Vec<PackageOutcome>,
+    pub warnings: Vec<AdapterWarning>,
 }
 
 impl Stage {
@@ -54,6 +56,7 @@ impl Stage {
     ) -> Result<Built, AdapterError> {
         let mut packages = Vec::with_capacity(desired.packages.len());
         let mut outcomes = Vec::with_capacity(desired.packages.len());
+        let mut warnings = Vec::new();
         for package in &desired.packages {
             let rewrite = package.sandbox.rewrite(Agent::Claude, None);
             let spec = build_spec(
@@ -108,6 +111,12 @@ impl Stage {
             let result = match staged {
                 Ok(built) => {
                     package.check_built_parts(&built.parts, Agent::Claude)?;
+                    if !built.rewrite.unwrapped.is_empty() {
+                        warnings.push(AdapterWarning::UnwrappedCommands {
+                            package: package.name.clone(),
+                            parts: built.rewrite.unwrapped,
+                        });
+                    }
                     let mut record = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
                     record.generated_checksum = Some(built.generated_checksum);
                     packages.push(record);
@@ -142,7 +151,11 @@ impl Stage {
             build::write_marketplace(Agent::Claude, &scope.marketplace_name(), &self.0, &entries)
                 .map_err(|error| AdapterError::io(&self.0, error))?;
         }
-        Ok(Built { packages, outcomes })
+        Ok(Built {
+            packages,
+            outcomes,
+            warnings,
+        })
     }
 
     pub fn publish(&self, destination: &Path) -> Result<(), AdapterError> {
