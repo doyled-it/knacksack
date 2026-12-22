@@ -8,7 +8,8 @@ const HTTPS_GIT_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org", 
 const SUBDIR: &str = "?subdir=";
 
 /// A canonical Git or path identity suitable for the lockfile.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[serde(transparent)]
 pub struct SourceId(String);
 
 impl SourceId {

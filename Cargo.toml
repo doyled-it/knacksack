@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/knacksack", "crates/knacksack-index", "crates/registry-service", "crates/registry-tools"]
+members = [
+    "crates/knacksack",
+    "crates/knacksack-index",
+    "crates/registry-service",
+    "crates/registry-tools",
+    "crates/registry-worker",
+]
 default-members = ["crates/knacksack"]
 resolver = "3"
 
@@ -40,6 +46,7 @@ predicates = "3"
 # Keep ureq's ring provider without the bundled roots enabled by its rustls feature.
 ureq = { version = "~3.5", default-features = false, features = ["_ring", "platform-verifier", "rustls-no-provider"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+worker = { version = "=0.8.6", default-features = false }
 tar = { version = "0.4", default-features = false }
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
 
