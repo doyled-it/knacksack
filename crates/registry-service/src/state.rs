@@ -330,10 +330,26 @@ mod tests {
     }
 
     #[test]
+    fn memory_hold_lifecycle() {
+        block_on(conformance::hold_lifecycle(
+            &MemoryState::new(TestClock::default()),
+            now(),
+        ));
+    }
+
+    #[test]
+    fn memory_duplicate_keys_zero_caps_and_excess_refunds() {
+        block_on(conformance::duplicate_keys_zero_caps_and_excess_refunds(
+            &MemoryState::new(TestClock::default()),
+        ));
+    }
+
+    #[test]
     fn private_hold_round_trips_through_json() {
         use knacksack_index::{
-            Agent,
-            registry::{DependencyRecord, Publisher},
+            Agent, ApprovalKind,
+            powers::PowerTable,
+            registry::{DependencyRecord, ExecutableRecord, Publisher},
         };
 
         let (mut verified, mut proof) = sample_publish();
@@ -344,6 +360,17 @@ mod tests {
             name: "another".into(),
             req: "^1".parse().unwrap(),
             source: "git+https://example.org/team/another".parse().unwrap(),
+        });
+        let declared = PowerTable {
+            env: vec!["EXAMPLE".into()],
+            ..PowerTable::default()
+        };
+        verified.record.executables.push(ExecutableRecord {
+            kind: ApprovalKind::Mcp,
+            id: "example".into(),
+            digest: verified.record.checksum.clone(),
+            powers: declared.digest(),
+            declared,
         });
         proof.method = Publisher::Oidc;
         proof.jti = Some("test-claim".into());
