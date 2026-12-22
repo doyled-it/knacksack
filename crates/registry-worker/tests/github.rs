@@ -26,13 +26,16 @@ struct FakeHttp {
 struct FakeBody {
     chunks: VecDeque<Vec<u8>>,
     reads: std::rc::Rc<Cell<usize>>,
+    ignores_remaining: bool,
 }
 
 impl HttpBody for FakeBody {
     async fn next_chunk(&mut self, remaining: usize) -> Result<Option<Vec<u8>>, BodyError> {
         self.reads.set(self.reads.get() + 1);
         match self.chunks.pop_front() {
-            Some(chunk) if chunk.len() > remaining => Err(BodyError::LimitExceeded),
+            Some(chunk) if !self.ignores_remaining && chunk.len() > remaining => {
+                Err(BodyError::LimitExceeded)
+            }
             chunk => Ok(chunk),
         }
     }
@@ -70,6 +73,7 @@ impl FakeHttp {
             body: FakeBody {
                 chunks: chunks.iter().map(|chunk| chunk.to_vec()).collect(),
                 reads: reads.clone(),
+                ignores_remaining: false,
             },
         });
         reads
@@ -82,6 +86,7 @@ impl FakeHttp {
 
 fn github(http: &FakeHttp) -> FetchGitHub<&FakeHttp> {
     FetchGitHub::new(http, API, JWKS, "https://example.org")
+        .unwrap()
         .with_api_token("fixture-api-token")
         .with_oauth_app("test.client", "fixture-oauth-secret")
 }
@@ -123,6 +128,7 @@ fn repo_uses_separate_owner_lookup_and_preserves_the_callers_permissions() {
             ]
         );
         for request in requests.iter() {
+            assert_eq!(request.timeout.as_secs(), 10);
             assert_eq!(request.method, "GET");
             assert_eq!(request.headers["User-Agent"], "knacksack-registry");
             assert_eq!(request.headers["Accept"], "application/vnd.github+json");
@@ -161,11 +167,7 @@ fn resolves_lightweight_and_nested_annotated_tags_and_compares_the_commit() {
             CompareStatus::Behind
         );
         let requests = http.requests.borrow();
-        assert!(
-            requests[1]
-                .url
-                .ends_with("/git/ref/tags/release%2Fv1%23beta")
-        );
+        assert!(requests[1].url.ends_with("/git/ref/tags/release/v1%23beta"));
         assert!(requests[2].url.ends_with(&format!("/git/tags/{TAG_SHA}")));
         assert!(
             requests[3]
@@ -175,7 +177,7 @@ fn resolves_lightweight_and_nested_annotated_tags_and_compares_the_commit() {
         assert!(
             requests[4]
                 .url
-                .ends_with(&format!("/compare/release%2Fstable...{SHA}"))
+                .ends_with(&format!("/compare/release/stable...{SHA}"))
         );
         assert_eq!(
             requests[0].headers["Authorization"],
@@ -240,6 +242,11 @@ fn archive_redirect_strips_credentials_and_streaming_stops_at_the_cap() {
         {
             let requests = http.requests.borrow();
             assert!(requests[0].headers.contains_key("Authorization"));
+            assert!(
+                requests
+                    .iter()
+                    .all(|request| request.timeout.as_secs() == 60)
+            );
             assert_eq!(requests[1].url, ARCHIVE);
             assert!(!requests[1].headers.contains_key("Authorization"));
         }
@@ -267,6 +274,147 @@ fn archive_redirect_strips_credentials_and_streaming_stops_at_the_cap() {
                 .http_status(),
             503
         );
+    });
+}
+
+#[test]
+fn endpoints_require_https_and_a_valid_archive_origin() {
+    let http = FakeHttp::default();
+    for (api, jwks, archive) in [
+        ("http://example.org", JWKS, "https://example.org"),
+        (API, "http://example.org/jwks", "https://example.org"),
+        ("https:///api", JWKS, "https://example.org"),
+        (
+            "https://example.org/api?query=1",
+            JWKS,
+            "https://example.org",
+        ),
+        (
+            "https://example.org@other.example.org",
+            JWKS,
+            "https://example.org",
+        ),
+        (API, JWKS, "https://example.org/archive"),
+    ] {
+        assert!(FetchGitHub::new(&http, api, jwks, archive).is_err());
+    }
+}
+
+#[test]
+fn slash_refs_and_the_local_encoded_length_limit() {
+    run(async {
+        let http = FakeHttp::default();
+        let github = github(&http);
+        for tag in ["a/../b", "a//b", "release/v1/", "bad\nref"] {
+            assert_eq!(
+                github
+                    .resolve_tag("a/b", tag)
+                    .await
+                    .unwrap_err()
+                    .http_status(),
+                400
+            );
+        }
+        assert_eq!(
+            github
+                .resolve_tag("a/b", &"#".repeat(171))
+                .await
+                .unwrap_err()
+                .http_status(),
+            400
+        );
+        assert!(http.requests.borrow().is_empty());
+        http.json(serde_json::json!({"object": {"type": "commit", "sha": SHA}}));
+        assert_eq!(github.resolve_tag("a/b", "release/v1").await.unwrap(), SHA);
+        assert!(
+            http.requests.borrow()[0]
+                .url
+                .ends_with("/git/ref/tags/release/v1")
+        );
+        http.json(serde_json::json!({"object": {"type": "commit", "sha": SHA}}));
+        let exact = format!("aa{}", "#".repeat(170));
+        assert_eq!(github.resolve_tag("a/b", &exact).await.unwrap(), SHA);
+    });
+}
+
+#[test]
+fn annotated_tag_peeling_stops_after_eight_lookups() {
+    run(async {
+        let http = FakeHttp::default();
+        for _ in 0..10 {
+            http.json(serde_json::json!({"object": {"type": "tag", "sha": TAG_SHA}}));
+        }
+        assert_eq!(
+            github(&http)
+                .resolve_tag("team/repo", "v1")
+                .await
+                .unwrap_err()
+                .http_status(),
+            503
+        );
+        assert_eq!(http.requests.borrow().len(), 9);
+        assert_eq!(http.responses.borrow().len(), 1);
+    });
+}
+
+#[test]
+fn jwks_redirect_and_invalid_oauth_client_id_make_no_followup_request() {
+    run(async {
+        let http = FakeHttp::default();
+        let mut github = github(&http).with_oauth_app("a/../b", "fixture-secret");
+        assert!(!github.token_app_matches("fixture-token").await);
+        assert!(http.requests.borrow().is_empty());
+        let reads = http.reply(
+            302,
+            &[("location", "https://example.org/keys")],
+            &[b"unused"],
+        );
+        assert_eq!(github.refresh_jwks().await.unwrap_err().http_status(), 503);
+        assert!(github.jwks().is_err());
+        assert_eq!(http.requests.borrow().len(), 1);
+        assert_eq!(reads.get(), 0);
+    });
+}
+
+#[test]
+fn direct_archive_responses_enforce_the_cap_even_if_the_body_reader_ignores_it() {
+    run(async {
+        let http = FakeHttp::default();
+        let github = github(&http);
+        http.reply(200, &[], &[b"123"]);
+        assert_eq!(github.tarball("team/repo", SHA, 3).await.unwrap(), b"123");
+        assert_eq!(http.requests.borrow().len(), 1);
+        let reads = http.reply(200, &[], &[b"12", b"34", b"unread"]);
+        http.responses
+            .borrow_mut()
+            .back_mut()
+            .unwrap()
+            .body
+            .ignores_remaining = true;
+        let err = github.tarball("team/repo", SHA, 3).await.unwrap_err();
+        assert_eq!((err.kind, err.http_status()), ("tarball_size", 422));
+        assert_eq!(reads.get(), 2);
+        assert_eq!(http.requests.borrow().len(), 2);
+    });
+}
+
+#[test]
+fn request_timeout_is_retryable_and_uses_the_archive_budget_only_for_archives() {
+    run(async {
+        let http = FakeHttp::default();
+        let github = github(&http);
+        for error in [
+            github.user("fixture-token").await.unwrap_err(),
+            github.tarball("team/repo", SHA, 10).await.unwrap_err(),
+        ] {
+            assert_eq!(
+                (error.kind, error.http_status()),
+                ("github_unavailable", 503)
+            );
+        }
+        let requests = http.requests.borrow();
+        assert_eq!(requests[0].timeout.as_secs(), 10);
+        assert_eq!(requests[1].timeout.as_secs(), 60);
     });
 }
 

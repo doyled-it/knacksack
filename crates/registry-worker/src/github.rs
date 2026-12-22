@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fmt::{self, Write as _},
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -14,12 +15,16 @@ const USER_AGENT: &str = "knacksack-registry";
 const API_VERSION: &str = "2022-11-28";
 const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TAG_PEELS: usize = 8;
+const MAX_ENCODED_REF_BYTES: usize = 512;
+const API_TIMEOUT: Duration = Duration::from_secs(10);
+const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct HttpRequest {
     pub method: &'static str,
     pub url: String,
     pub headers: BTreeMap<String, String>,
     pub body: Option<Vec<u8>>,
+    pub timeout: Duration,
 }
 
 impl fmt::Debug for HttpRequest {
@@ -92,7 +97,7 @@ pub trait HttpBody {
 pub trait HttpBackend {
     type Body: HttpBody;
 
-    /// Execute one request with automatic redirects disabled.
+    /// Execute one request and read its body within its timeout, with automatic redirects disabled.
     async fn request(
         &self,
         request: HttpRequest,
@@ -120,17 +125,53 @@ impl<H> fmt::Debug for FetchGitHub<H> {
     }
 }
 
-impl<H: HttpBackend> FetchGitHub<H> {
-    pub fn new(http: H, api_base: &str, jwks_url: &str, archive_origin: &str) -> Self {
-        Self {
+impl<H> FetchGitHub<H> {
+    pub fn new(
+        http: H,
+        api_base: &str,
+        jwks_url: &str,
+        archive_origin: &str,
+    ) -> Result<Self, ServiceError> {
+        Self::with_endpoint_scheme(http, api_base, jwks_url, archive_origin, "https://")
+    }
+
+    #[cfg(test)]
+    fn new_insecure_for_test(
+        http: H,
+        api_base: &str,
+        jwks_url: &str,
+        archive_origin: &str,
+    ) -> Result<Self, ServiceError> {
+        Self::with_endpoint_scheme(http, api_base, jwks_url, archive_origin, "http://")
+    }
+
+    fn with_endpoint_scheme(
+        http: H,
+        api_base: &str,
+        jwks_url: &str,
+        archive_origin: &str,
+        scheme: &str,
+    ) -> Result<Self, ServiceError> {
+        let archive_origin = archive_origin.trim_end_matches('/');
+        if !valid_endpoint(api_base, scheme, false)
+            || !valid_endpoint(jwks_url, scheme, false)
+            || !valid_endpoint(archive_origin, "https://", true)
+        {
+            return Err(ServiceError::new(
+                "github_invalid_endpoint",
+                Status::BadRequest,
+                "Invalid GitHub endpoint configuration",
+            ));
+        }
+        Ok(Self {
             http,
             api_base: api_base.trim_end_matches('/').into(),
             jwks_url: jwks_url.into(),
-            archive_origin: archive_origin.trim_end_matches('/').into(),
+            archive_origin: archive_origin.into(),
             api_token: None,
             oauth_app: None,
             jwks: None,
-        }
+        })
     }
 
     pub fn with_api_token(mut self, token: impl Into<String>) -> Self {
@@ -149,10 +190,12 @@ impl<H: HttpBackend> FetchGitHub<H> {
         });
         self
     }
+}
 
+impl<H: HttpBackend> FetchGitHub<H> {
     pub async fn refresh_jwks(&mut self) -> Result<(), ServiceError> {
         let response = self
-            .request("GET", self.jwks_url.clone(), None, None)
+            .request("GET", self.jwks_url.clone(), None, None, API_TIMEOUT)
             .await?;
         let keys: Jwks = json(response).await?;
         if keys.keys.is_empty() {
@@ -168,6 +211,7 @@ impl<H: HttpBackend> FetchGitHub<H> {
         url: String,
         authorization: Option<String>,
         body: Option<Vec<u8>>,
+        timeout: Duration,
     ) -> Result<HttpResponse<H::Body>, ServiceError> {
         let mut headers = BTreeMap::from([
             ("User-Agent".into(), USER_AGENT.into()),
@@ -186,6 +230,7 @@ impl<H: HttpBackend> FetchGitHub<H> {
                 url,
                 headers,
                 body,
+                timeout,
             })
             .await
             .map_err(|_| unavailable())
@@ -196,18 +241,32 @@ impl<H: HttpBackend> FetchGitHub<H> {
         path: &str,
         token: Option<&str>,
     ) -> Result<HttpResponse<H::Body>, ServiceError> {
+        self.api_get_with_timeout(path, token, API_TIMEOUT).await
+    }
+
+    async fn api_get_with_timeout(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<HttpResponse<H::Body>, ServiceError> {
         let auth = token
             .or(self.api_token.as_deref())
             .map(|token| format!("Bearer {token}"));
-        self.request("GET", format!("{}{path}", self.api_base), auth, None)
-            .await
+        self.request(
+            "GET",
+            format!("{}{path}", self.api_base),
+            auth,
+            None,
+            timeout,
+        )
+        .await
     }
 
     fn archive_location(&self, location: &str) -> bool {
-        self.archive_origin.starts_with("https://")
-            && location
-                .strip_prefix(&self.archive_origin)
-                .is_some_and(|path| path.starts_with('/'))
+        location
+            .strip_prefix(&self.archive_origin)
+            .is_some_and(|path| path.starts_with('/'))
             && !location
                 .bytes()
                 .any(|byte| byte.is_ascii_control() || matches!(byte, b' ' | b'\\'))
@@ -292,6 +351,7 @@ impl<H: HttpBackend> GitHub for FetchGitHub<H> {
                 format!("{}/applications/{}/token", self.api_base, app.client_id),
                 Some(format!("Basic {basic}")),
                 Some(body),
+                API_TIMEOUT,
             )
             .await;
         match response {
@@ -391,14 +451,18 @@ impl<H: HttpBackend> GitHub for FetchGitHub<H> {
     ) -> Result<Vec<u8>, ServiceError> {
         let repo = repo_path(repo)?;
         let sha = sha_segment(sha)?;
-        let mut response = self.api_get(&format!("{repo}/tarball/{sha}"), None).await?;
+        let mut response = self
+            .api_get_with_timeout(&format!("{repo}/tarball/{sha}"), None, ARCHIVE_TIMEOUT)
+            .await?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let location = response
                 .header("location")
                 .filter(|location| self.archive_location(location))
                 .ok_or_else(unavailable)?
                 .to_owned();
-            response = self.request("GET", location, None, None).await?;
+            response = self
+                .request("GET", location, None, None, ARCHIVE_TIMEOUT)
+                .await?;
         }
         response.check_status()?;
         collect(response.body, max_bytes)
@@ -435,6 +499,36 @@ async fn collect(mut body: impl HttpBody, limit: usize) -> Result<Vec<u8>, BodyE
     Ok(bytes)
 }
 
+fn valid_endpoint(endpoint: &str, scheme: &str, origin_only: bool) -> bool {
+    let Some(rest) = endpoint.strip_prefix(scheme) else {
+        return false;
+    };
+    if rest
+        .bytes()
+        .any(|byte| byte.is_ascii_control() || matches!(byte, b' ' | b'\\' | b'?' | b'#'))
+    {
+        return false;
+    }
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if origin_only && !path.is_empty() {
+        return false;
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }) && port.is_none_or(|port| {
+        !port.is_empty()
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok()
+    })
+}
+
 fn valid_owner(owner: &str) -> bool {
     owner.len() <= 39
         && owner
@@ -461,7 +555,8 @@ fn repo_path(repo: &str) -> Result<String, ServiceError> {
 }
 
 fn ref_segment(reference: &str) -> Result<String, ServiceError> {
-    if reference == "@"
+    if reference.len() > MAX_ENCODED_REF_BYTES
+        || reference == "@"
         || reference.starts_with('-')
         || reference.ends_with('.')
         || reference.contains("..")
@@ -478,10 +573,13 @@ fn ref_segment(reference: &str) -> Result<String, ServiceError> {
     }
     let mut encoded = String::new();
     for byte in reference.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/') {
             encoded.push(char::from(byte));
         } else {
             write!(encoded, "%{byte:02X}").expect("writing to a string");
+        }
+        if encoded.len() > MAX_ENCODED_REF_BYTES {
+            return Err(invalid_path());
         }
     }
     Ok(encoded)
@@ -529,7 +627,7 @@ pub use wasm::{WorkerBody, WorkerHttp};
 mod wasm {
     use super::*;
     use worker::{
-        Fetch, Headers, Method, Request, RequestInit, RequestRedirect, ResponseBody,
+        AbortSignal, Fetch, Headers, Method, Request, RequestInit, RequestRedirect, ResponseBody,
         js_sys::{Reflect, Uint8Array},
         wasm_bindgen::{JsCast, JsValue},
         wasm_bindgen_futures::{JsFuture, spawn_local},
@@ -539,7 +637,10 @@ mod wasm {
     #[derive(Clone, Copy, Debug, Default)]
     pub struct WorkerHttp;
 
-    pub struct WorkerBody(Option<ReadableStreamDefaultReader>);
+    pub struct WorkerBody {
+        reader: Option<ReadableStreamDefaultReader>,
+        deadline: AbortSignal,
+    }
 
     impl HttpBackend for WorkerHttp {
         type Body = WorkerBody;
@@ -548,6 +649,10 @@ mod wasm {
             &self,
             request: HttpRequest,
         ) -> Result<HttpResponse<WorkerBody>, TransportError> {
+            let milliseconds =
+                u32::try_from(request.timeout.as_millis()).map_err(|_| TransportError)?;
+            let deadline =
+                AbortSignal::from(worker::web_sys::AbortSignal::timeout_with_u32(milliseconds));
             let headers = Headers::new();
             for (name, value) in request.headers {
                 headers.set(&name, &value).map_err(|_| TransportError)?;
@@ -566,7 +671,7 @@ mod wasm {
             let request =
                 Request::new_with_init(&request.url, &init).map_err(|_| TransportError)?;
             let response = Fetch::Request(request)
-                .send()
+                .send_with_signal(&deadline)
                 .await
                 .map_err(|_| TransportError)?;
             let reader = match response.body() {
@@ -579,25 +684,31 @@ mod wasm {
             Ok(HttpResponse {
                 status: response.status_code(),
                 headers: response.headers().entries().collect(),
-                body: WorkerBody(reader),
+                body: WorkerBody { reader, deadline },
             })
         }
     }
 
     impl HttpBody for WorkerBody {
         async fn next_chunk(&mut self, remaining: usize) -> Result<Option<Vec<u8>>, BodyError> {
-            let Some(reader) = &self.0 else {
+            let Some(reader) = &self.reader else {
                 return Ok(None);
             };
+            if self.deadline.aborted() {
+                return Err(BodyError::Unavailable);
+            }
             let result = JsFuture::from(reader.read())
                 .await
                 .map_err(|_| BodyError::Unavailable)?;
+            if self.deadline.aborted() {
+                return Err(BodyError::Unavailable);
+            }
             let field = |key| {
                 Reflect::get(&result, &JsValue::from_str(key)).map_err(|_| BodyError::Unavailable)
             };
             if field("done")?.as_bool() == Some(true) {
                 reader.release_lock();
-                self.0 = None;
+                self.reader = None;
                 return Ok(None);
             }
             let bytes: Uint8Array = field("value")?
@@ -612,12 +723,30 @@ mod wasm {
 
     impl Drop for WorkerBody {
         fn drop(&mut self) {
-            if let Some(reader) = self.0.take() {
+            if let Some(reader) = self.reader.take() {
                 let cancelled = reader.cancel();
                 spawn_local(async move {
                     let _ = JsFuture::from(cancelled).await;
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_test_constructor_accepts_insecure_fixture_endpoints() {
+        assert!(
+            FetchGitHub::new_insecure_for_test(
+                (),
+                "http://example.org/api",
+                "http://example.org/jwks",
+                "https://example.org",
+            )
+            .is_ok()
+        );
     }
 }
