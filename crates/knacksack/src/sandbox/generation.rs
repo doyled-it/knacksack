@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    agents::{AdapterError, Agent, PartId, build::SandboxRewrite},
+    agents::{AdapterError, Agent, AgentEnv, PartId, build::SandboxRewrite},
     powers::PowerTable,
 };
 
@@ -14,14 +14,88 @@ use crate::{
 pub trait SandboxProbe {
     /// A negative result keeps generated commands in their original form.
     fn usable(&self) -> bool;
+
+    /// A plain description of the failure for the sync warning.
+    fn failure(&self) -> Option<String> {
+        (!self.usable()).then(|| "the launch probe failed".into())
+    }
 }
 
-/// Allow platforms with a backend to generate wrappers before launch probing is implemented.
+/// Select the candidate backend without starting a process.
 pub struct NotProbed;
 
 impl SandboxProbe for NotProbed {
     fn usable(&self) -> bool {
         true
+    }
+}
+
+pub(crate) struct LaunchProbe(Option<String>);
+
+impl LaunchProbe {
+    pub(crate) fn run(launcher: &Path, env: &AgentEnv) -> Self {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use std::time::Duration;
+
+        let programs = if cfg!(target_os = "macos") {
+            &["/usr/bin/true"][..]
+        } else {
+            &["/usr/bin/true", "/bin/true"][..]
+        };
+        let Some(program) = programs.iter().find(|path| Path::new(path).is_file()) else {
+            return Self(Some(
+                "the launch probe could not find the system true command".into(),
+            ));
+        };
+        let powers = URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&PowerTable::default()).expect("powers serialize"));
+        let mut spec = env.spec(
+            launcher.to_string_lossy(),
+            vec![
+                "exec".into(),
+                "--powers".into(),
+                powers,
+                "--part".into(),
+                "probe".into(),
+                "--".into(),
+                (*program).into(),
+            ],
+        );
+        spec.env.push((
+            "KNACKSACK_STATE_DIR".into(),
+            env.state_dir.to_string_lossy().into_owned(),
+        ));
+        spec.timeout = Duration::from_secs(5);
+        let reason = match env.runner.run(&spec) {
+            Ok(output) if output.status == 0 => None,
+            Ok(output) => {
+                let mut reason = if output.status < 0 {
+                    "the launch probe was terminated by a signal".into()
+                } else {
+                    format!("the launch probe exited with code {}", output.status)
+                };
+                let detail =
+                    crate::output::sanitize::text(output.stderr.lines().next().unwrap_or_default());
+                let detail: String = detail.trim().chars().take(240).collect();
+                if !detail.is_empty() {
+                    reason.push_str(": ");
+                    reason.push_str(&detail);
+                }
+                Some(reason)
+            }
+            Err(error) => Some(format!("the launch probe could not run: {error}")),
+        };
+        Self(reason)
+    }
+}
+
+impl SandboxProbe for LaunchProbe {
+    fn usable(&self) -> bool {
+        self.0.is_none()
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.0.clone()
     }
 }
 
@@ -60,6 +134,7 @@ pub(crate) struct Generation {
     pub mode: SandboxMode,
     pub launcher: Option<Launcher>,
     pub tables: BTreeMap<PartId, PowerTable>,
+    pub retained_fingerprint: Option<String>,
 }
 
 impl Generation {
@@ -285,6 +360,107 @@ mod unix {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn launch_probe_reports_a_sanitized_first_line_and_uses_the_agent_environment() {
+        use crate::agents::env::{CommandOutput, FakeRunner};
+        use std::{sync::Arc, time::Duration};
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let state = root.path().join("state");
+        let runner = Arc::new(FakeRunner::with_handler(|spec| {
+            assert_eq!(spec.timeout, Duration::from_secs(5));
+            assert_eq!(&spec.args[..2], ["exec", "--powers"]);
+            assert_eq!(&spec.args[3..6], ["--part", "probe", "--"]);
+            let value = &spec.args[2];
+            use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+            let table: PowerTable =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(value).unwrap()).unwrap();
+            assert_eq!(table, PowerTable::default());
+            Ok(CommandOutput {
+                status: 71,
+                stdout: String::new(),
+                stderr: "sandbox_apply: Operation not permitted\u{202e}\nignored".into(),
+            })
+        }));
+        let env = crate::agents::AgentEnv::new(home.clone(), state.clone(), runner.clone());
+        let probe = LaunchProbe::run(&state.join("bin/ks"), &env);
+        assert!(!probe.usable());
+        assert_eq!(
+            probe.failure().as_deref(),
+            Some("the launch probe exited with code 71: sandbox_apply: Operation not permitted")
+        );
+        let calls = runner.calls();
+        assert!(
+            calls[0]
+                .env
+                .contains(&("HOME".into(), home.display().to_string()))
+        );
+        assert!(
+            calls[0]
+                .env
+                .contains(&("KNACKSACK_STATE_DIR".into(), state.display().to_string()))
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn launch_probe_contract() {
+        use crate::agents::env::RealRunner;
+        use std::sync::Arc;
+        let required = std::env::var("KS_REQUIRE_SANDBOX").as_deref() == Ok("1");
+        let this = std::env::current_exe().unwrap();
+        let executable = this.parent().unwrap().parent().unwrap().join("ks");
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let mut env = AgentEnv::new(root.join("home"), root.join("state"), Arc::new(RealRunner));
+        env.path = Some("/usr/bin:/bin".into());
+        fs::create_dir(&env.home).unwrap();
+        let launcher = Launcher::inspect(&env.state_dir, &executable);
+        let probe = launcher
+            .and_then(|launcher| launcher.refresh().map(|()| launcher))
+            .map(|launcher| LaunchProbe::run(&launcher.link, &env));
+        let available = probe.as_ref().is_ok_and(SandboxProbe::usable);
+        if !available {
+            let reason =
+                probe.map_or_else(|error| error.to_string(), |probe| probe.failure().unwrap());
+            assert!(!required, "{reason}");
+            eprintln!("Skipping sandbox launch probe contract: {reason}");
+            return;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            use crate::agents::env::{CommandOutput, CommandRunner, CommandSpec, RunError};
+
+            struct InsideSeatbelt;
+            impl CommandRunner for InsideSeatbelt {
+                fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
+                    let mut outer = spec.clone();
+                    outer.program = "/usr/bin/sandbox-exec".into();
+                    outer.args = [
+                        "-p".into(),
+                        "(version 1) (allow default)".into(),
+                        spec.program.clone(),
+                    ]
+                    .into_iter()
+                    .chain(spec.args.iter().cloned())
+                    .collect();
+                    RealRunner.run(&outer)
+                }
+            }
+            env.runner = Arc::new(InsideSeatbelt);
+            let failure = LaunchProbe::run(&env.state_dir.join("bin/ks"), &env)
+                .failure()
+                .expect("an already sandboxed process must report that it cannot start Seatbelt");
+            assert!(
+                failure.contains("exit") && failure.contains("71"),
+                "{failure}"
+            );
+        }
+    }
 
     #[test]
     fn stable_install_path_skips_unrelated_binaries_and_the_managed_link() {

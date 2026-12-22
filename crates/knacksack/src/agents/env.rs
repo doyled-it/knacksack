@@ -471,7 +471,8 @@ fn capture(
         }
         if let Some((status, when)) = exited
             && ((stdout_read == StreamRead::Eof && stderr_read == StreamRead::Eof)
-                || when.elapsed() >= PIPE_GRACE)
+                || when.elapsed() >= PIPE_GRACE
+                || start.elapsed() >= spec.timeout)
         {
             return Ok(output(status, stdout, stderr));
         }

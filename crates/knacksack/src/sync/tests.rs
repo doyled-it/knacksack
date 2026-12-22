@@ -2818,6 +2818,17 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
     };
     let launcher = root.join("launcher");
     write_executable(&launcher, "#!/bin/sh\nexit 0\n");
+    use std::cell::Cell;
+    struct Probe<'a>(&'a Cell<usize>, &'a Cell<bool>);
+    impl crate::sync::engine::SandboxProbe for Probe<'_> {
+        fn usable(&self) -> bool {
+            self.0.set(self.0.get() + 1);
+            self.1.get()
+        }
+    }
+    let calls = Cell::new(0);
+    let usable = Cell::new(true);
+    let probe = Probe(&calls, &usable);
     let run = |off| {
         let result = engine
             .sync(
@@ -2825,6 +2836,7 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
                     locked: true,
                     trust: true,
                     no_sandbox: off,
+                    sandbox_probe: Some(&probe),
                     launcher_exe: Some(&launcher),
                     ..Request::default()
                 },
@@ -2850,6 +2862,7 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
         (result, owner, generated)
     };
     let (_, first, generated) = run(false);
+    assert_eq!(calls.get(), 1);
     let hook: Value =
         serde_json::from_slice(&fs::read(generated.join("hooks/hooks.json")).unwrap()).unwrap();
     let mcp: Value =
@@ -2872,12 +2885,28 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
     let count = runner.calls().len();
     assert!(run(false).0.audited);
     assert_eq!(runner.calls().len(), count);
+    assert_eq!(calls.get(), 1);
     let replaced = root.join("replacement");
     write_executable(&replaced, "#!/bin/sh\nexit 1\n");
     fs::rename(&replaced, &launcher).unwrap();
     let (_, second, _) = run(false);
     assert!(second.generation > first.generation);
+    assert_eq!(calls.get(), 2);
+    let replaced = root.join("replacement");
+    write_executable(&replaced, "#!/bin/sh\nexit 71\n");
+    fs::rename(&replaced, &launcher).unwrap();
+    usable.set(false);
+    let (failed_probe, retained, _) = run(false);
+    assert_eq!(retained.generation, second.generation);
+    assert!(
+        failed_probe
+            .warnings
+            .iter()
+            .any(|warning| warning.headline.contains("sandboxing is off"))
+    );
+    assert_eq!(calls.get(), 3);
     let (_, off, generated) = run(true);
+    assert_eq!(calls.get(), 3);
     assert!(off.generation > second.generation);
     assert_eq!(
         serde_json::to_value(&off).unwrap()["packages"][0]["sandbox"],
@@ -2887,7 +2916,18 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
         fs::read(generated.join("hooks/hooks.json")).unwrap(),
         fs::read(tree.join("hooks/hooks.json")).unwrap()
     );
+    let (failed_probe, unwrapped, _) = run(false);
+    assert_eq!(calls.get(), 4);
+    assert_eq!(failed_probe.warnings.len(), 1);
+    assert!(
+        failed_probe.warnings[0]
+            .headline
+            .contains("sandboxing is off")
+    );
+    assert_eq!(unwrapped.packages[0].sandbox, SandboxMode::Off);
+    usable.set(true);
     assert!(run(false).1.generation > off.generation);
+    assert_eq!(calls.get(), 5);
     check_lock_command();
 
     fs::remove_file(&link).unwrap();

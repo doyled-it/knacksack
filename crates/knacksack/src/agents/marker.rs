@@ -519,6 +519,9 @@ pub(super) fn timestamp(time: SystemTime) -> i64 {
 }
 
 fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
+    if let Some(fingerprint) = &package.sandbox.retained_fingerprint {
+        return fingerprint.clone();
+    }
     let original = fingerprint(&FingerprintInputs {
         name: &package.name,
         version: package.version.as_ref(),
