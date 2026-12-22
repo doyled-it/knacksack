@@ -127,9 +127,12 @@ the action proceed. Run `ks sync` to restore the link.
 
 When sync needs to generate a copy with eligible commands, it checks that the
 launcher can start the system `true` command with an empty powers table. The
-probe uses the current environment and has a five-second deadline. Sync probes
-at most once per run. Audits of unchanged installations, dry runs, and runs
-with `--no-sandbox` skip the probe.
+probe uses the current working directory and environment and has a five-second
+deadline. It uses a temporary launcher and state directory, which sync removes
+after the probe. Sync updates the live launcher only after approval, when
+applying changes. Audits of unchanged installations, dry runs, and runs with
+`--no-sandbox` skip the probe. A successful probe applies to sync's environment.
+Agents may impose additional restrictions when launching commands.
 
 If the probe fails, sync warns and leaves newly generated commands unwrapped.
 Previously wrapped packages with unchanged inputs keep their wrappers. The
