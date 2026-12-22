@@ -1172,6 +1172,9 @@ fn check_reports_code_as_advisory_notes_for_runnable_parts() {
             "note: what ks finds in the code of sample (1 hook)",
         ))
         .stderr(contains(
+            "Sandbox limits shown assume a sandboxed installation.",
+        ))
+        .stderr(contains(
             "  ks cannot verify this code.\n    contacts: `a.example.org` ready.sh:2",
         ))
         .stderr(contains("help: run `ks check -v` to list every item"))

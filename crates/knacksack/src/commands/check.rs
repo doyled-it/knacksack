@@ -75,7 +75,8 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
                     .map(|part| (part.kind, part.label.as_str(), &part.findings)),
                 globals.verbose > 0,
             );
-            let mut sandbox_lines = Vec::new();
+            let mut sandbox_lines =
+                b"  Sandbox limits shown assume a sandboxed installation.\n".to_vec();
             for part in &package.parts {
                 let _ = writeln!(
                     &mut sandbox_lines,
