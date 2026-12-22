@@ -40,8 +40,8 @@ flate2.workspace = true
 tar.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = { version = "0.4.8", default-features = false }
-rustix = { version = "1.1.6", default-features = false, features = ["process"] }
+landlock.workspace = true
+rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 flate2.workspace = true
