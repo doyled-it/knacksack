@@ -34,18 +34,28 @@ const TEMP_LIMIT: u64 = 256 * 1024 * 1024;
 const MAX_TEMP_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const RECENT_DENIAL_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-fn launcher_issue(link: &Path, executable: &Path) -> Option<&'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum LauncherIssue {
+    Missing,
+    Dangling,
+    DifferentBinary,
+    Invalid(&'static str),
+}
+
+fn launcher_issue(link: &Path, executable: &Path) -> Option<LauncherIssue> {
     match fs::symlink_metadata(link) {
-        Ok(metadata) if !metadata.is_symlink() => return Some("is not a symbolic link"),
+        Ok(metadata) if !metadata.is_symlink() => {
+            return Some(LauncherIssue::Invalid("is not a symbolic link"));
+        }
         Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => return Some("is missing"),
-        Err(_) => return Some("could not be checked"),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Some(LauncherIssue::Missing),
+        Err(_) => return Some(LauncherIssue::Invalid("could not be checked")),
     }
     match link.canonicalize() {
         Ok(target) if same_install(&target, executable) => None,
-        Ok(_) => Some("points to a different binary"),
-        Err(error) if error.kind() == ErrorKind::NotFound => Some("has a missing target"),
-        Err(_) => Some("could not be resolved"),
+        Ok(_) => Some(LauncherIssue::DifferentBinary),
+        Err(error) if error.kind() == ErrorKind::NotFound => Some(LauncherIssue::Dangling),
+        Err(_) => Some(LauncherIssue::Invalid("could not be resolved")),
     }
 }
 
@@ -65,16 +75,23 @@ pub(super) fn check_launcher(selected: &Selected<'_>, owned: &Owned, result: &mu
             }
             let scope = &selected.session.scope;
             let path = sanitize::entry(&link.to_string_lossy());
+            let (message, severity, repairable) = match issue {
+                LauncherIssue::Missing => ("is missing", Severity::Problem, true),
+                LauncherIssue::Dangling => ("has a missing target", Severity::Problem, true),
+                LauncherIssue::DifferentBinary => {
+                    ("points to a different binary", Severity::Warning, false)
+                }
+                LauncherIssue::Invalid(message) => (message, Severity::Problem, false),
+            };
             result.findings.push(Finding::new(
                 LAUNCHER,
-                Severity::Warning,
+                severity,
                 None,
                 Some(scope),
-                Diagnostic::warning(format!("the sandbox launcher `{path}` {issue}"))
+                Diagnostic::warning(format!("the sandbox launcher `{path}` {message}"))
                     .help(format!("run {}", ks(scope, "sync", ""))),
             ));
-            result.repair_launcher |=
-                selected.lock.is_some() && matches!(issue, "is missing" | "has a missing target");
+            result.repair_launcher |= selected.lock.is_some() && repairable;
         }
     }
 }
@@ -741,11 +758,14 @@ mod tests {
         let launcher = Launcher::inspect(&root.join("state"), &executable).unwrap();
         let link = &launcher.link;
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        assert_eq!(launcher_issue(link, &executable), Some("is missing"));
+        assert_eq!(
+            launcher_issue(link, &executable),
+            Some(LauncherIssue::Missing)
+        );
         symlink(root.join("gone"), link).unwrap();
         assert_eq!(
             launcher_issue(link, &executable),
-            Some("has a missing target")
+            Some(LauncherIssue::Dangling)
         );
         fs::remove_file(link).unwrap();
         let other = root.join("other");
@@ -753,7 +773,7 @@ mod tests {
         symlink(&other, link).unwrap();
         assert_eq!(
             launcher_issue(link, &executable),
-            Some("points to a different binary")
+            Some(LauncherIssue::DifferentBinary)
         );
         fs::remove_file(link).unwrap();
         symlink(&executable, link).unwrap();
