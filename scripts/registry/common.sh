@@ -73,3 +73,24 @@ registry_bucket() {
             | select(length == 1) | .[0] | select(test("^[a-z0-9][a-z0-9-]*$"))
         '
 }
+
+# Keep deploy and switch status on the same response contract.
+read_health() {
+    # shellcheck disable=SC2016
+    "$jq_bin" -sce --arg http "$1" '
+        def failure:
+            type == "object" and (.job == "daily" or .job == "hourly")
+            and (.kind | type == "string") and (.at | fromdateiso8601 | type == "number");
+        select(length == 1) | .[0] | select(
+            (.frozen | type == "boolean") and (.paused | type == "boolean")
+            and has("resign_age_hours")
+            and (.resign_age_hours == null or (.resign_age_hours | type == "number" and . >= 0))
+            and has("last_cron_failure") and (.last_cron_failure == null or (.last_cron_failure | failure))
+            and (
+                ($http == "200" and .status == "ok" and .frozen == false and .paused == false
+                    and has("reason") and .reason == null and .last_cron_failure == null)
+                or ($http == "503" and .status == "attention" and (.reason | type == "string" and length > 0))
+            )
+        )
+    ' "$2"
+}

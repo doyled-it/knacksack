@@ -1,5 +1,6 @@
 use registry_worker::{
-    pages::{PAGE_HEADERS, StatusData, render},
+    cron_status::{CronFailure, CronJob},
+    pages::{IndexStatus, PAGE_HEADERS, StatusData, render},
     router::Page,
 };
 
@@ -53,7 +54,7 @@ fn pages_have_security_headers_and_escape_dynamic_html() {
 
 #[test]
 fn status_displays_paused_configuration_and_overdue_maintenance() {
-    use registry_worker::pages::{IndexStatus, render_at_origin};
+    use registry_worker::pages::render_at_origin;
     let now = "2026-12-22T06:00:01Z".parse().unwrap();
     let data = StatusData {
         kill_switch: Some(true),
@@ -62,7 +63,11 @@ fn status_displays_paused_configuration_and_overdue_maintenance() {
         last_resign_ok_at: Some("2026-12-21T04:00:00Z".parse().unwrap()),
         last_backup_ok_at: Some("2026-12-22T04:00:00Z".parse().unwrap()),
         last_hourly_ok_at: Some("2026-12-22T05:17:00Z".parse().unwrap()),
-        last_cron_failure: Some("index_busy".into()),
+        last_cron_failure: Some(CronFailure {
+            job: CronJob::Daily,
+            kind: "index_busy".into(),
+            at: now,
+        }),
         ..Default::default()
     };
     let status = render_at_origin(
@@ -93,4 +98,209 @@ fn status_displays_paused_configuration_and_overdue_maintenance() {
     .body;
     assert!(text.contains("Policy: https://status.example.org/status\n"));
     assert!(text.contains("Canonical: https://status.example.org/.well-known/security.txt\n"));
+}
+
+fn time(value: &str) -> knacksack_index::registry::Timestamp {
+    value.parse().unwrap()
+}
+
+fn healthy() -> StatusData {
+    StatusData {
+        index_status: IndexStatus::Available,
+        generated_at: Some(time("2026-12-22T05:00:00Z")),
+        expires_at: Some(time("2026-12-24T05:00:00Z")),
+        last_resign_ok_at: Some(time("2026-12-22T04:00:00Z")),
+        last_daily_ok_at: Some(time("2026-12-22T04:00:00Z")),
+        last_hourly_ok_at: Some(time("2026-12-22T05:17:00Z")),
+        kill_switch: Some(false),
+        jwks_age_secs: Some(30),
+        frozen: Some(false),
+        corrupt_records: Some(0),
+        ..Default::default()
+    }
+}
+
+fn headline(data: &StatusData) -> String {
+    let page = render(
+        Page::Status,
+        "example.org",
+        time("2026-12-22T06:00:00Z"),
+        data,
+    );
+    page.body
+        .split_once("<strong>")
+        .unwrap()
+        .1
+        .split_once("</strong>")
+        .unwrap()
+        .0
+        .into()
+}
+
+#[test]
+fn status_reports_the_first_current_problem() {
+    type Case = (&'static str, fn(&mut StatusData));
+    let cases: [Case; 10] = [
+        ("resign overdue", |data| {
+            data.last_resign_ok_at = None;
+            data.last_hourly_ok_at = None;
+        }),
+        ("resign overdue", |data| {
+            data.last_resign_ok_at = Some(time("2026-12-10T06:00:00Z"))
+        }),
+        ("hourly maintenance overdue", |data| {
+            data.last_hourly_ok_at = Some(time("2026-12-22T03:59:59Z"))
+        }),
+        ("kill switch on (invalid value)", |data| {
+            data.kill_switch = Some(true);
+            data.invalid_kill_switch = true;
+        }),
+        ("kill switch on", |data| data.kill_switch = Some(true)),
+        ("OIDC keys stale", |data| data.jwks_age_secs = Some(86_401)),
+        ("writer frozen", |data| data.frozen = Some(true)),
+        ("corrupt state records", |data| {
+            data.corrupt_records = Some(1)
+        }),
+        ("index metadata expired", |data| {
+            data.expires_at = Some(time("2026-12-22T06:00:00Z"))
+        }),
+        ("index unavailable", |data| {
+            data.index_status = IndexStatus::Unavailable
+        }),
+    ];
+    for (reason, change) in cases {
+        let mut data = healthy();
+        assert_eq!(headline(&data), "Healthy");
+        change(&mut data);
+        assert_eq!(headline(&data), format!("Needs attention: {reason}"));
+    }
+
+    let data = StatusData {
+        last_resign_ok_at: Some(time("2026-12-21T04:00:00Z")),
+        last_hourly_ok_at: Some(time("2026-12-22T04:00:00Z")),
+        jwks_age_secs: Some(86_400),
+        ..healthy()
+    };
+    assert_eq!(headline(&data), "Healthy");
+}
+
+#[test]
+fn status_distinguishes_current_failures_from_recovered_jobs() {
+    let mut data = healthy();
+    for (job, reason) in [(CronJob::Daily, "daily"), (CronJob::Hourly, "hourly")] {
+        data.last_cron_failure = Some(CronFailure {
+            job,
+            kind: "index_busy".into(),
+            at: time("2026-12-22T05:30:00Z"),
+        });
+        assert_eq!(
+            headline(&data),
+            format!("Needs attention: {reason} job failed")
+        );
+        let page = render(
+            Page::Status,
+            "example.org",
+            time("2026-12-22T06:00:00Z"),
+            &data,
+        );
+        assert!(page.body.contains(&format!(
+            "{reason}: index_busy at 2026-12-22T05:30:00Z (30 min ago)"
+        )));
+        match job {
+            CronJob::Daily => data.last_daily_ok_at = Some(time("2026-12-22T05:30:00Z")),
+            CronJob::Hourly => data.last_hourly_ok_at = Some(time("2026-12-22T05:30:00Z")),
+        }
+        assert_eq!(headline(&data), "Healthy");
+    }
+}
+
+#[test]
+fn status_keeps_missing_data_unknown() {
+    let mut data = StatusData::default();
+    assert_eq!(headline(&data), "Status unknown");
+    data.index_status = IndexStatus::Empty;
+    assert_eq!(headline(&data), "Index empty");
+    let page = render(
+        Page::Status,
+        "example.org",
+        time("2026-12-22T06:00:00Z"),
+        &data,
+    );
+    assert!(
+        page.body
+            .contains("OIDC key cache age</dt><dd>unknown (not yet refreshed)")
+    );
+}
+
+#[test]
+fn health_json_matches_the_status_headline_and_reports_pause() {
+    use registry_worker::pages::render_health;
+    use serde_json::json;
+
+    let now = time("2026-12-22T06:00:00Z");
+    let mut data = healthy();
+    assert_eq!(
+        render_health(&data, now).unwrap(),
+        (
+            200,
+            json!({
+                "frozen": false,
+                "paused": false,
+                "status": "ok",
+                "reason": null,
+                "last_cron_failure": null,
+                "resign_age_hours": 2,
+            })
+        )
+    );
+
+    data.kill_switch = Some(true);
+    data.invalid_kill_switch = true;
+    let (status, body) = render_health(&data, now).unwrap();
+    assert_eq!(status, 503);
+    assert_eq!(body["paused"], true);
+    assert_eq!(body["status"], "attention");
+    assert_eq!(body["reason"], "kill switch on (invalid value)");
+    assert_eq!(
+        headline(&data),
+        format!("Needs attention: {}", body["reason"].as_str().unwrap())
+    );
+
+    data.frozen = Some(true);
+    let (status, body) = render_health(&data, now).unwrap();
+    assert_eq!(status, 503);
+    assert_eq!(body["frozen"], true);
+    assert_eq!(body["reason"], "kill switch on (invalid value)");
+
+    assert!(render_health(&StatusData::default(), now).is_none());
+}
+
+#[test]
+fn health_clears_a_failure_after_only_its_own_jobs_success() {
+    use registry_worker::pages::render_health;
+    use serde_json::json;
+
+    let now = time("2026-12-22T06:00:00Z");
+    let mut data = healthy();
+    data.last_cron_failure = Some(CronFailure {
+        job: CronJob::Daily,
+        kind: "index_busy".into(),
+        at: time("2026-12-22T05:00:00Z"),
+    });
+
+    let (status, body) = render_health(&data, now).unwrap();
+    assert_eq!(status, 503);
+    assert_eq!(body["reason"], "daily job failed");
+    assert_eq!(
+        body["last_cron_failure"],
+        json!({
+            "job": "daily", "kind": "index_busy", "at": "2026-12-22T05:00:00Z"
+        })
+    );
+
+    data.last_daily_ok_at = Some(time("2026-12-22T05:00:00Z"));
+    let (status, body) = render_health(&data, now).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body["reason"], json!(null));
+    assert_eq!(body["last_cron_failure"], json!(null));
 }

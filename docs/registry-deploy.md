@@ -56,7 +56,7 @@ Complete staging first, then repeat for production. Run the scripts from the rep
 16. Run `scripts/registry/deploy.sh "$env"` to review the bundle and preflight output.
 17. Run `scripts/registry/deploy.sh "$env" --yes --first` before the domain is attached. Type the environment name. For production, use a clean, pushed `main` checkout and set `KS_STAGING_PROVEN` to the full commit SHA you exercised on staging.
 18. In Workers & Pages, add the custom domain to the deployed Worker under **Settings > Domains & Routes**. Leave the preview and `workers.dev` URLs disabled.
-19. Check `curl -fsS "https://$KS_REGISTRY_HOST/v1/health"` for `"frozen":false` and `"kill_switch":false`.
+19. Check `curl -fsS "https://$KS_REGISTRY_HOST/v1/health"` for `"frozen":false` and `"paused":false`.
 20. Check `curl -fsS "https://$KS_REGISTRY_HOST/.well-known/security.txt"` for the monitored contacts.
 21. Check `curl -fsS "https://$KS_REGISTRY_HOST/status"` for maintenance and index status. On a new empty store, wait for the first hourly maintenance run to create signed metadata.
 22. From a client configured with this environment's trusted roots, run `ks search example` and confirm the signed index loads. Record the staging commit only after the staging smoke checks pass.
@@ -122,7 +122,7 @@ curl -fsS -H 'Content-Type: application/json' --data-binary @request.json \
 
 ## Script refusal conditions
 
-- `deploy.sh` rejects a dirty tree, production off `main`, or a HEAD absent from remote-tracking branches. It performs a dry run before it asks for confirmation. Actual deployment requires `--yes` and an exact typed environment name. Production also needs a matching staging proof or the explicit override. A frozen writer, a cron failure less than two hours old, or invalid health data blocks deployment. `--first` permits unavailable health only before the first deployment and is refused when an HTTP endpoint responds.
+- `deploy.sh` rejects a dirty tree, production off `main`, or a HEAD absent from remote-tracking branches. It performs a dry run before it asks for confirmation. Actual deployment requires `--yes` and an exact typed environment name. Production also needs a matching staging proof or the explicit override. A frozen writer, an unresolved cron failure less than two hours old, or invalid health data blocks deployment. The script prints the first attention reason from the status page. `--first` permits unavailable health only before the first deployment and is refused when an HTTP endpoint responds.
 - `bootstrap.sh` prints the plan without `--yes`. It refuses a mismatched confirmation and stops if bucket creation fails for any reason other than an existing bucket. Enter the credentials at Wrangler's prompts.
 - `publish-keys.sh` checks the candidate with `registry-tools verify-keys` before any upload. Missing pins, expired or invalid keys, and a serial at or below the served list block the write. A valid candidate with less than 21 days left still verifies, with a warning. Without a reachable live list, compare the candidate serial with your deployment records. Serialize key uploads for each environment. The upload requires `--yes` and the typed environment.
 - `kill-switch.sh` requires the typed environment for `on` and `off`. The `status` command requires a health response carrying a boolean switch state.

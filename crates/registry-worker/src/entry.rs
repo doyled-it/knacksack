@@ -9,7 +9,7 @@ use crate::{
     clock::JsClock,
     http_response::{bounded_publish_body, error, method_not_allowed, not_found},
     index_http::{cache_control, content_type, etag_matches},
-    pages::{IndexStatus, StatusData, configured_contact_domain, render_at_origin},
+    pages::{IndexStatus, StatusData, configured_contact_domain, render_at_origin, render_health},
     router::{CRONS, Page, Route, forward_method, route},
     writer::{INTERNAL_ORIGIN, WriterStatus},
 };
@@ -23,6 +23,7 @@ async fn fetch(request: Request, env: Env, context: Context) -> Result<Response>
         Route::Static(key) => serve_static(&env, &request, key, head).await,
         Route::Page(Page::Status) => serve_cached_status(&env, &request, &context).await,
         Route::Page(page) => serve_page(&env, &request, page).await,
+        Route::Forward if path == "/v1/health" => serve_health(&env).await,
         Route::Forward if method == "POST" => forward_post(&env, &request).await,
         Route::Forward => forward(&env, request).await,
         Route::NotFound => not_found(),
@@ -192,6 +193,14 @@ async fn serve_page(env: &Env, request: &Request, page: Page) -> Result<Response
     Ok(builder.fixed(page.body.into_bytes()))
 }
 
+async fn serve_health(env: &Env) -> Result<Response> {
+    let data = status_data(env).await;
+    let Some((status, body)) = render_health(&data, JsClock.now()) else {
+        return error(503, "writer_unavailable", "Registry writer is unavailable");
+    };
+    Ok(Response::from_json(&body)?.with_status(status))
+}
+
 async fn status_data(env: &Env) -> StatusData {
     let mut data = StatusData {
         index_status: IndexStatus::Unavailable,
@@ -228,6 +237,7 @@ async fn status_data(env: &Env) -> StatusData {
         data.last_resign_ok_at = writer.last_resign_ok_at;
         data.last_backup_ok_at = writer.last_backup_ok_at;
         data.last_hourly_ok_at = writer.last_hourly_ok_at;
+        data.last_daily_ok_at = writer.last_daily_ok_at;
         data.last_cron_failure = writer.last_cron_failure;
     }
     data

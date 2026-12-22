@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 
+
 scripts=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(dirname "$scripts")
 scratch_base=$repo/docs/superpowers/registry-live
@@ -103,15 +104,23 @@ case "$1" in
         code=200
         case "${HEALTH:-healthy}" in
             unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
-            http-error) [ -z "$format" ] || printf '503'; exit 22 ;;
-            frozen-http) code=503; body='{"frozen":true,"kill_switch":true}' ;;
-            frozen) body='{"frozen":true,"kill_switch":true,"last_cron_failure_at":null}' ;;
-            recent)
-                now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-                body='{"frozen":false,"kill_switch":false,"last_cron_failure_at":"'"$now"'"}'
+            http-error) code=503; body='{"status":"error"}' ;;
+            frozen) code=503
+                body='{"frozen":true,"paused":false,"status":"attention","reason":"writer frozen","last_cron_failure":null,"resign_age_hours":0}'
                 ;;
-            old) body='{"frozen":false,"kill_switch":false,"last_cron_failure_at":"2000-01-01T00:00:00Z"}' ;;
-            healthy) body='{"frozen":false,"kill_switch":false,"last_cron_failure_at":null}' ;;
+            recent) code=503
+                now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+                body='{"frozen":false,"paused":false,"status":"attention","reason":"hourly job failed","last_cron_failure":{"job":"hourly","kind":"index_busy","at":"'"$now"'"},"resign_age_hours":0}'
+                ;;
+            old) code=503
+                body='{"frozen":false,"paused":false,"status":"attention","reason":"hourly job failed","last_cron_failure":{"job":"hourly","kind":"index_busy","at":"2000-01-01T00:00:00Z"},"resign_age_hours":0}'
+                ;;
+            paused) code=503
+                body='{"frozen":false,"paused":true,"status":"attention","reason":"kill switch on (invalid value)","last_cron_failure":null,"resign_age_hours":0}'
+                ;;
+            healthy)
+                body='{"frozen":false,"paused":false,"status":"ok","reason":null,"last_cron_failure":null,"resign_age_hours":null}'
+                ;;
             legacy) body='{"frozen":false,"kill_switch":false}' ;;
             *) exit 99 ;;
         esac
@@ -211,7 +220,7 @@ EOF_INPUT
     test ! -s "$CURL_LOG"
 
     printf 'staging\n' | HEALTH=frozen reject 'writer is frozen' sh "$deploy" staging --yes
-    printf 'staging\n' | HEALTH=recent reject 'cron failure' sh "$deploy" staging --yes
+    printf 'staging\n' | HEALTH=recent reject 'hourly job failed' sh "$deploy" staging --yes
     printf 'staging\n' | HEALTH=legacy reject 'health data' sh "$deploy" staging --yes
     printf 'staging\n' | HEALTH=unreachable reject 'health is unreachable' sh "$deploy" staging --yes
     printf 'staging\n' | HEALTH=http-error reject 'health responded' sh "$deploy" staging --yes --first
@@ -237,6 +246,12 @@ EOF_INPUT
         sh "$deploy" production --yes --skip-staging-gate > result 2>&1
     grep -F 'warning: skipping the staging gate' result
     grep -x 'deploy --env production' "$WRANGLER_LOG"
+    grep -F 'hourly job failed' result
+
+    clear_logs
+    printf 'staging\n' | HEALTH=paused sh "$deploy" staging --yes > result 2>&1
+    grep -F 'kill switch on (invalid value)' result
+    grep -x 'deploy --env staging' "$WRANGLER_LOG"
 
     clear_logs
     printf 'staging\n' | HEALTH=unreachable sh "$deploy" staging --yes --first > result 2>&1
@@ -315,8 +330,11 @@ kill_switch_cases() {
     clear_logs
     sh "$kill_switch" status staging > result
     grep -F 'Publishes are enabled.' result
-    HEALTH=frozen-http sh "$kill_switch" status staging > result
+    HEALTH=frozen sh "$kill_switch" status staging > result
+    grep -F 'Publishes are enabled.' result
+    HEALTH=paused sh "$kill_switch" status staging > result
     grep -F 'Publishes are paused.' result
+    HEALTH=http-error reject 'health data' sh "$kill_switch" status staging
     HEALTH=unreachable reject 'could not read registry health' sh "$kill_switch" status staging
     test ! -s "$WRANGLER_LOG"
 

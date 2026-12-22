@@ -75,23 +75,24 @@ fi
 require_tool curl "$curl_bin"
 require_tool jq "$jq_bin"
 origin=$(registry_origin)
-if code=$(registry_curl -fsS -o "$run/health.json" -w '%{http_code}' "$origin/v1/health"); then
+if code=$(registry_curl -sS -o "$run/health.json" -w '%{http_code}' "$origin/v1/health"); then
     [ "$first" = false ] || fail 'Registry health responded. Remove --first.'
-    [ "$code" = 200 ] || fail "Registry health responded with HTTP $code."
-    result=$("$jq_bin" -er '
-        if .frozen == true then "frozen"
-        elif .frozen != false or (has("last_cron_failure_at") | not) then error("incomplete health")
-        elif .last_cron_failure_at == null then "ok"
-        elif now - (.last_cron_failure_at | fromdateiso8601) < 7200 then "recent"
-        else "ok"
-        end
-    ' "$run/health.json") || fail 'Registry health data is invalid or incomplete.'
-    case "$result" in
-        frozen) fail 'Registry writer is frozen.' ;;
-        recent) fail 'Registry reported a cron failure less than 2 hours ago.' ;;
-        ok) echo 'Registry health check passed.' ;;
-        *) fail 'Registry health data is invalid or incomplete.' ;;
-    esac
+    case "$code" in 200|503) ;; *) fail "Registry health responded with HTTP $code." ;; esac
+    health=$(read_health "$code" "$run/health.json") || fail 'Registry health data is invalid or incomplete.'
+    if [ "$code" = 503 ]; then
+        reason=$(printf '%s\n' "$health" | "$jq_bin" -r '.reason')
+        printf 'Registry needs attention: %s.\n' "$reason" >&2
+        if printf '%s\n' "$health" | "$jq_bin" -e '.frozen' >/dev/null; then
+            fail 'Registry writer is frozen.'
+        fi
+        if printf '%s\n' "$health" | "$jq_bin" -e '
+            .last_cron_failure != null and (now - (.last_cron_failure.at | fromdateiso8601) < 7200)
+        ' >/dev/null; then
+            fail 'Registry reported a cron failure less than 2 hours ago.'
+        fi
+    else
+        echo 'Registry health check passed.'
+    fi
 elif [ "$code" != 000 ]; then
     fail "Registry health responded with HTTP $code."
 elif [ "$first" = true ]; then

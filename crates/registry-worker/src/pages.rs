@@ -1,6 +1,9 @@
 use std::fmt::Write;
 
 use knacksack_index::registry::Timestamp;
+use serde_json::{Value, json};
+
+use crate::cron_status::{CronFailure, CronJob};
 
 const DAY: u64 = 86_400;
 
@@ -40,7 +43,8 @@ pub struct StatusData {
     pub last_resign_ok_at: Option<Timestamp>,
     pub last_backup_ok_at: Option<Timestamp>,
     pub last_hourly_ok_at: Option<Timestamp>,
-    pub last_cron_failure: Option<String>,
+    pub last_daily_ok_at: Option<Timestamp>,
+    pub last_cron_failure: Option<CronFailure>,
 }
 
 pub struct PageResponse {
@@ -139,7 +143,7 @@ fn status(data: &StatusData, now: Timestamp) -> String {
         }
     });
     let resign = data.last_resign_ok_at.map(|time| {
-        let age = (now.unix_seconds() - time.unix_seconds()).max(0) / 3600;
+        let age = age_hours(now, time);
         let overdue = if now.unix_seconds() - time.unix_seconds() > 26 * 3600 {
             ", overdue"
         } else {
@@ -154,19 +158,13 @@ fn status(data: &StatusData, now: Timestamp) -> String {
             (true, false) => "on",
             (false, _) => "off",
         });
-    let health = if data.frozen == Some(true)
-        || data.index_status == IndexStatus::Unavailable
-        || data.last_cron_failure.is_some()
-        || data.corrupt_records.is_some_and(|count| count > 0)
-        || data.expires_at.is_some_and(|expiry| now >= expiry)
-    {
-        "Needs attention"
-    } else {
-        match data.index_status {
-            IndexStatus::Empty => "Index empty",
-            IndexStatus::Available if data.frozen == Some(false) => "Healthy",
-            _ => "Status unknown",
-        }
+    let health = match attention_reason(data, now) {
+        Some(reason) => format!("Needs attention: {reason}"),
+        None => match data.index_status {
+            IndexStatus::Empty => "Index empty".into(),
+            IndexStatus::Available if data.frozen == Some(false) => "Healthy".into(),
+            _ => "Status unknown".into(),
+        },
     };
     let rows = [
         (
@@ -188,7 +186,13 @@ fn status(data: &StatusData, now: Timestamp) -> String {
         ),
         (
             "Last cron failure",
-            display(data.last_cron_failure.as_deref()),
+            display(active_cron_failure(data).map(|failure| {
+                let age_minutes = (now.unix_seconds() - failure.at.unix_seconds()).max(0) / 60;
+                format!(
+                    "{}: {} at {} ({age_minutes} min ago)",
+                    failure.job, failure.kind, failure.at
+                )
+            })),
         ),
         ("Serial", display(data.serial)),
         ("Generated at", display(data.generated_at)),
@@ -206,7 +210,10 @@ fn status(data: &StatusData, now: Timestamp) -> String {
         ("Corrupt state records", display(data.corrupt_records)),
         (
             "OIDC key cache age",
-            display(data.jwks_age_secs.map(|age| format!("{age} seconds"))),
+            data.jwks_age_secs.map_or_else(
+                || "unknown (not yet refreshed)".into(),
+                |age| format!("{age} seconds"),
+            ),
         ),
     ];
     let mut body = format!("<p><strong>{health}</strong></p><dl>");
@@ -216,6 +223,77 @@ fn status(data: &StatusData, now: Timestamp) -> String {
     }
     body.push_str("</dl>");
     document("Registry status", &body)
+}
+
+pub fn render_health(data: &StatusData, now: Timestamp) -> Option<(u16, Value)> {
+    let frozen = data.frozen?;
+    let paused = data.kill_switch?;
+    let reason = attention_reason(data, now);
+    let attention = reason.is_some();
+    Some((
+        if attention { 503 } else { 200 },
+        json!({
+            "frozen": frozen,
+            "paused": paused,
+            "status": if attention { "attention" } else { "ok" },
+            "reason": reason,
+            "last_cron_failure": active_cron_failure(data),
+            "resign_age_hours": data.last_resign_ok_at.map(|at| age_hours(now, at)),
+        }),
+    ))
+}
+
+fn age_hours(now: Timestamp, at: Timestamp) -> i64 {
+    (now.unix_seconds() - at.unix_seconds()).max(0) / 3600
+}
+
+fn active_cron_failure(data: &StatusData) -> Option<&CronFailure> {
+    data.last_cron_failure.as_ref().filter(|failure| {
+        let success = match failure.job {
+            CronJob::Daily => data.last_daily_ok_at,
+            CronJob::Hourly => data.last_hourly_ok_at,
+        };
+        !success.is_some_and(|at| failure.cleared_by(failure.job, at))
+    })
+}
+
+fn attention_reason(data: &StatusData, now: Timestamp) -> Option<&'static str> {
+    let seconds_since = |at: Timestamp| now.unix_seconds() - at.unix_seconds();
+    let resign_overdue = data.last_resign_ok_at.map_or(
+        data.generated_at.is_some() || data.index_status == IndexStatus::Available,
+        |at| seconds_since(at) > 26 * 3600,
+    );
+    if resign_overdue {
+        Some("resign overdue")
+    } else if data
+        .last_hourly_ok_at
+        .is_some_and(|at| seconds_since(at) > 2 * 3600)
+    {
+        Some("hourly maintenance overdue")
+    } else if data.kill_switch == Some(true) {
+        Some(if data.invalid_kill_switch {
+            "kill switch on (invalid value)"
+        } else {
+            "kill switch on"
+        })
+    } else if data.jwks_age_secs.is_some_and(|age| age > DAY) {
+        Some("OIDC keys stale")
+    } else if data.frozen == Some(true) {
+        Some("writer frozen")
+    } else if data.corrupt_records.is_some_and(|count| count > 0) {
+        Some("corrupt state records")
+    } else if data.expires_at.is_some_and(|expiry| now >= expiry) {
+        Some("index metadata expired")
+    } else if let Some(failure) = active_cron_failure(data) {
+        Some(match failure.job {
+            CronJob::Daily => "daily job failed",
+            CronJob::Hourly => "hourly job failed",
+        })
+    } else if data.index_status == IndexStatus::Unavailable {
+        Some("index unavailable")
+    } else {
+        None
+    }
 }
 
 fn display(value: Option<impl std::fmt::Display>) -> String {

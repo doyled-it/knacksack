@@ -1,39 +1,8 @@
 use std::cell::Cell;
 
 use knacksack_index::registry::Timestamp;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 pub(crate) const BACKUP_PREFIX: &str = "_state/";
-
-#[derive(Deserialize, Serialize)]
-pub(crate) struct CronFailure {
-    pub kind: String,
-    pub at: Timestamp,
-}
-
-pub(crate) fn writer_health(
-    frozen: bool,
-    last_consistency: &str,
-    paused: bool,
-    failure: Option<&CronFailure>,
-) -> (u16, Value) {
-    let mut body = json!({
-        "status": if frozen { "error" } else { "ok" },
-        "frozen": frozen,
-        "last_consistency": last_consistency,
-        "kill_switch": paused,
-        "last_cron_failure": failure.map(|failure| &failure.kind),
-        "last_cron_failure_at": failure.map(|failure| failure.at),
-    });
-    if frozen {
-        body["error"] = json!({
-            "kind": "index_frozen",
-            "message": "registry index is frozen for repair",
-        });
-    }
-    (if frozen { 503 } else { 200 }, body)
-}
 
 // A scheduled run may overlap a retry or another maintenance job.
 #[derive(Default)]
@@ -137,25 +106,4 @@ fn hourly_resign_retries_missing_and_old_metadata_only() {
         now,
         Some("2026-12-20T23:59:59Z".parse().unwrap())
     ));
-}
-
-#[cfg(test)]
-#[test]
-fn health_reports_pause_and_persisted_failure_time_without_changing_frozen_status() {
-    let failure = CronFailure {
-        kind: "cron_interrupted".into(),
-        at: "2026-12-21T10:17:00Z".parse().unwrap(),
-    };
-    let (status, body) = writer_health(false, "ok", true, Some(&failure));
-    assert_eq!(status, 200);
-    assert_eq!(body["status"], "ok");
-    assert_eq!(body["kill_switch"], true);
-    assert_eq!(body["last_cron_failure"], "cron_interrupted");
-    assert_eq!(body["last_cron_failure_at"], "2026-12-21T10:17:00Z");
-
-    let (status, body) = writer_health(true, "frozen", false, None);
-    assert_eq!(status, 503);
-    assert_eq!(body["error"]["kind"], "index_frozen");
-    assert_eq!(body["kill_switch"], false);
-    assert!(body["last_cron_failure_at"].is_null());
 }

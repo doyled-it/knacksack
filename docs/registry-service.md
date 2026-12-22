@@ -18,7 +18,7 @@ Handlers take a request (method, path, headers, body) and return a status, heade
 | `POST /v1/yank` | Package owner | Append a `yank` line of kind `yank`. |
 | `POST /v1/unyank` | Package owner | Append an `unyank` line. Refused after a `malware` yank. |
 | `POST /v1/operator/<action>` | Operator | `malware-yank`, `delist`, `redact`, `transfer`, `reject-hold`, `clear-pin`, `unfreeze`. |
-| `GET /v1/health` | Anyone | Liveness, frozen state, and last consistency result. The hosted Worker adds the kill switch and last cron failure time. |
+| `GET /v1/health` | Anyone | Hosted health returns the frozen and paused states, the first attention reason, the latest unresolved cron failure, and hours since the last successful resign. It returns HTTP 503 when the status needs attention. |
 | `GET /v1/keys.json` | Anyone | The list of online signing keys, as uploaded by the operator. |
 
 ## Proving ownership
@@ -75,7 +75,7 @@ The response is `202` with the release time. An operator can reject a hold. When
 
 ## What the service writes
 
-For each change the service writes, in this order: the package file, the short-name hint, `v1/snapshot.json`, and `v1/meta.json`. Writes are conditional on the stored version of each file, so two writers cannot overwrite each other, and one retry follows a conflict. `meta.json` carries a new serial, a `generated_at`, an `expires_at` of `meta_ttl_hours` (48 by default) and the new snapshot digest, signed by an online key. The daily job at 04:00 UTC renews the signature and backs up workflow pins and holds. It counts and skips undecodable state records. The hourly job at minute 17 releases due holds, refreshes the GitHub OIDC keys, sweeps expired private records, and retries resigning when metadata is missing or more than 24 hours old. The writer stops accepting OIDC keys after 24 hours without a successful refresh. The public status page shows the last successful maintenance runs and the last failure kind. The mirror job drives alerts.
+For each change the service writes, in this order: the package file, the short-name hint, `v1/snapshot.json`, and `v1/meta.json`. Writes are conditional on the stored version of each file, so two writers cannot overwrite each other, and one retry follows a conflict. `meta.json` carries a new serial, a `generated_at`, an `expires_at` of `meta_ttl_hours` (48 by default) and the new snapshot digest, signed by an online key. The daily job at 04:00 UTC renews the signature and backs up workflow pins and holds. It counts and skips undecodable state records. The hourly job at minute 17 releases due holds, refreshes the GitHub OIDC keys, sweeps expired private records, and retries resigning when metadata is missing or more than 24 hours old. The writer stops accepting OIDC keys after 24 hours without a successful refresh. The public status page names the first condition that needs attention and shows the last successful maintenance runs. A failure shows its job, kind and age until that job succeeds. The mirror job drives alerts.
 
 When the writer opens, and on request, it lists the index files, recomputes the snapshot, and compares it with the stored snapshot and meta. A mismatch freezes the writer: every write returns `503` until an operator runs `unfreeze`. The service refuses to sign when `v1/keys.json` is missing or does not list the signing key as valid now. When `root_keys` is configured, it also refuses to sign unless `keys.json` carries a valid, unexpired signature from one of those root keys.
 
@@ -121,15 +121,15 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the `deplo
 
 ## Operator checklist
 
-Use the [deployment reference](registry-deploy.md) for the owner setup and recovery commands.
+Use the [deployment reference](registry-deploy.md) for owner setup and recovery, and the [key custody and ceremony reference](registry-keys.md) for key setup and rotation. The unchecked steps require a person with the relevant accounts and authority.
 
 - [x] Provide Wrangler configuration with distinct staging and production Workers, buckets, writer namespaces, audiences, and cron triggers.
 - [x] Provide scripts for bootstrap, dry-run and gated deployment, verified keys upload, the kill switch, and backup.
 - [x] Document key rotation, frozen writer recovery, takedowns, and credential incidents.
 - [ ] Open the hosting account, enable Workers Paid and R2, and set billing notifications.
-- [ ] Generate and back up each root and online key and distribute operator keys. Configure the public roots and operator keys and upload the online seed and verified key list.
+- [ ] Decide custody of each offline root and its backup. Generate the online keys and distribute operator keys. Configure the public roots and operator keys and upload the online seed and verified key list.
 - [ ] Create the OAuth app and GitHub token for each environment and configure their secrets.
-- [ ] Attach both custom domains, verify the monitored abuse and security contacts, and add a dashboard rate-limiting rule.
+- [ ] Attach both custom domains, set the client index URL, verify the monitored abuse and security contacts and response targets, and add a dashboard rate-limiting rule.
 - [ ] Configure the external mirror and expiry alerts.
 - [ ] Verify the shared executable-parts rule and review hold, account age, daily limit, and name policies in staging.
 - [ ] Smoke-test staging, record the tested commit, and deploy production.

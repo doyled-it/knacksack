@@ -40,13 +40,8 @@ case "$action" in
         code=$(registry_curl -sS -o "$run/health.json" -w '%{http_code}' "$origin/v1/health") ||
             fail 'Kill switch could not read registry health.'
         case "$code" in 200|503) ;; *) fail "Registry health responded with HTTP $code." ;; esac
-        # shellcheck disable=SC2016
-        paused=$("$jq_bin" -r --arg code "$code" '
-            if ($code == "503" and .frozen != true) or (.kill_switch | type) != "boolean"
-            then error("missing kill switch status")
-            else .kill_switch
-            end
-        ' "$run/health.json") || fail 'Registry health did not report the kill switch state.'
+        health=$(read_health "$code" "$run/health.json") || fail 'Registry health data is invalid or incomplete.'
+        paused=$(printf '%s\n' "$health" | "$jq_bin" -r '.paused')
         case "$paused" in
             true) echo 'Publishes are paused.' ;;
             false) echo 'Publishes are enabled.' ;;

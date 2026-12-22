@@ -75,6 +75,11 @@ fn production_refuses_weaker_overlay_limits_than_staging() {
     use registry_worker::config::load_hosted;
     for overlay in [
         "hold_hours=23",
+        "hold_max_age_days=6",
+        "max_package_file_bytes=1048577",
+        "token_max_age_secs=601",
+        "clock_skew_secs=61",
+        "allowed_lookalikes=['example/demo']",
         "min_account_age_days=13",
         "meta_ttl_hours=49",
         "publishes_per_owner_per_day=21",
@@ -117,6 +122,7 @@ fn hosted_config_binds_the_deployment_and_separates_staging_audience() {
         ),
         ("staging", "deployment_id='staging'"),
         ("production", "oidc_audience=' '"),
+        ("production", "oidc_audience='knacksack-registry-staging'"),
     ] {
         assert_eq!(
             load_hosted(env, overlay, None).unwrap_err(),

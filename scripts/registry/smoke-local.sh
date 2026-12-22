@@ -8,7 +8,8 @@ umask 077
 runs="$scratch/smoke-runs"
 mkdir -p "$scratch/tmp" "$runs"
 if ! mkdir "$runs/active"; then
-    printf '%s\n' 'A local smoke run is already active.' >&2
+    printf 'A local smoke run holds the lock at %s.\n' "$runs/active" >&2
+    printf 'If the run has stopped, clear the empty lock directory with: rmdir "%s"\n' "$runs/active" >&2
     exit 1
 fi
 run=
@@ -164,10 +165,12 @@ kind not_found
 request GET /v1/health health
 header 'Cache-Control: no-store'
 header 'X-Content-Type-Options: nosniff'
-jq -e '.frozen as $f | (.last_consistency | type == "string") and
-    (($f == false and .status == "ok") or
-     ($f == true and .status == "error" and .error.kind == "index_frozen"))' \
-    "$run/body" >/dev/null || fail 'unexpected health response'
+jq -e '
+    (.frozen | type == "boolean") and .paused == false
+    and ((.status == "ok" and .reason == null)
+         or (.status == "attention" and (.reason | type == "string")))
+    and has("resign_age_hours") and has("last_cron_failure")
+' "$run/body" >/dev/null || fail 'unexpected health response'
 
 publish='{"repo":"owner/package","tag":"v1.0.0","commit":"0000000000000000000000000000000000000000"}'
 request POST /v1/publish 401 --header 'Content-Type: application/json' --data "$publish"
@@ -216,13 +219,20 @@ header "ETag: $etag"
 request GET /_state/fixture.json 404
 request GET /status 200
 grep -q 'smoke-key' "$run/body" || fail 'status is missing the R2 signing key ID'
-grep -q 'keys_unavailable' "$run/body" || fail 'status is missing the persisted cron failure'
+grep -q 'daily: keys_unavailable at ' "$run/body" || fail 'status is missing the persisted cron failure'
+request GET /v1/health 503
+jq -e '.reason == "daily job failed" and .last_cron_failure.job == "daily"
+    and .last_cron_failure.kind == "keys_unavailable"
+    and (.last_cron_failure.at | type == "string")' \
+    "$run/body" >/dev/null || fail 'health is missing the persisted daily failure'
 
 stop
 printf 'KILL_SWITCH=invalid-smoke-value\n' >> "$run/.dev.vars.staging"
 start paused 2
-request GET /v1/health 200
-jq -e '.kill_switch == true and (.last_cron_failure_at | type) == "string"'     "$run/body" >/dev/null || fail 'health is missing the kill switch or cron failure time'
+request GET /v1/health 503
+jq -e '.paused == true and .status == "attention" and (.reason | type == "string")' \
+    "$run/body" >/dev/null || fail 'health is missing the paused state'
+
 for action in publish yank unyank; do
     request POST "/v1/$action" 503 --header 'Content-Type: application/json' \
         --header 'Authorization: Bearer unverified' --data "$publish"
@@ -250,7 +260,11 @@ grep -q 'on (invalid value)' "$run/body" || fail 'status omitted the kill switch
 grep -q 'invalid-smoke-value' "$run/body" && fail 'status exposed the invalid setting'
 grep -Eq 'Last successful resign</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful resign'
 grep -Eq 'Last successful backup</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful backup'
+grep -q 'Last cron failure</dt><dd>unknown</dd>' "$run/body" || fail 'successful daily run did not clear its earlier failure'
 grep -Eq 'Last successful hourly run</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful hourly run'
+request GET /v1/health 503
+jq -e '.paused and .reason == "kill switch on (invalid value)" and .last_cron_failure == null
+    and .resign_age_hours == 0' "$run/body" >/dev/null || fail 'health did not clear the recovered daily failure'
 
 stop
 for log in "$run/dev-normal.log" "$run/dev-populated.log" "$run/dev-paused.log"; do
