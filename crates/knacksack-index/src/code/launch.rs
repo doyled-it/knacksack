@@ -248,20 +248,6 @@ fn word_boundary(ch: char) -> bool {
     ch.is_ascii_whitespace() || matches!(ch, ';' | '|' | '&' | '(' | ')' | '<' | '>')
 }
 
-pub(super) fn repeats_word(command: &str, word: &str) -> bool {
-    let boundary = |ch| word_boundary(ch) || matches!(ch, '\'' | '"');
-    command
-        .match_indices(word)
-        .filter(|(start, _)| {
-            let before = &command[..*start];
-            let after = &command[*start + word.len()..];
-            (before.is_empty() || before.ends_with(boundary))
-                && (after.is_empty() || after.starts_with(boundary))
-        })
-        .nth(1)
-        .is_some()
-}
-
 pub(super) fn expands_variable(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(offset, _)| {
         let before = &text[..offset];

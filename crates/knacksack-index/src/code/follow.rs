@@ -340,14 +340,7 @@ impl<'a> Reader<'a, '_, '_> {
                             && matches!(launch, Launch::Argv { .. }))
                         .then_some("")
                     });
-                    self.launch(
-                        file,
-                        launch,
-                        bin,
-                        directory,
-                        part.kind == PartKind::Hook,
-                        source,
-                    );
+                    self.launch(file, launch, bin, directory, source);
                 }
             }
             if self.package.exhausted {
@@ -516,7 +509,6 @@ impl<'a> Reader<'a, '_, '_> {
                 },
                 BinPath::Absent,
                 None,
-                false,
                 None,
             );
         }
@@ -528,7 +520,6 @@ impl<'a> Reader<'a, '_, '_> {
         launch: Launch<'_>,
         bin: BinPath,
         directory: Option<&str>,
-        hook: bool,
         source: Option<&SourceLines>,
     ) {
         let bytes = match &launch {
@@ -591,7 +582,7 @@ impl<'a> Reader<'a, '_, '_> {
         if self.package.spend(output_steps(&output)).is_err() {
             return;
         }
-        self.move_launch_facts(file, &launch, bin, directory, hook, &mut output);
+        self.move_launch_facts(file, &launch, bin, directory, &mut output);
         if let Some(source) = source {
             launch.place_evidence(source, &mut output);
         }
@@ -674,7 +665,6 @@ impl<'a> Reader<'a, '_, '_> {
         launch: &Launch<'_>,
         bin: BinPath,
         directory: Option<&str>,
-        hook: bool,
         output: &mut ReadOutput,
     ) {
         let findings = &mut output.findings;
@@ -689,34 +679,7 @@ impl<'a> Reader<'a, '_, '_> {
                         .is_some_and(|(_, entry)| entry.is_some()));
             if launch::interpreter(word) || package_file {
                 findings.files.launch.push(Finding::new(path, file, line));
-                // If the command also names this program elsewhere, keep the finding.
-                let mentioned_again = matches!(launch, Launch::Shell { command, .. }
-                    if launch::repeats_word(command, word));
-                let runs_in_embedded_code = output
-                    .embedded
-                    .iter()
-                    .any(|embedded| embedded.text.contains(path));
-                let header_helper = matches!(
-                    launch,
-                    Launch::Shell {
-                        header_helper: true,
-                        ..
-                    }
-                );
-                if !(hook && package_file
-                    || mentioned_again
-                    || runs_in_embedded_code
-                    || header_helper)
-                {
-                    findings
-                        .programs
-                        .retain(|fact| fact.name != path || fact.line != line);
-                    output.shell.observations.retain(|observation| {
-                        !matches!(observation.kind, ObservationKind::Invocation { .. })
-                            || observation.fact.name != path
-                            || observation.fact.line != line
-                    });
-                }
+                // The launcher is also a program the part starts, so its program item stays.
             }
         }
         for name in ROOT_ENV {
