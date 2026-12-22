@@ -248,3 +248,84 @@ fn sweep_retires_old_hold_failures_and_only_idle_provisional_pins() {
         assert_eq!(state.list_due(now()).await, [active]);
     });
 }
+
+#[test]
+fn backup_contains_only_typed_pins_and_holds_without_replay_identifiers() {
+    run(async {
+        let backend = MemoryKv::default();
+        let clock = TestClock(Cell::new(now()));
+        let state = DoState::new(&backend, &clock);
+        let mut hold = conformance::hold_at("backup", now());
+        let pin_key = format!("pin/{}", hold.verified.key);
+        hold.proof.jti = Some("private-replay-id".into());
+        state
+            .set_hold_workflow(&hold.verified.key, "workflow")
+            .await;
+        assert!(state.put_hold(hold).await);
+        assert!(
+            state
+                .record_jti("private-token-id", now().checked_add_seconds(300).unwrap())
+                .await
+        );
+        assert!(
+            state
+                .record_nonce("private-nonce", now().checked_add_seconds(60).unwrap())
+                .await
+        );
+        state.incr("private-counter", 60).await;
+
+        let backup = state.export_backup().await.unwrap();
+        let text = String::from_utf8(backup.bytes).unwrap();
+        for omitted in [
+            "private-replay-id",
+            "private-token-id",
+            "private-nonce",
+            "private-counter",
+        ] {
+            assert!(!text.contains(omitted));
+        }
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 5);
+        assert_eq!(json["skipped_pins"], 0);
+        assert_eq!(json["skipped_holds"], 0);
+        assert_eq!(json["v"], 1);
+        assert_eq!(json["pins"].as_object().unwrap().len(), 1);
+        assert_eq!(json["holds"]["backup"]["id"], "backup");
+        assert_eq!(
+            json["holds"]["backup"]["proof"]["jti"],
+            serde_json::Value::Null
+        );
+        backend
+            .records
+            .borrow_mut()
+            .insert("hold/bad".into(), "unreadable".into());
+        let backup = state.export_backup().await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&backup.bytes).unwrap();
+        assert_eq!(json["skipped_pins"], 0);
+        assert_eq!(json["skipped_holds"], 1);
+        assert_eq!(json["holds"]["backup"]["id"], "backup");
+        assert!(json["holds"].get("bad").is_none());
+        assert_eq!(state.corrupt_records().await, Ok(1));
+        assert_eq!(
+            backend.records.borrow_mut().remove("hold/bad").as_deref(),
+            Some("unreadable")
+        );
+
+        let mut pin: serde_json::Value =
+            serde_json::from_str(&backend.records.borrow()[&pin_key]).unwrap();
+        pin["v"] = serde_json::json!(2);
+        let unknown = pin.to_string();
+        backend
+            .records
+            .borrow_mut()
+            .insert(pin_key.clone(), unknown.clone());
+        let backup = state.export_backup().await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&backup.bytes).unwrap();
+        assert_eq!(json["skipped_pins"], 1);
+        assert_eq!(json["skipped_holds"], 0);
+        assert_eq!(json["holds"]["backup"]["id"], "backup");
+        assert!(json["pins"].as_object().unwrap().is_empty());
+        assert_eq!(state.corrupt_records().await, Ok(1));
+        assert_eq!(backend.records.borrow()[&pin_key], unknown);
+    });
+}
