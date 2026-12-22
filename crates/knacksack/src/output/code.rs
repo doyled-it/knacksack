@@ -8,7 +8,9 @@ use std::{
 use knacksack_index::code::{CodeFindings, Finding, Reason};
 use unicode_width::UnicodeWidthChar;
 
-use super::{sanitize, theme::Theme, width::wrap};
+use crate::executable::{ExecPart, PartKind};
+
+use super::{capabilities, sanitize, theme::Theme, width::wrap};
 
 const UNVERIFIED: &str = "ks cannot verify this code.";
 const EMPTY: &str = "ks found none of these in the code it read.";
@@ -98,6 +100,60 @@ pub(crate) struct PartFindings {
     pub downloaded_package: Option<String>,
 }
 
+pub(crate) fn part_findings(part: &ExecPart, findings: CodeFindings) -> PartFindings {
+    let downloaded_package = downloaded_package(part, &findings);
+    PartFindings {
+        findings,
+        definition_paths: part.definition_paths.clone(),
+        downloaded_package,
+    }
+}
+
+fn downloaded_package(part: &ExecPart, findings: &CodeFindings) -> Option<String> {
+    if !findings.files.read.is_empty()
+        || !findings.files.skipped.is_empty()
+        || !findings.files.remote.is_empty()
+        || !findings.writes.is_empty()
+        || !findings.env.is_empty()
+        || !findings.reads.is_empty()
+        || findings.programs.len() != 1
+        || findings.unfollowed.is_empty()
+        || findings
+            .unfollowed
+            .iter()
+            .any(|gap| gap.reason != Reason::DownloadsAndRuns)
+    {
+        return None;
+    }
+    let mut packages = part.definitions.iter().map(|(_, definition)| {
+        let definition = if part.kind == PartKind::Hook {
+            definition.get("hook")?
+        } else {
+            definition
+        };
+        let command = definition.get("command")?.as_str()?;
+        let args = match definition.get("args") {
+            Some(args) => Some(
+                args.as_array()?
+                    .iter()
+                    .map(serde_json::Value::as_str)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            None => None,
+        };
+        let args = match part.kind {
+            PartKind::Hook => args.as_deref(),
+            PartKind::Monitor | PartKind::Setting => None,
+            _ => Some(args.as_deref().unwrap_or_default()),
+        };
+        capabilities::downloaded_package(command, args)
+    });
+    let package = packages.next()??;
+    packages
+        .all(|other| other.as_deref() == Some(&package))
+        .then_some(package)
+}
+
 impl PartFindings {
     /// Parts share one block when they print the same text. Launch evidence and
     /// mentions are never printed, so they do not split a group.
@@ -168,6 +224,8 @@ pub(crate) fn write_prompt<'a>(
     out: &mut impl Write,
     theme: &Theme,
     parts: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
+    _verbose: bool,
+    indent: &str,
 ) -> io::Result<()> {
     let mut groups: Vec<Group<'_>> = Vec::new();
     for (name, findings) in parts {
@@ -195,7 +253,9 @@ pub(crate) fn write_prompt<'a>(
     if groups.is_empty() {
         return Ok(());
     }
-    write_line(out, theme, UNVERIFIED, "", "")?;
+    write_line(out, theme, UNVERIFIED, indent, indent)?;
+    let body_indent = format!("{indent}  ");
+    let continuation = format!("{indent}    ");
     let label_groups = groups.len() > 1;
     for group in groups {
         if label_groups {
@@ -204,14 +264,20 @@ pub(crate) fn write_prompt<'a>(
                 .iter()
                 .map(|name| format!("`{}`", field(name, theme)));
             let names = names.collect::<Vec<_>>().join(", ");
-            write_line(out, theme, &names, "", "  ")?;
+            write_line(out, theme, &names, indent, &body_indent)?;
         }
-        write_group(out, theme, group)?;
+        write_group(out, theme, group, &body_indent, &continuation)?;
     }
     Ok(())
 }
 
-fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Result<()> {
+fn write_group(
+    out: &mut impl Write,
+    theme: &Theme,
+    group: Group<'_>,
+    indent: &str,
+    continuation: &str,
+) -> io::Result<()> {
     let Some(part) = group.part else {
         return Ok(());
     };
@@ -232,9 +298,9 @@ fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Res
             .iter()
             .all(|gap| matches!(gap.reason, Reason::FileNotRead | Reason::LimitReached));
     if unread {
-        write_line(out, theme, UNREAD, "  ", "    ")?;
+        write_line(out, theme, UNREAD, indent, continuation)?;
     } else if no_items && findings.unfollowed.is_empty() {
-        return write_line(out, theme, EMPTY, "  ", "    ");
+        return write_line(out, theme, EMPTY, indent, continuation);
     }
     for (label, items) in topics {
         if items.is_empty() {
@@ -253,14 +319,14 @@ fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Res
             out,
             theme,
             &format!("{label} {}", entries.join(", ")),
-            "  ",
-            "    ",
+            indent,
+            continuation,
         )?;
     }
     for package in group.downloads.iter().flatten() {
         let package = field(package, theme);
         let line = format!("{DOWNLOAD_PREFIX} (`{package}`) {DOWNLOAD_SUFFIX}");
-        write_line(out, theme, &line, "  ", "    ")?;
+        write_line(out, theme, &line, indent, continuation)?;
     }
     if group.downloads.contains(&None) && !findings.unfollowed.is_empty() {
         let mut counts = BTreeMap::new();
@@ -283,7 +349,7 @@ fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Res
             UNFOLLOWED_SUFFIX_MANY
         };
         let line = format!("{UNFOLLOWED_PREFIX} {total} {suffix} {counts}");
-        write_line(out, theme, &line, "  ", "    ")?;
+        write_line(out, theme, &line, indent, continuation)?;
     }
     Ok(())
 }

@@ -25,7 +25,7 @@ use crate::{
         state::atomic_write,
     },
     checksum::Checksum,
-    executable::{EntryFiles, ExecPart, PartKind, PartSource, approval_parts, executable_parts},
+    executable::{EntryFiles, ExecPart, PartSource, approval_parts, executable_parts},
     lock::{Approval, ApprovalKind, Lock, LockedPackage},
     manifest::{Manifest, Powers},
     marketplace::folder,
@@ -42,10 +42,7 @@ use crate::{
     source::SourceId,
     store::Store,
 };
-use knacksack_index::{
-    code::{CodeFindings, Reason, read_parts},
-    powers::PowerTable,
-};
+use knacksack_index::{code::read_parts, powers::PowerTable};
 
 use super::{
     desired, diff,
@@ -1821,7 +1818,7 @@ fn write_findings_slot<'a>(
     theme: &Theme,
     findings: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
 ) -> io::Result<()> {
-    code::write_prompt(out, theme, findings)
+    code::write_prompt(out, theme, findings, false, "")
 }
 
 fn agent_label(name: &str) -> &str {
@@ -2448,59 +2445,9 @@ pub(super) fn describe_code_findings(needed: &mut [Needed], packages: &[DesiredP
                 .zip(indexes)
                 .zip(read_parts(&entries, &executable, &parts))
         {
-            let downloaded_package = downloaded_package(part, &findings);
-            needed[index].findings = Some(PartFindings {
-                findings,
-                definition_paths: part.definition_paths.clone(),
-                downloaded_package,
-            });
+            needed[index].findings = Some(code::part_findings(part, findings));
         }
     }
-}
-
-fn downloaded_package(part: &ExecPart, findings: &CodeFindings) -> Option<String> {
-    if !findings.files.read.is_empty()
-        || !findings.files.skipped.is_empty()
-        || !findings.files.remote.is_empty()
-        || !findings.writes.is_empty()
-        || !findings.env.is_empty()
-        || !findings.reads.is_empty()
-        || findings.programs.len() != 1
-        || findings.unfollowed.is_empty()
-        || findings
-            .unfollowed
-            .iter()
-            .any(|gap| gap.reason != Reason::DownloadsAndRuns)
-    {
-        return None;
-    }
-    let mut packages = part.definitions.iter().map(|(_, definition)| {
-        let definition = if part.kind == PartKind::Hook {
-            definition.get("hook")?
-        } else {
-            definition
-        };
-        let command = definition.get("command")?.as_str()?;
-        let args = match definition.get("args") {
-            Some(args) => Some(
-                args.as_array()?
-                    .iter()
-                    .map(serde_json::Value::as_str)
-                    .collect::<Option<Vec<_>>>()?,
-            ),
-            None => None,
-        };
-        let args = match part.kind {
-            PartKind::Hook => args.as_deref(),
-            PartKind::Monitor | PartKind::Setting => None,
-            _ => Some(args.as_deref().unwrap_or_default()),
-        };
-        capabilities::downloaded_package(command, args)
-    });
-    let package = packages.next()??;
-    packages
-        .all(|other| other.as_deref() == Some(&package))
-        .then_some(package)
 }
 
 /// Describe the full set of hooks a selector would exclude across agents.

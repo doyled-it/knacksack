@@ -27,8 +27,33 @@ fn part(findings: CodeFindings, definition: &str) -> PartFindings {
 
 fn render(parts: &[(&str, Option<&PartFindings>)]) -> String {
     let mut bytes = Vec::new();
-    write_prompt(&mut bytes, &Theme::plain(100), parts.iter().copied()).unwrap();
+    write_prompt(
+        &mut bytes,
+        &Theme::plain(100),
+        parts.iter().copied(),
+        false,
+        "",
+    )
+    .unwrap();
     String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn indents_the_whole_findings_block() {
+    let scan = part(CodeFindings::default(), "hooks.json");
+    let mut bytes = Vec::new();
+    write_prompt(
+        &mut bytes,
+        &Theme::plain(100),
+        [("hook", Some(&scan))],
+        false,
+        "  ",
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        "  ks cannot verify this code.\n    ks found none of these in the code it read.\n"
+    );
 }
 
 #[test]
