@@ -163,10 +163,10 @@ request GET /robots.txt 200
 request GET /v1/meta.json 404
 kind not_found
 request GET /v1/health health
-header 'Cache-Control: no-store'
+header 'Cache-Control: public, max-age=30'
 header 'X-Content-Type-Options: nosniff'
 jq -e '
-    (.frozen | type == "boolean") and .paused == false
+    .deployment_id == "staging" and (.frozen | type == "boolean") and .paused == false
     and ((.status == "ok" and .reason == null)
          or (.status == "attention" and (.reason | type == "string")))
     and has("resign_age_hours") and has("last_cron_failure")
@@ -257,6 +257,9 @@ grep -q 'Last cron failure</dt><dd>none</dd>' "$run/body" || fail 'hourly resign
 request GET '/cdn-cgi/local/scheduled?cron=0%204%20*%20*%20*' 200
 request GET /v1/meta.json 200
 jq -e '.serial == 2' "$run/body" >/dev/null || fail 'daily resign did not refresh the index'
+# A fresh local origin observes the recovered cron state without the cached response.
+stop
+start recovered 3
 request GET /status 200
 grep -q 'on (invalid value)' "$run/body" || fail 'status omitted the kill switch warning'
 grep -q 'invalid-smoke-value' "$run/body" && fail 'status exposed the invalid setting'
@@ -269,7 +272,7 @@ jq -e '.paused and .reason == "kill switch on (invalid value)" and .last_cron_fa
     and .resign_age_hours == 0' "$run/body" >/dev/null || fail 'health did not clear the recovered daily failure'
 
 stop
-for log in "$run/dev-normal.log" "$run/dev-populated.log" "$run/dev-paused.log"; do
+for log in "$run/dev-normal.log" "$run/dev-populated.log" "$run/dev-paused.log" "$run/dev-recovered.log"; do
     if grep -Ei 'uncaught|\[ERROR\]' "$log" >/dev/null; then
         fail "uncaught Worker error in $log"
     fi

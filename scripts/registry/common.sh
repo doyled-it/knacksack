@@ -106,3 +106,11 @@ read_health() {
         )
     ' "$2"
 }
+
+report_health_age() {
+    age=$(awk 'tolower($1) == "age:" { sub(/\r$/, "", $2); if ($2 ~ /^[0-9]+$/) age = $2 }
+        END { if (age != "") print age }' "$1")
+    if [ -n "$age" ]; then
+        printf 'Registry health is cached (Age: %s seconds, up to 30 seconds of lag).\n' "$age"
+    fi
+}

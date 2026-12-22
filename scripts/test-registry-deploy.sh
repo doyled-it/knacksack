@@ -136,12 +136,15 @@ cat > "$KS_CURL" <<'STUB'
 #!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$CURL_LOG"
+[ "$1" = -q ] && [ "$2" = --proto ] && [ "$3" = '=https' ] || exit 98
 out=
+headers=
 format=
 while [ "$#" -gt 1 ]; do
     case "$1" in
         -f*) fail_http=true ;;
         -o) out=$2; shift ;;
+        -D) headers=$2; shift ;;
         -w) format=$2; shift ;;
     esac
     shift
@@ -198,6 +201,7 @@ case "${1#https://*/}" in
         ;;
     *) exit 99 ;;
 esac
+if [ -n "$headers" ]; then printf 'HTTP/1.1 %s\r\nAge: 12\r\n\r\n' "${code:-200}" > "$headers"; fi
 if [ -n "$out" ]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
 [ -z "$format" ] || printf '%s' "${code:-200}"
 [ "${code:-200}" -lt 400 ] || [ "${fail_http:-false}" = false ] || exit 22
@@ -309,6 +313,7 @@ production
 EOF_INPUT
     reject 'type staging to continue' sh "$deploy" staging --yes < /dev/null
     grep -F 'Registry health check passed.' result
+    grep -F 'Age: 12 seconds' result
     no_deploy
     test -s "$CURL_LOG"
 
@@ -464,6 +469,7 @@ kill_switch_cases() {
     kill_switch=$scripts/registry/kill-switch.sh
     clear_logs
     sh "$kill_switch" status staging > result
+    grep -F 'Age: 12 seconds' result
     grep -F 'Publishes are enabled.' result
     HEALTH=frozen sh "$kill_switch" status staging > result
     grep -F 'Publishes are enabled.' result

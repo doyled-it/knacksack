@@ -39,8 +39,9 @@ case "$action" in
         require_tool jq "$jq_bin"
         origin=$(registry_origin)
         registry_scratch kill-switch
-        code=$(registry_curl -sS -o "$run/health.json" -w '%{http_code}' "$origin/v1/health") ||
+        code=$(registry_curl -sS -D "$run/health.headers" -o "$run/health.json" -w '%{http_code}' "$origin/v1/health") ||
             fail 'Kill switch could not read registry health.'
+        report_health_age "$run/health.headers"
         case "$code" in 200|503) ;; *) fail "Registry health responded with HTTP $code." ;; esac
         health=$(read_health "$code" "$run/health.json") || fail 'Registry health data is invalid or incomplete.'
         paused=$(printf '%s\n' "$health" | "$jq_bin" -r '.paused')

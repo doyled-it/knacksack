@@ -90,8 +90,9 @@ else
     require_tool curl "$curl_bin"
     require_tool jq "$jq_bin"
     origin=$(registry_origin)
-    if code=$(registry_curl -sS -o "$run/health.json" -w '%{http_code}' "$origin/v1/health"); then
+    if code=$(registry_curl -sS -D "$run/health.headers" -o "$run/health.json" -w '%{http_code}' "$origin/v1/health"); then
         [ "$first" = false ] || fail 'Registry health responded. Remove --first.'
+        report_health_age "$run/health.headers"
         case "$code" in 200|503) ;; *) fail "Registry health responded with HTTP $code." ;; esac
         health=$(read_health "$code" "$run/health.json") || fail 'Registry health data is invalid or incomplete.'
         if [ "$code" = 503 ]; then
