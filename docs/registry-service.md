@@ -2,11 +2,11 @@
 
 # Registry publish service
 
-The publish service turns an author's request to publish a tag into a signed append to the static index defined in [registry-index.md](registry-index.md). This page describes what the service checks, what it writes, its configuration, and the steps an operator must take before it can run. The code lives in `crates/registry-service` and runs only under test today. Nothing in this repository deploys it.
+The publish service turns an author's request to publish a tag into a signed append to the static index defined in [registry-index.md](registry-index.md). This page describes what the service checks, what it writes, its configuration, and the steps an operator must take before it can run. The service lives in `crates/registry-service` and the Cloudflare adapter lives in `crates/registry-worker`.
 
 ## Design target
 
-The service is built as a Rust library behind four traits: `GitHub`, `Store`, `State` and `Signer` (with a `Clock`). A platform adapter implements the traits. The intended platform is Cloudflare Workers with R2 for the static files and one Durable Object that serialises writes. That choice needs the Workers Paid plan, about 5 US dollars a month, because verification hashes a tarball and the free plan allows 10 ms of CPU per request. The same library runs as a plain native binary on a small host, using the in-memory or a file-backed store, if the platform choice changes. The adapter and the platform configuration are not part of this repository yet.
+The service is built as a Rust library behind four traits: `GitHub`, `Store`, `State` and `Signer` (with a `Clock`). A platform adapter implements the traits. The intended platform is Cloudflare Workers with R2 for the static files and one Durable Object that serialises writes. That choice needs the Workers Paid plan, about 5 US dollars a month, because verification hashes a tarball and the free plan allows 10 ms of CPU per request. The same library runs as a plain native binary on a small host, using the in-memory or a file-backed store, if the platform choice changes. The Worker serves public index reads, including `GET` and `HEAD /v1/keys.json`, directly from R2. The Durable Object handles index mutations and maintenance.
 
 ## Endpoints
 
@@ -75,7 +75,7 @@ The response is `202` with the release time. An operator can reject a hold. When
 
 ## What the service writes
 
-For each change the service writes, in this order: the package file, the short-name hint, `v1/snapshot.json`, and `v1/meta.json`. Writes are conditional on the stored version of each file, so two writers cannot overwrite each other, and one retry follows a conflict. `meta.json` carries a new serial, a `generated_at`, an `expires_at` of `meta_ttl_hours` (48 by default) and the new snapshot digest, signed by an online key. A scheduled `resign` call renews it daily so it never expires.
+For each change the service writes, in this order: the package file, the short-name hint, `v1/snapshot.json`, and `v1/meta.json`. Writes are conditional on the stored version of each file, so two writers cannot overwrite each other, and one retry follows a conflict. `meta.json` carries a new serial, a `generated_at`, an `expires_at` of `meta_ttl_hours` (48 by default) and the new snapshot digest, signed by an online key. The daily job at 04:00 UTC renews the signature and backs up workflow pins and holds. It counts and skips undecodable state records. The hourly job at minute 17 releases due holds, refreshes the GitHub OIDC keys, sweeps expired private records, and retries resigning when metadata is missing or more than 24 hours old. The writer stops accepting OIDC keys after 24 hours without a successful refresh. The public status page shows the last successful maintenance runs and the last failure kind. The mirror job drives alerts.
 
 When the writer opens, and on request, it lists the index files, recomputes the snapshot, and compares it with the stored snapshot and meta. A mismatch freezes the writer: every write returns `503` until an operator runs `unfreeze`. The service refuses to sign when `v1/keys.json` is missing or does not list the signing key as valid now. When `root_keys` is configured, it also refuses to sign unless `keys.json` carries a valid, unexpired signature from one of those root keys.
 
@@ -139,5 +139,5 @@ These steps need a person with accounts and authority. None is done in this repo
 
 ## Open items
 
-- The platform adapter and the deployment configuration are not written.
+- Production credentials, routes and mirror alerts still need to be configured.
 - The service needs one writer for each store.
