@@ -1,5 +1,6 @@
 pub mod clock;
 pub mod github;
+pub mod router;
 pub mod signer;
 pub mod state;
 pub mod store;
