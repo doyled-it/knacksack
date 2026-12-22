@@ -1,0 +1,62 @@
+name: Mirror registry
+
+'on':
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: registry-mirror-main
+  cancel-in-progress: false
+
+env:
+  # Set this to the full commit SHA of a knacksack release that includes mirror-check.sh.
+  KNACKSACK_REF: '0000000000000000000000000000000000000000'
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the mirror
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: mirror
+
+      - name: Check out the verifier source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: doyled-it/knacksack
+          ref: ${{ env.KNACKSACK_REF }}
+          path: knacksack
+          persist-credentials: false
+
+      - name: Build registry-tools
+        working-directory: knacksack
+        run: cargo build -p registry-tools --locked --release
+
+      - name: Verify and record
+        working-directory: mirror
+        shell: bash
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+          KS_REGISTRY_TOOLS: ${{ github.workspace }}/knacksack/target/release/registry-tools
+        run: |
+          status=0
+          sh ../knacksack/scripts/registry/mirror-check.sh "$REGISTRY_URL" pinned-roots.txt v1 || status=$?
+          case "$status" in
+            0|3) ;;
+            *) exit 1 ;;
+          esac
+          git add -- v1/meta.json v1/keys.json v1/snapshot.json
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m 'chore(registry): record verified snapshot'
+            git push origin HEAD:refs/heads/main
+          fi
+          exit "$status"

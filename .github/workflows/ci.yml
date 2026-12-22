@@ -174,7 +174,10 @@ jobs:
       - name: Lint workflows and shell scripts
         run: |
           actionlint
+          actionlint docs/registry-mirror/.github/workflows/mirror.yml
           shellcheck scripts/*.sh scripts/registry/mirror-check.sh
+      - name: Test the registry mirror workflow template
+        run: ruby scripts/test-registry-mirror-workflow.rb
       - name: Test the registry mirror checker
         run: cargo test -p registry-tools --locked --test mirror
       - name: Build the index for WebAssembly on Rust 1.89
