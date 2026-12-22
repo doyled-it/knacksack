@@ -1,5 +1,9 @@
-use std::io::{self, Write};
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+};
 
+use knacksack_index::code::read_parts;
 use serde_json::{Value, json};
 
 use crate::{
@@ -7,14 +11,26 @@ use crate::{
     agents::{Agent, parts::unsupported_codex_hook_event},
     executable::{PartSource, Runs, runs, runs_on_any},
     lock::{Approval, ApprovalKind, LockedPackage, approval_manifest},
-    output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, sync, theme::Theme},
+    output::{
+        code::{CodeView, part_findings},
+        diagnostic::Diagnostic,
+        powers::write_review,
+        sanitize::text,
+        sync,
+        theme::Theme,
+    },
     registry::{
         PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed,
         undeclared_flag,
     },
     registry_client::{RegistryClient, Transport},
     store::{Store, StoreEnv, cache_dir},
-    sync::trust::{ReviewSection, locked_review_sections, write_review_sections},
+    sync::{
+        desired,
+        trust::{
+            ReviewSection, locked_part_runs_on, locked_review_sections, write_review_sections,
+        },
+    },
 };
 
 const SEARCH_LIMIT: usize = 20;
@@ -94,6 +110,7 @@ struct LocalPart<'a> {
     codex_ignores_event: bool,
     path: Option<&'a str>,
     declared: Option<knacksack_index::powers::PowerTable>,
+    code: Option<CodeView<'a>>,
 }
 
 fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
@@ -124,9 +141,31 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
         let manifest = approval_manifest(&entries).map_err(|error| {
             Diagnostic::new("cannot read the package manifest", ExitCode::Failure).cause(error)
         })?;
+        let requested: Vec<_> = executable
+            .parts
+            .iter()
+            .filter(|part| {
+                [Agent::Claude, Agent::Codex].into_iter().any(|agent| {
+                    desired::targets(package, agent) && locked_part_runs_on(part, agent)
+                })
+            })
+            .collect();
+        let findings: BTreeMap<_, _> = requested
+            .iter()
+            .zip(read_parts(&entries, &executable, &requested))
+            .map(|(part, findings)| {
+                (
+                    (ApprovalKind::from(part.kind), part.id.as_str()),
+                    part_findings(part, findings),
+                )
+            })
+            .collect();
         let parts = executable.parts.iter().map(|part| {
             let (approval, declaration) = Approval::for_part(part, &manifest);
             LocalPart {
+                code: findings
+                    .get(&(approval.kind, part.id.as_str()))
+                    .map(CodeView::from),
                 label: super::scope::local_part_label(kind, part, globals.verbose > 0),
                 review_detail: Some(crate::agents::parts::execution_detail(part)),
                 approval,
@@ -142,6 +181,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
                 package,
                 (&lock, manifest_dir),
                 (&executable.parts, &manifest),
+                &findings,
                 globals.verbose > 0,
             )
         });
@@ -165,6 +205,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
             codex_ignores_event: false,
             path: None,
             declared: None,
+            code: None,
         })
         .peekable();
     let scope = if globals.global { " -g" } else { "" };
@@ -221,6 +262,7 @@ fn render_local_info<'a>(
                 "declared": part.declared, "path": part.path,
                 "agents": agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
                 "ignored_reason": ignored_reason(part.source, &package.agents, &agents),
+                "code": part.code,
             })
         }).collect::<Vec<_>>());
         return sync::data(globals, json!({"package": result}));

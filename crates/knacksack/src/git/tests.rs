@@ -696,10 +696,10 @@ exit 1"#,
     let repo = CacheRepo::new(tmp.path(), &source, git);
     let process = Diagnostic::from(repo.head_of(&fetch, RefSpec::DefaultBranch).unwrap_err());
     let resolver = explain(&SolveError::Catalog {
-        error: CatalogError::Source {
+        error: Box::new(CatalogError::Source {
             source,
             message: process.causes.join(" "),
-        },
+        }),
         fetch: Some(fetch),
     });
     let command = "git ls-remote ssh://git@host/o/r";

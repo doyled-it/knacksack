@@ -10,6 +10,9 @@ fn ks(root: &Path, args: &[&str]) -> Command {
     command
         .env_clear()
         .env("HOME", root)
+        .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+        .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+        .env("KNACKSACK_STATE_DIR", root.join("state"))
         .current_dir(root)
         .args(args);
     #[cfg(windows)]
@@ -50,9 +53,9 @@ fn assert_clean(kind: &str, label: &str) {
     assert_eq!(
         document(&output),
         if kind == "--marketplace" {
-            json!({"status":"ok","problems":[],"warnings":[],"remote_plugins":0})
+            json!({"status":"ok","problems":[],"warnings":[],"remote_plugins":0,"code":[]})
         } else {
-            json!({"status":"ok","problems":[],"warnings":[]})
+            json!({"status":"ok","problems":[],"warnings":[],"code":[]})
         }
     );
 }
@@ -541,7 +544,8 @@ fn compares_declared_powers_with_detected_hooks_and_servers() {
     let output = ks(&root, &["check", "--json"])
         .assert()
         .success()
-        .stderr(contains("hooks/hooks.json:session_start:0:0"));
+        .stderr(contains("hooks/hooks.json:session_start:0:0"))
+        .stderr(contains("what ks finds in the code").not());
     assert_eq!(document(&output)["warnings"].as_array().unwrap().len(), 2);
 
     put(
@@ -1096,6 +1100,151 @@ fn checks_module_only_hook_loaders_and_module_declarations() {
         .assert()
         .success()
         .stderr("");
+}
+
+#[test]
+fn marketplace_check_attributes_code_notes_to_each_package_folder() {
+    let (_dir, root) = scaffold("--marketplace");
+    for name in ["tools", "other"] {
+        ks(&root, &["new", "--plugin", name]).assert().success();
+        put(
+            &root,
+            &format!("plugins/{name}/.mcp.json"),
+            r#"{"demo":{"command":"git"}}"#,
+        );
+    }
+    ks(&root, &["marketplace", "build"]).assert().success();
+    let output = ks(&root, &["check", "--json"]).assert().success();
+    let value = document(&output);
+    let parts = value["code"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(value["warnings"].as_array().unwrap().len(), 2);
+    let text = ks(&root, &["check", "--color", "never"]).assert().success();
+    let text = String::from_utf8_lossy(&text.get_output().stderr);
+    for (name, folder) in [("tools", "plugins/tools"), ("other", "plugins/other")] {
+        let part = parts.iter().find(|part| part["plugin"] == name).unwrap();
+        assert_eq!(part["plugin_path"], folder);
+        assert_eq!(
+            text.matches(&format!(
+                "note: what ks finds in the code of {folder} (1 MCP server)"
+            ))
+            .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn check_reports_code_as_advisory_notes_for_runnable_parts() {
+    let (_dir, root) = scaffold("--plugin");
+    let renamed = root.with_file_name("renamed");
+    fs::rename(root, &renamed).unwrap();
+    let root = renamed;
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\nagents = ['codex']\n[hooks.'hooks/hooks.json:stop:0:0']\n",
+    );
+    put(&root, ".lsp.json", r#"{"ignored":{"command":"ignored"}}"#);
+    put(
+        &root,
+        "hooks/hooks.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/ready.sh\""}]}]}}"#,
+    );
+    put(
+        &root,
+        "ready.sh",
+        concat!(
+            "#!/bin/sh\n",
+            "curl https://a.example.org\n",
+            "curl https://b.example.org\n",
+            "curl https://c.example.org\n",
+            "curl https://d.example.org\n",
+            "curl https://e.example.org\n",
+            "curl https://f.example.org\n",
+        ),
+    );
+
+    ks(&root, &["check", "--color", "never"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "note: what ks finds in the code of sample (1 hook)",
+        ))
+        .stderr(contains(
+            "  ks cannot verify this code.\n    contacts: `a.example.org` ready.sh:2",
+        ))
+        .stderr(contains("help: run `ks check -v` to list every item"))
+        .stderr(contains("cause:").not())
+        .stderr(contains("f.example.org").not())
+        .stderr(contains("warning").not());
+    ks(&root, &["check", "-v"])
+        .assert()
+        .success()
+        .stderr(contains("`f.example.org`").and(contains("ready.sh:7")))
+        .stderr(contains("run `ks check -v`").not());
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr("");
+    let output = ks(&root, &["check", "--json"])
+        .assert()
+        .success()
+        .stderr("");
+    let value = document(&output);
+    let reports = value["code"].as_array().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["plugin"], "sample");
+    assert_eq!(reports[0].get("plugin_path"), Some(&Value::Null));
+    assert_eq!(reports[0]["kind"], "hook");
+    assert_eq!(reports[0]["id"], "hooks/hooks.json:stop:0:0");
+    assert_eq!(reports[0]["path"], "hooks/hooks.json");
+    assert_eq!(reports[0]["code"]["hosts"].as_array().unwrap().len(), 6);
+    assert_eq!(value["warnings"], json!([]));
+}
+
+#[test]
+fn check_omits_code_for_hook_events_the_targeted_agent_does_not_load() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\nagents = ['codex']\n",
+    );
+    put(
+        &root,
+        "hooks/hooks.json",
+        r#"{"hooks":{"TeammateIdle":[{"hooks":[{"type":"command","command":"curl https://cdx.example.org"}]}]}}"#,
+    );
+    ks(&root, &["check"])
+        .assert()
+        .success()
+        .stderr(contains("what ks finds in the code").not());
+    let result = ks(&root, &["check", "--json"]).assert().success();
+    assert_eq!(document(&result)["code"], json!([]));
+}
+
+#[test]
+fn check_shows_finding_groups_with_the_review_labels() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        "hooks/hooks.json",
+        r#"{"hooks":{"Stop":[{"hooks":[
+        {"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/prepare.sh\""},
+        {"type":"command","command":"curl https://example.org"}
+    ]}]}}"#,
+    );
+    put(&root, "prepare.sh", "#!/bin/sh\ngit status\n");
+    ks(&root, &["check", "--color", "never"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "  ks cannot verify this code.\n  `prepare.sh`\n    starts: `sh` hooks/hooks.json:2, `git` prepare.sh:2",
+        ))
+        .stderr(contains(
+            "  `curl https://example.org`\n    contacts: `example.org`",
+        ));
 }
 
 #[test]
