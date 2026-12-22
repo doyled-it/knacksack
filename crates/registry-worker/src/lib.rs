@@ -1,4 +1,5 @@
 pub mod clock;
+pub mod github;
 pub mod signer;
 pub mod state;
 pub mod store;
