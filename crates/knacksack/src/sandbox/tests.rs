@@ -1270,3 +1270,61 @@ fn seatbelt_macos_smoke() {
     let exec_attempt = run_shell("/bin/date", &root, &[]);
     assert!(!exec_attempt.status.success(), "{exec_attempt:?}");
 }
+
+#[test]
+fn sandbox_state_reports_limits_for_the_actual_declaration() {
+    use super::part::{Launch, Run, state};
+    use crate::powers::PowerTable;
+    use serde_json::json;
+
+    let mac = Capability {
+        os: Os::Macos,
+        landlock_abi: None,
+        sandbox_exec: true,
+    };
+    let linux = |abi| Capability {
+        os: Os::Linux,
+        landlock_abi: abi,
+        sandbox_exec: false,
+    };
+    let empty = PowerTable::default();
+    let connected = PowerTable {
+        net: vec!["example.org".into()],
+        ..PowerTable::default()
+    };
+    let render = |capability, run, launch, table| {
+        serde_json::to_value(state(capability, run, launch, table)).unwrap()
+    };
+    assert_eq!(
+        render(mac, Run::On, Launch::Command, Some(&empty)),
+        json!({"mode": "enforced", "not_enforced": [], "reason": null})
+    );
+    assert_eq!(
+        render(linux(Some(4)), Run::On, Launch::Command, Some(&empty)),
+        json!({"mode": "partial", "not_enforced": ["udp", "unix_sockets", "exec_ceiling"], "reason": null})
+    );
+    assert_eq!(
+        render(linux(Some(2)), Run::On, Launch::Command, Some(&connected)),
+        json!({"mode": "partial", "not_enforced": ["net", "udp", "unix_sockets", "truncate", "exec_ceiling"], "reason": "linux_host_allowlist"})
+    );
+    assert_eq!(
+        render(linux(None), Run::On, Launch::Command, Some(&empty)),
+        json!({"mode": "none", "not_enforced": ["fs", "exec", "env", "net"], "reason": "no_landlock"})
+    );
+    assert_eq!(
+        render(mac, Run::Off, Launch::Command, Some(&empty))["reason"],
+        "disabled"
+    );
+    assert_eq!(
+        render(mac, Run::ProbeFailed, Launch::Command, Some(&empty))["reason"],
+        "probe_failed"
+    );
+    assert_eq!(
+        render(mac, Run::On, Launch::Command, None)["mode"],
+        "unsandboxed"
+    );
+    assert_eq!(
+        render(mac, Run::On, Launch::UserConfig, Some(&empty))["mode"],
+        "declared_only"
+    );
+}
