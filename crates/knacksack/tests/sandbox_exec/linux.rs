@@ -197,6 +197,64 @@ fn system_runtimes_can_start() {
 }
 
 #[test]
+fn custom_loader_requires_a_read_only_location() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let Some(scratch) = fixture() else { return };
+    let mut image = fs::read("/bin/true").unwrap();
+    let loaders = [
+        b"/lib/ld-linux-aarch64.so.1\0".as_slice(),
+        b"/lib64/ld-linux-x86-64.so.2\0".as_slice(),
+        b"/lib/ld-musl-aarch64.so.1\0".as_slice(),
+        b"/lib/ld-musl-x86_64.so.1\0".as_slice(),
+    ];
+    let Some((offset, original)) = loaders.into_iter().find_map(|loader| {
+        image
+            .windows(loader.len())
+            .position(|bytes| bytes == loader)
+            .map(|offset| (offset, loader))
+    }) else {
+        assert_ne!(
+            std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
+            Ok("1"),
+            "the custom loader fixture needs a supported system ELF runtime"
+        );
+        return;
+    };
+    let loaders = tempfile::tempdir_in("/tmp").unwrap();
+    let parent = loaders.path().canonicalize().unwrap();
+    let loader = parent.join("l".repeat(original.len() - parent.as_os_str().as_bytes().len() - 2));
+    let source = Path::new(std::ffi::OsStr::from_bytes(&original[..original.len() - 1]));
+    fs::copy(source, &loader).unwrap();
+    let dest = loader.as_os_str().as_bytes();
+    assert_eq!(dest.len() + 1, original.len());
+    image[offset..offset + dest.len()].copy_from_slice(dest);
+    let probe = scratch.path().join("probe");
+    fs::copy("/bin/true", &probe).unwrap();
+    fs::write(&probe, image).unwrap();
+
+    let mut table = PowerTable::default();
+    exec(&scratch, &table)
+        .arg("--")
+        .arg(&probe)
+        .assert()
+        .success();
+    table.exec.push(probe.to_str().unwrap().into());
+    exec(&scratch, &table)
+        .args(["--", "/bin/sh", "-c", "exec \"$1\"", "sh"])
+        .arg(&probe)
+        .assert()
+        .success();
+    table.fs.write.push(parent.to_str().unwrap().into());
+    exec(&scratch, &table)
+        .arg("--")
+        .arg(&probe)
+        .assert()
+        .code(126)
+        .stderr(contains(loader.to_str().unwrap()));
+}
+
+#[test]
 fn network_policy_uses_tcp_only_when_hosts_are_absent() {
     let Some(scratch) = fixture() else { return };
     let level = abi();
