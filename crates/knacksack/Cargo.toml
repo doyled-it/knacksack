@@ -37,12 +37,12 @@ ureq.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 flate2.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 signal-hook.workspace = true
 tar.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 flate2.workspace = true

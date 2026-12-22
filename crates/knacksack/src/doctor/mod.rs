@@ -132,6 +132,7 @@ pub(crate) struct Scoped {
     pub findings: Vec<Finding>,
     pub repair: Vec<Agent>,
     pub repair_launcher: bool,
+    launcher_links: std::collections::BTreeSet<std::path::PathBuf>,
     sandbox_probe: Option<bool>,
 }
 

@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{ErrorKind, Read},
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::Value;
@@ -19,7 +19,7 @@ use crate::{
     lock::LockedPackage,
     output::{diagnostic::Diagnostic, sanitize},
     sandbox::generation::{
-        Generation, LaunchProbe, Launcher, NotProbed, SandboxMode, SandboxProbe,
+        Generation, LaunchProbe, Launcher, NotProbed, SandboxMode, SandboxProbe, same_install,
     },
     sync::{desired, session::Session},
 };
@@ -42,26 +42,14 @@ fn launcher_issue(link: &Path, executable: &Path) -> Option<&'static str> {
         Err(_) => return Some("could not be checked"),
     }
     match link.canonicalize() {
-        Ok(target)
-            if executable
-                .canonicalize()
-                .as_ref()
-                .is_ok_and(|exe| *exe == target) =>
-        {
-            None
-        }
+        Ok(target) if same_install(&target, executable) => None,
         Ok(_) => Some("points to a different binary"),
         Err(error) if error.kind() == ErrorKind::NotFound => Some("has a missing target"),
         Err(_) => Some("could not be resolved"),
     }
 }
 
-pub(super) fn check_launcher(
-    selected: &Selected<'_>,
-    agent: Agent,
-    owned: &Owned,
-    result: &mut Scoped,
-) {
+pub(super) fn check_launcher(selected: &Selected<'_>, owned: &Owned, result: &mut Scoped) {
     let links: BTreeSet<_> = owned
         .iter()
         .flat_map(|owner| &owner.packages)
@@ -72,17 +60,21 @@ pub(super) fn check_launcher(
     };
     for link in links {
         if let Some(issue) = launcher_issue(link, &executable) {
+            if !result.launcher_links.insert(link.to_owned()) {
+                continue;
+            }
             let scope = &selected.session.scope;
             let path = sanitize::entry(&link.to_string_lossy());
             result.findings.push(Finding::new(
                 LAUNCHER,
-                Severity::Problem,
-                Some(agent),
+                Severity::Warning,
+                None,
                 Some(scope),
-                Diagnostic::problem(format!("the sandbox launcher `{path}` {issue}"))
+                Diagnostic::warning(format!("the sandbox launcher `{path}` {issue}"))
                     .help(format!("run {}", ks(scope, "sync", ""))),
             ));
-            result.repair_launcher |= selected.lock.is_some();
+            result.repair_launcher |=
+                selected.lock.is_some() && matches!(issue, "is missing" | "has a missing target");
         }
     }
 }
@@ -100,7 +92,7 @@ pub(crate) fn repair_launcher(doctor: &Doctor<'_>, session: &Session) -> Result<
                 Diagnostic::problem("could not locate the running binary").cause(error.to_string())
             })?;
             return Launcher::inspect(&doctor.env.state_dir, &executable)
-                .and_then(|launcher| launcher.refresh())
+                .and_then(|launcher| launcher.repair_missing())
                 .map_err(Into::into);
         }
     }
@@ -205,9 +197,8 @@ fn probe_available(doctor: &Doctor<'_>, executable: &Path) -> bool {
     };
     let mut env = doctor.env.clone();
     env.state_dir = scratch.path().join("state");
-    Launcher::inspect(&env.state_dir, executable).is_ok_and(|launcher| {
-        launcher.refresh().is_ok() && LaunchProbe::run(&launcher.link, &env).usable()
-    })
+    Launcher::inspect(&doctor.env.state_dir, executable)
+        .is_ok_and(|launcher| LaunchProbe::staged(&launcher, &env).usable())
 }
 
 pub(super) fn check_wrappers(
@@ -310,57 +301,174 @@ pub(super) fn check_wrappers(
 struct TempUsage {
     bytes: u64,
     old: usize,
+    partial: bool,
 }
 
-fn real_directory(path: &Path) -> bool {
-    path.symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_dir())
+#[cfg(unix)]
+struct Directory(rustix::fs::Dir);
+
+#[cfg(not(unix))]
+struct Directory(fs::ReadDir);
+
+impl Directory {
+    #[cfg(unix)]
+    fn open(path: &Path, parent: Option<&Self>) -> Option<Self> {
+        use rustix::fs::{CWD, Dir, Mode, OFlags, openat};
+        let (dir, path) = match parent {
+            Some(parent) => (parent.0.fd().ok()?, Path::new(path.file_name()?)),
+            None => (CWD, path),
+        };
+        let fd = openat(
+            dir,
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+        Dir::new(fd).ok().map(Self)
+    }
+
+    #[cfg(not(unix))]
+    fn open(path: &Path, _: Option<&Self>) -> Option<Self> {
+        path.symlink_metadata().ok()?.is_dir().then_some(())?;
+        path.read_dir().ok().map(Self)
+    }
+
+    #[cfg(unix)]
+    fn next_entry(&mut self) -> Option<std::ffi::OsString> {
+        use std::os::unix::ffi::OsStrExt;
+        self.0.by_ref().flatten().find_map(|entry| {
+            let name = entry.file_name().to_bytes();
+            (name != b"." && name != b"..").then(|| std::ffi::OsStr::from_bytes(name).to_owned())
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn next_entry(&mut self) -> Option<std::ffi::OsString> {
+        self.0
+            .by_ref()
+            .flatten()
+            .next()
+            .map(|entry| entry.file_name())
+    }
+}
+
+struct TempScan {
+    usage: TempUsage,
+    deadline: Instant,
+    entries_left: usize,
+}
+
+impl TempScan {
+    fn charge(&mut self) -> bool {
+        if self.entries_left == 0 || Instant::now() >= self.deadline {
+            self.usage.partial = true;
+            return false;
+        }
+        self.entries_left -= 1;
+        true
+    }
+
+    fn walk(
+        &mut self,
+        parent: &Directory,
+        path: &Path,
+        depth: usize,
+        newest: &mut Option<SystemTime>,
+    ) {
+        let Ok(metadata) = path.symlink_metadata() else {
+            return;
+        };
+        if metadata.is_file() || metadata.is_dir() {
+            if let Ok(modified) = metadata.modified() {
+                *newest = (*newest).max(Some(modified));
+            }
+        }
+        if metadata.is_file() {
+            self.usage.bytes = self.usage.bytes.saturating_add(metadata.len());
+        } else if metadata.is_dir() {
+            if depth == 32 {
+                self.usage.partial = true;
+                return;
+            }
+            if let Some(mut directory) = Directory::open(path, Some(parent)) {
+                while let Some(name) = directory.next_entry() {
+                    if !self.charge() {
+                        break;
+                    }
+                    self.walk(&directory, &path.join(name), depth + 1, newest);
+                }
+            }
+        }
+    }
 }
 
 fn temporary_usage(state: &Path, now: SystemTime) -> Option<TempUsage> {
-    let mut root = state.to_owned();
-    for component in crate::sandbox::TEMP_COMPONENTS {
-        root.push(component);
-        if !real_directory(&root) {
-            return None;
+    let mut scan = TempScan {
+        usage: TempUsage::default(),
+        deadline: Instant::now() + Duration::from_secs(2),
+        entries_left: 100_000,
+    };
+    let [sandbox, temp] = crate::sandbox::TEMP_COMPONENTS;
+    let sandbox = state.join(sandbox);
+    let sandbox_dir = Directory::open(&sandbox, None)?;
+    let root = sandbox.join(temp);
+    let mut directory = Directory::open(&root, Some(&sandbox_dir))?;
+    while let Some(name) = directory.next_entry() {
+        if !scan.charge() {
+            break;
         }
-    }
-    let mut usage = TempUsage::default();
-    for part in root.read_dir().ok()?.flatten() {
-        if !part.file_name().to_str().is_some_and(|name| {
+        if !name.to_str().is_some_and(|name| {
             name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) || !real_directory(&part.path())
+        }) {
+            continue;
+        }
+        let path = root.join(name);
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
         {
             continue;
         }
         let mut newest = None;
-        let mut remaining = vec![part.path()];
-        while let Some(path) = remaining.pop() {
-            let Ok(metadata) = path.symlink_metadata() else {
-                continue;
-            };
-            if metadata.is_symlink() {
-                continue;
-            }
-            if let Ok(modified) = metadata.modified() {
-                newest = newest.max(Some(modified));
-            }
-            if metadata.is_dir() {
-                if let Ok(children) = path.read_dir() {
-                    remaining.extend(children.flatten().map(|child| child.path()));
-                }
-            } else if metadata.is_file() {
-                usage.bytes = usage.bytes.saturating_add(metadata.len());
-            }
-        }
-        if newest
-            .and_then(|time| now.duration_since(time).ok())
-            .is_some_and(|age| age > MAX_TEMP_AGE)
+        scan.walk(&directory, &path, 0, &mut newest);
+        if !scan.usage.partial
+            && newest
+                .and_then(|time| now.duration_since(time).ok())
+                .is_some_and(|age| age > MAX_TEMP_AGE)
         {
-            usage.old += 1;
+            scan.usage.old += 1;
         }
     }
-    Some(usage)
+    Some(scan.usage)
+}
+
+fn open_denial(path: &Path, directory: &Directory) -> Option<fs::File> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags, openat};
+        use std::os::unix::fs::PermissionsExt;
+        let file = fs::File::from(
+            openat(
+                directory.0.fd().ok()?,
+                path.file_name()?,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .ok()?,
+        );
+        let metadata = file.metadata().ok()?;
+        (metadata.is_file() && metadata.permissions().mode() & 0o777 == 0o600).then_some(file)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        let file = fs::File::open(path).ok()?;
+        file.metadata().ok()?.is_file().then_some(file)
+    }
 }
 
 fn recent_denials(state: &Path, now: SystemTime) -> Option<usize> {
@@ -369,22 +477,13 @@ fn recent_denials(state: &Path, now: SystemTime) -> Option<usize> {
         ts: u64,
     }
     let sandbox = state.join("sandbox");
-    if !real_directory(&sandbox) {
-        return None;
-    }
+    let directory = Directory::open(&sandbox, None)?;
     let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
     let recent = now.saturating_sub(RECENT_DENIAL_AGE.as_secs())..=now;
     let count = |name| {
         let path = sandbox.join(name);
-        if !path
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_file())
-        {
-            return None;
-        }
         let mut bytes = Vec::new();
-        fs::File::open(path)
-            .ok()?
+        open_denial(&path, &directory)?
             .take(crate::sandbox::DENIAL_LOG_LIMIT)
             .read_to_end(&mut bytes)
             .ok()?;
@@ -404,11 +503,12 @@ pub(super) fn storage(doctor: &Doctor<'_>, findings: &mut Vec<Finding>) {
     let state = &doctor.env.state_dir;
     let now = SystemTime::now();
     if let Some(usage) = temporary_usage(state, now)
-        && (usage.bytes > TEMP_LIMIT || usage.old != 0)
+        && (usage.bytes > TEMP_LIMIT || usage.old != 0 || usage.partial)
     {
         let size = usage.bytes as f64 / (1024.0 * 1024.0);
+        let qualifier = if usage.partial { "at least " } else { "" };
         let mut diagnostic = Diagnostic::warning(format!(
-            "sandbox temporary folders use {size:.1} MiB"
+            "sandbox temporary folders use {qualifier}{size:.1} MiB"
         ))
         .help(
             "review the folders under `<state_dir>/sandbox/tmp` and remove ones you no longer use",
@@ -455,13 +555,15 @@ pub(super) fn missing_paths(
     };
 
     let scope = &selected.session.scope;
-    let cwd = scope
-        .root()
-        .map(Path::to_owned)
-        .or_else(|| std::env::current_dir().ok());
-    let (Some(lock), Some(cwd)) = (selected.lock, cwd) else {
+    let Some(lock) = selected.lock else {
         return;
     };
+    if selected
+        .stamp
+        .is_some_and(|stamp| stamp.sandbox_mode == SandboxMode::Off)
+    {
+        return;
+    }
     for package in &lock.packages {
         let Some(entries) = doctor
             .store
@@ -480,7 +582,13 @@ pub(super) fn missing_paths(
         let missing: BTreeSet<_> = approval_parts(&parts)
             .filter_map(|part| {
                 let id = PartId::from(part);
-                if package
+                if ![Agent::Claude, Agent::Codex].into_iter().any(|agent| {
+                    desired::targets(package, agent)
+                        && crate::agents::build::eligible_part(agent, part)
+                        && !(scope.root().is_some()
+                            && agent == Agent::Codex
+                            && part.kind == PartKind::Mcp)
+                }) || package
                     .without
                     .iter()
                     .any(|exclusion| id.excluded_by(exclusion))
@@ -491,7 +599,15 @@ pub(super) fn missing_paths(
             })
             .flat_map(|powers| powers.fs.read.iter().chain(&powers.fs.write))
             .filter(|entry| {
-                expand_path(entry, &doctor.env.home, &cwd).is_ok_and(|path| {
+                if scope.root().is_none() && (*entry == "." || entry.starts_with("./")) {
+                    return false;
+                }
+                expand_path(
+                    entry,
+                    &doctor.env.home,
+                    scope.root().unwrap_or(Path::new("/")),
+                )
+                .is_ok_and(|path| {
                     fs::metadata(path).is_err_and(|error| {
                         matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
                     })
@@ -548,6 +664,7 @@ mod tests {
 
     #[test]
     fn denial_count_accepts_recent_timestamps_from_both_logs() {
+        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let dir = scratch.path().join("sandbox");
         fs::create_dir(&dir).unwrap();
@@ -561,6 +678,9 @@ mod tests {
             b"{\"ts\":900000}\n{\"ts\":1000001}\n",
         )
         .unwrap();
+        for file in ["denials.jsonl", "denials.jsonl.1"] {
+            fs::set_permissions(dir.join(file), fs::Permissions::from_mode(0o600)).unwrap();
+        }
         assert_eq!(
             recent_denials(scratch.path(), UNIX_EPOCH + Duration::from_secs(1000000)),
             Some(2)
