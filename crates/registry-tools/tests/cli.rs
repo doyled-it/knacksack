@@ -333,6 +333,97 @@ fn signs_and_verifies_key_lists_and_warns_with_less_than_twenty_one_days() {
 }
 
 #[test]
+fn verify_meta_authenticates_the_chain_and_reports_freshness() {
+    let dir = scratch();
+    let (_, public) = fixture(dir.path(), "root", 11);
+    fixture(dir.path(), "online", 12);
+    fixture(dir.path(), "second", 13);
+    success(&sign(dir.path(), EXPIRES, ONLINE_END));
+    let trusted = format!("root:{public}");
+    fs::write(
+        dir.path().join("pinned-roots.txt"),
+        format!("# Roots\n\n{trusted}\n"),
+    )
+    .unwrap();
+
+    common::mirror_meta(dir.path(), "meta.json", 8, NOW, "2026-01-03T00:00:00Z");
+    common::mirror_meta(dir.path(), "previous.json", 7, NOW, "2026-01-01T00:00:00Z");
+    let verify = |roots: &str, now: &str, extra: &[&str]| {
+        let mut args = vec![
+            "verify-meta",
+            "--meta",
+            "meta.json",
+            "--keys",
+            "keys.json",
+            "--root-keys",
+            roots,
+            "--previous",
+            "previous.json",
+            "--snapshot",
+            "snapshot.json",
+            "--now",
+            now,
+        ];
+        args.extend(extra);
+        run(dir.path(), &args)
+    };
+    let output = verify("pinned-roots.txt", "2026-01-01T01:00:00Z", &["--json"]);
+    success(&output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["serial"], 8);
+    assert_eq!(report["previous_serial"], 7);
+    assert_eq!(report["meta_expires_in_seconds"], 169_200);
+    assert_eq!(report["generated_at_age_seconds"], 3_600);
+    assert_eq!(report["keys_expires_in_days"], 179);
+    assert_eq!(report["warnings"], serde_json::json!([]));
+    assert!(output.stderr.is_empty());
+
+    let output = verify(&trusted, "2026-01-02T13:00:00Z", &[]);
+    assert_eq!(output.status.code(), Some(3));
+    let warnings = String::from_utf8_lossy(&output.stderr);
+    assert!(warnings.contains("less than 12 hours"));
+    assert!(warnings.contains("older than 30 hours"));
+
+    let output = verify(&trusted, "2026-01-03T00:00:01Z", &[]);
+    rejected(&output, "expired");
+    assert_eq!(output.status.code(), Some(1));
+
+    common::mirror_meta(dir.path(), "previous.json", 9, NOW, "2026-01-01T00:00:00Z");
+    let output = verify(&trusted, NOW, &[]);
+    rejected(&output, "older than previously seen serial 9");
+    assert_eq!(output.status.code(), Some(1));
+
+    common::mirror_meta(dir.path(), "previous.json", 8, NOW, "2026-01-01T00:00:00Z");
+    common::mirror_meta(
+        dir.path(),
+        "meta.json",
+        8,
+        "2025-12-31T23:59:59Z",
+        "2026-01-03T00:00:00Z",
+    );
+    rejected(&verify(&trusted, NOW, &[]), "online key is not valid");
+    common::mirror_meta(dir.path(), "meta.json", 8, NOW, "2026-01-03T00:00:00Z");
+    fs::write(dir.path().join("snapshot.json"), "{}").unwrap();
+    rejected(&verify(&trusted, NOW, &[]), "snapshot digest");
+
+    let output = command(dir.path())
+        .args([
+            "verify-meta",
+            "--meta",
+            "meta.json",
+            "--keys",
+            "keys.json",
+            "--root-keys",
+            &trusted,
+            "--now",
+            NOW,
+        ])
+        .output()
+        .unwrap();
+    rejected(&output, "--now requires KS_REGISTRY_TOOLS_TEST_CLOCK=1");
+}
+
+#[test]
 fn refuses_out_of_policy_expiry_without_writing_output() {
     let dir = scratch();
     let (seed, _) = fixture(dir.path(), "root", 11);

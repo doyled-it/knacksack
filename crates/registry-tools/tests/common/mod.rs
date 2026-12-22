@@ -1,7 +1,9 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signer, SigningKey};
+use knacksack_index::registry::{Meta, Snapshot};
+use serde_json::json;
 use tempfile::TempDir;
 
 pub fn scratch() -> TempDir {
@@ -36,4 +38,29 @@ pub fn fixture(dir: &Path, id: &str, byte: u8) -> (String, String) {
     )
     .unwrap();
     (seed, public)
+}
+
+#[allow(dead_code)]
+pub fn mirror_meta(dir: &Path, file: &str, serial: u64, generated: &str, expires: &str) {
+    let (snapshot, digest) = Snapshot::build(&[]).unwrap();
+    fs::write(dir.join("snapshot.json"), snapshot).unwrap();
+    let mut meta = json!({
+        "index_version": 1,
+        "serial": serial,
+        "generated_at": generated,
+        "expires_at": expires,
+        "cooling_days": 7,
+        "min_client": "0.1.0",
+        "snapshot_digest": digest,
+        "signature": { "key_id": "z", "value": "" },
+    });
+    let parsed = Meta::parse(&meta.to_string()).unwrap();
+    meta["signature"]["value"] = STANDARD
+        .encode(
+            SigningKey::from_bytes(&[12; 32])
+                .sign(parsed.signed_message().as_bytes())
+                .to_bytes(),
+        )
+        .into();
+    fs::write(dir.join(file), meta.to_string()).unwrap();
 }
