@@ -35,6 +35,36 @@ pub struct Capability {
     pub sandbox_exec: bool,
 }
 
+impl Capability {
+    /// Detect the sandbox support available to this process.
+    pub fn detect() -> Self {
+        #[cfg(target_os = "linux")]
+        let landlock_abi = {
+            use landlock::{ABI, RestrictSelf};
+
+            // With no flags or no_new_privs request, this only queries support.
+            RestrictSelf::default()
+                .no_new_privs(false)
+                .apply()
+                .ok()
+                .map(|status| ABI::from(status.landlock) as u8)
+                .filter(|&abi| abi > 0)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let landlock_abi = None;
+        #[cfg(target_os = "macos")]
+        let sandbox_exec = std::path::Path::new(super::seatbelt::SANDBOX_EXEC).is_file();
+        #[cfg(not(target_os = "macos"))]
+        let sandbox_exec = false;
+
+        Self {
+            os: Os::current(),
+            landlock_abi,
+            sandbox_exec,
+        }
+    }
+}
+
 /// Whether a kind of power is enforced.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -29,23 +29,24 @@ pub(crate) fn start(
         .map_err(|_| "invalid powers encoding")?;
     let table: PowerTable = serde_json::from_slice(&bytes).map_err(|_| "invalid powers JSON")?;
     table.check_shape()?;
+    #[cfg(not(target_os = "linux"))]
     if !table.net.is_empty() {
         return Err("net hosts are not supported by this build yet".into());
     }
     let shell = command.map(decode_command).transpose()?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        macos::start(&table, part, shell, argv, plugin_dir)
+        unix::start(&table, part, shell, argv, plugin_dir)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (part, shell, argv, plugin_dir);
         Err("no sandbox backend on this system yet".into())
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod unix {
     use std::{
         convert::Infallible,
         env,
@@ -67,11 +68,15 @@ mod macos {
         powers::PowerTable,
     };
 
+    #[cfg(target_os = "linux")]
+    use super::super::landlock;
+    #[cfg(target_os = "macos")]
+    use super::super::seatbelt::{SANDBOX_EXEC, profile, sandbox_exec_args};
     use super::super::{
+        capability::Capability,
         command::{first_program, shebang_chain},
         env::{filter_env, tmpdir_override},
         policy::{Context, Policy, PolicyError, Resolver, can_infer_shebang, write_paths},
-        seatbelt::{SANDBOX_EXEC, profile, sandbox_exec_args},
     };
 
     pub(super) fn start(
@@ -81,7 +86,15 @@ mod macos {
         mut argv: Vec<OsString>,
         plugin_dir: Option<PathBuf>,
     ) -> Result<Infallible, String> {
-        if !Path::new(SANDBOX_EXEC).is_file() {
+        #[cfg(target_os = "linux")]
+        let parent = rustix::process::getppid();
+        let capability = Capability::detect();
+        #[cfg(target_os = "linux")]
+        let abi = capability
+            .landlock_abi
+            .ok_or("Linux Landlock is unavailable")?;
+        #[cfg(target_os = "macos")]
+        if !capability.sandbox_exec {
             return Err("macOS sandbox launcher is unavailable".into());
         }
         let state_env = StateEnv::from_process();
@@ -170,13 +183,24 @@ mod macos {
         argv[0] = original.into_os_string();
         let policy = Policy::resolve(table, &program, &context, &resolver, extra_exec)
             .map_err(policy_error)?;
-        let args = sandbox_exec_args(&profile(&policy, None), &argv);
-        let error = Command::new(SANDBOX_EXEC)
-            .args(args)
-            .env_clear()
-            .envs(child_env)
-            .exec();
-        Err(format!("cannot run the macOS sandbox launcher: {error}"))
+        #[cfg(target_os = "macos")]
+        {
+            let args = sandbox_exec_args(&profile(&policy, None), &argv);
+            let error = Command::new(SANDBOX_EXEC)
+                .args(args)
+                .env_clear()
+                .envs(child_env)
+                .exec();
+            Err(format!("cannot run the macOS sandbox launcher: {error}"))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut command = Command::new(&argv[0]);
+            command.args(&argv[1..]).env_clear().envs(child_env);
+            landlock::apply(&policy, abi, parent)?;
+            let error = command.exec();
+            Err(format!("cannot execute the part under Landlock: {error}"))
+        }
     }
 
     fn policy_error(error: PolicyError) -> String {
@@ -242,6 +266,7 @@ mod macos {
                 .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         }
 
+        #[cfg(target_os = "macos")]
         fn developer_dir(&self) -> Option<PathBuf> {
             let output = Command::new("/usr/bin/xcode-select")
                 .arg("-p")

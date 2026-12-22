@@ -75,22 +75,7 @@ fn missing_program_diagnostic_uses_the_part_identifier() {
 #[test]
 fn powers_must_be_canonical_and_net_requires_a_backend() {
     let scratch = tempfile::tempdir().unwrap();
-    for (table, cause) in [
-        (
-            PowerTable {
-                exec: vec!["sh".into(), "bash".into()],
-                ..PowerTable::default()
-            },
-            "powers exec must be sorted by UTF-8 bytes without duplicates",
-        ),
-        (
-            PowerTable {
-                net: vec!["example.org".into()],
-                ..PowerTable::default()
-            },
-            "net hosts are not supported by this build yet",
-        ),
-    ] {
+    let assert_rejected = |table: PowerTable, cause| {
         isolated(cargo_bin_cmd!("ks"), &scratch)
             .args([
                 "exec",
@@ -105,11 +90,26 @@ fn powers_must_be_canonical_and_net_requires_a_backend() {
             .code(126)
             .stdout("")
             .stderr(failure(cause));
-    }
+    };
+    assert_rejected(
+        PowerTable {
+            exec: vec!["sh".into(), "bash".into()],
+            ..PowerTable::default()
+        },
+        "powers exec must be sorted by UTF-8 bytes without duplicates",
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_rejected(
+        PowerTable {
+            net: vec!["example.org".into()],
+            ..PowerTable::default()
+        },
+        "net hosts are not supported by this build yet",
+    );
     assert!(!scratch.path().join("state").exists());
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[test]
 fn unsupported_platform_refuses_to_start_the_program() {
     let scratch = tempfile::tempdir().unwrap();
@@ -127,6 +127,10 @@ fn unsupported_platform_refuses_to_start_the_program() {
         .code(126)
         .stderr(failure("no sandbox backend on this system yet"));
 }
+
+#[cfg(target_os = "linux")]
+#[path = "sandbox_exec/linux.rs"]
+mod linux;
 
 #[cfg(target_os = "macos")]
 mod macos {

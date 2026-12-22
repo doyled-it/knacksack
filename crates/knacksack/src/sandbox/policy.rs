@@ -24,7 +24,43 @@ const MACOS_RUNTIME: &[&str] = &[
     "/private/var/select",
     "/etc",
 ];
-const LINUX_RUNTIME: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/etc"];
+const LINUX_RUNTIME: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/dev/urandom",
+    "/proc/self",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.preload",
+    "/etc/localtime",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/nsswitch.conf",
+    "/etc/hosts",
+    "/etc/host.conf",
+    "/etc/resolv.conf",
+    "/etc/gai.conf",
+    "/etc/ssl/certs",
+    "/etc/ssl/openssl.cnf",
+    "/etc/pki/tls/certs",
+    "/etc/pki/tls/openssl.cnf",
+    "/etc/pki/ca-trust/extracted",
+    "/etc/gitconfig",
+];
+// execve also checks the ELF interpreter. Grant individual system loaders
+// and leave custom interpreter paths to the declared exec table.
+const LINUX_LOADERS: &[&str] = &[
+    "/lib/ld-linux-aarch64.so.1",
+    "/lib/ld-linux.so.2",
+    "/lib64/ld-linux-x86-64.so.2",
+    "/lib/ld-musl-aarch64.so.1",
+    "/lib/ld-musl-i386.so.1",
+    "/lib/ld-musl-x86_64.so.1",
+];
 
 /// Launch-time paths supplied by the agent and launcher.
 #[derive(Debug)]
@@ -155,7 +191,10 @@ impl Policy {
             read.push(resolve_path(expand_path(entry, ctx)?, resolver)?);
         }
 
-        let write = write_paths(table, ctx, resolver)?;
+        let mut write = write_paths(table, ctx, resolver)?;
+        if os == Os::Linux {
+            write.push(PathBuf::from("/dev/null"));
+        }
         read.extend(write.iter().cloned());
 
         let home = lexical_path(&ctx.home);
@@ -212,6 +251,14 @@ impl Policy {
                 .collect::<Vec<_>>();
             exec.extend(helpers);
             read_files = openssl_configs(resolver);
+        } else if os == Os::Linux {
+            exec.extend(
+                LINUX_LOADERS
+                    .iter()
+                    .map(Path::new)
+                    .filter(|path| resolver.is_file(path))
+                    .filter_map(|path| resolver.canonicalize(path)),
+            );
         }
         let cwd = lexical_path(&ctx.cwd);
         let cwd_metadata = sorted_unique(vec![resolve_path(cwd.clone(), resolver)?, cwd]);
