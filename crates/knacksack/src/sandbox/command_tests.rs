@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
 use base64::{
@@ -5,7 +6,9 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 
-use super::command::{decode_command, first_program, shebang_chain, tokenize};
+#[cfg(unix)]
+use super::command::shebang_chain;
+use super::command::{decode_command, first_program, tokenize};
 
 #[test]
 fn command_encoding_preserves_shell_text_exactly_and_rejects_nul() {
@@ -118,6 +121,7 @@ fn first_program_skips_literal_leading_assignments() {
 }
 
 #[test]
+#[cfg(unix)]
 fn shebang_follows_env_and_its_resolved_interpreter() {
     let read = |path: &Path| {
         Ok(match path.to_str().unwrap() {

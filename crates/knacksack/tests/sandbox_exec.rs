@@ -344,6 +344,7 @@ mod macos {
         };
         fixture
             .exec(&table)
+            .env("DEVELOPER_DIR", fixture.data.join("missing-developer-dir"))
             .args(["--", "/bin/sh", "-c", "git --version"])
             .assert()
             .success()
