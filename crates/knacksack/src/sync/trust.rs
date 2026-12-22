@@ -13,6 +13,7 @@ use anstyle::{AnsiColor, Style};
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
+use crate::sandbox::observed::read_parts;
 use crate::{
     ExitCode,
     agents::{
@@ -39,10 +40,17 @@ use crate::{
         theme::Theme,
         width::wrap,
     },
+    sandbox::{
+        capability::Capability as SandboxCapability,
+        generation::SandboxMode,
+        part::{
+            Launch as SandboxLaunch, Reason as SandboxReason, Run, States, state as sandbox_state,
+        },
+    },
     source::SourceId,
     store::Store,
 };
-use knacksack_index::{code::read_parts, powers::PowerTable};
+use knacksack_index::powers::PowerTable;
 
 use super::{
     desired, diff,
@@ -187,6 +195,10 @@ pub struct Needed {
     definition: Option<(PartSource, String)>,
     #[serde(skip)]
     findings: Option<PartFindings>,
+    #[serde(flatten)]
+    sandbox: States,
+    #[serde(skip)]
+    sandbox_address: Option<String>,
     #[serde(skip)]
     selector: Option<String>,
     #[serde(skip)]
@@ -268,6 +280,8 @@ impl Needed {
             part_kind: approval.kind,
             definition: source.map(|command| (part.source, command.path.clone())),
             findings: None,
+            sandbox: States::default(),
+            sandbox_address: source.and_then(|command| command.agent_address.clone()),
             selector: part.selector(),
             powers: declaration.map_or_else(PowerTable::default, Powers::table),
             approval: approval.clone(),
@@ -275,6 +289,32 @@ impl Needed {
             recovering_grant: false,
             skip_scope: SkipScope::default(),
             covered_by: None,
+        }
+    }
+
+    pub(super) fn mark_sandbox_probe_failed(&mut self) {
+        for state in self.sandbox.0.values_mut() {
+            if state.reason == Some(SandboxReason::Disabled) {
+                state.reason = Some(SandboxReason::ProbeFailed);
+            }
+        }
+    }
+
+    pub(crate) fn mark_sandbox_off(&mut self) {
+        for state in self.sandbox.0.values_mut() {
+            if matches!(
+                state.mode,
+                crate::sandbox::part::PartMode::Enforced
+                    | crate::sandbox::part::PartMode::Partial
+                    | crate::sandbox::part::PartMode::None
+            ) {
+                *state = sandbox_state(
+                    SandboxCapability::detect(),
+                    Run::Off,
+                    SandboxLaunch::Command,
+                    Some(&self.powers),
+                );
+            }
         }
     }
 
@@ -360,6 +400,8 @@ impl Needed {
             part_kind: kind,
             definition: None,
             findings: None,
+            sandbox: States::default(),
+            sandbox_address: None,
             selector: if kind == ApprovalKind::Hook {
                 crate::lock::hook_event(id).map(|event| format!("hook:{event}"))
             } else {
@@ -750,7 +792,7 @@ pub(crate) fn locked_review_sections(
     theme: &Theme,
     package: &LockedPackage,
     (lock, manifest_dir): (&Lock, &Path),
-    (parts, manifest): (&[ExecPart], &Manifest),
+    (parts, manifest, sandbox): (&[ExecPart], &Manifest, &crate::sandbox::part::ScopeStatus),
     findings: &BTreeMap<(ApprovalKind, &str), PartFindings>,
     verbose: bool,
 ) -> Vec<ReviewSection> {
@@ -791,6 +833,7 @@ pub(crate) fn locked_review_sections(
             );
             entry.findings = findings.get(&(approval.kind, part.id.as_str())).cloned();
             entry.agents = entry.runnable.iter().map(|agent| agent.as_str()).collect();
+            entry.sandbox = sandbox.states(package, part, entry.declared());
             if package.approvals.contains(&approval) {
                 entry.case = Case::Local;
                 entry.lock_review = LockReview::Matches;
@@ -990,23 +1033,58 @@ fn write_code_body(
     mixed: bool,
     verbose: bool,
 ) -> io::Result<()> {
-    let undeclared = "The publisher does not say, and nothing limits it yet.";
     if mixed {
         write_mixed_declarations(out, theme, &review_rows(parts.to_vec()))?;
     } else if any_declared {
         write_declarations(out, theme, parts, verbose, "")?;
-    } else {
-        write_spans(
-            out,
-            theme,
-            &[
-                Span::Text("Not declared", Theme::undeclared()),
-                Span::Punctuation("."),
-            ],
-            undeclared,
-            "",
-            "",
-        )?;
+    }
+    let mut statuses = Vec::new();
+    let capability = SandboxCapability::detect();
+    for part in parts {
+        let fallback = sandbox_state(capability, Run::On, SandboxLaunch::Command, part.declared());
+        let candidates = if part.sandbox.0.is_empty() {
+            vec![(None, &fallback)]
+        } else {
+            part.sandbox
+                .0
+                .iter()
+                .filter(|(agent, _)| part.agents.contains(agent))
+                .map(|(&agent, state)| (Some(agent), state))
+                .collect()
+        };
+        let different_agents = candidates
+            .first()
+            .is_some_and(|(_, first)| candidates.iter().any(|(_, state)| *state != *first));
+        for (agent, state) in candidates {
+            let target = different_agents.then_some(agent).flatten();
+            let address = part.sandbox_address.as_deref();
+            let label = part.script_key().unwrap_or_else(|| part.display_name());
+            if let Some((_, _, _, names)) = statuses.iter_mut().find(|(other, url, which, _)| {
+                *other == *state && *url == address && *which == target
+            }) {
+                let names: &mut BTreeSet<String> = names;
+                names.insert(label);
+            } else {
+                statuses.push((state.clone(), address, target, BTreeSet::from([label])));
+            }
+        }
+    }
+    for (state, address, agent, names) in &statuses {
+        let indent = if statuses.len() == 1 {
+            ""
+        } else {
+            let names = names
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = agent.map_or(names.clone(), |agent| {
+                format!("{names} on {}", agent_label(agent))
+            });
+            write_wrapped(out, theme, Style::new(), &label, "", "  ")?;
+            "  "
+        };
+        crate::output::sandbox::write(out, theme, indent, state, *address)?;
     }
     let names: Vec<_> = parts
         .iter()
@@ -1056,14 +1134,6 @@ fn write_mixed_declarations(
     }
     spans.push(Span::Punctuation("."));
     write_spans(out, theme, &spans, "", "", "  ")?;
-    write_wrapped(
-        out,
-        theme,
-        Style::new(),
-        "The publisher does not say, and nothing limits it yet.",
-        "",
-        "",
-    )?;
     Ok(())
 }
 
@@ -2163,6 +2233,7 @@ fn preview_targets(
         Evidence::read(&evidence_path, &session.scope)?
     };
     let mut needed = Vec::new();
+    let mut prepared = BTreeMap::new();
     for &adapter in adapters {
         let agent = adapter.agent();
         if !engine::present(env, &session.scope, agent) {
@@ -2202,6 +2273,11 @@ fn preview_targets(
                 .filter(|package| desired::skip_reason(agent, package).is_none())
                 .collect(),
         )?;
+        for package in &wanted.packages {
+            prepared
+                .entry(package.name.clone())
+                .or_insert_with(|| package.clone());
+        }
         prepare(
             &session.scope,
             &mut wanted,
@@ -2217,6 +2293,7 @@ fn preview_targets(
         )?;
     }
     describe_folders(&mut needed, lock, session.manifest_dir())?;
+    describe_code_findings(&mut needed, &prepared.into_values().collect::<Vec<_>>());
     if let Some(previous) = previous {
         describe_history(
             &mut needed,
@@ -2251,6 +2328,23 @@ fn event_scripts(commands: &[ExecutableCommand]) -> EventScripts<'_> {
         .collect()
 }
 
+#[derive(Serialize)]
+pub(crate) struct PartStatus {
+    package: String,
+    agent: &'static str,
+    kind: &'static str,
+    id: String,
+    sandbox: crate::sandbox::part::State,
+}
+
+impl PartStatus {
+    pub(super) fn mark_probe_failed(&mut self) {
+        if self.sandbox.reason == Some(SandboxReason::Disabled) {
+            self.sandbox.reason = Some(SandboxReason::ProbeFailed);
+        }
+    }
+}
+
 pub(super) fn prepare(
     scope: &ScopeId,
     wanted: &mut Desired,
@@ -2259,7 +2353,9 @@ pub(super) fn prepare(
     local: &LocalTrust,
     evidence: &Evidence,
     needed: &mut Vec<Needed>,
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<PartStatus>, Diagnostic> {
+    let mut statuses = Vec::new();
+    let capability = SandboxCapability::detect();
     for package in &mut wanted.packages {
         let approvals = desired::computed_approvals(
             &package.name,
@@ -2316,6 +2412,30 @@ pub(super) fn prepare(
             );
             let source = commands.iter().find(|command| {
                 command.part.kind == approval.kind && command.part.id == approval.id
+            });
+            let status = runs_here.then(|| {
+                let run = if package.sandbox.mode == SandboxMode::Off {
+                    Run::Off
+                } else {
+                    Run::On
+                };
+                let launch = if scope.root().is_some()
+                    && agent == Agent::Codex
+                    && approval.kind == ApprovalKind::Mcp
+                {
+                    SandboxLaunch::NotRun
+                } else {
+                    source
+                        .and_then(|command| {
+                            command
+                                .sandbox_launch
+                                .iter()
+                                .find(|(target, _)| *target == agent)
+                        })
+                        .map_or(SandboxLaunch::Unknown, |(_, launch)| *launch)
+                };
+                let table = declaration.as_ref().map(Powers::table);
+                sandbox_state(capability, run, launch, table.as_ref())
             });
             let grant = if runs_here
                 && agent == Agent::Codex
@@ -2392,6 +2512,9 @@ pub(super) fn prepare(
                 entry.source_confirmed = source_confirmed;
                 if runs_here {
                     entry.agents.push(agent.as_str());
+                    if let Some(status) = &status {
+                        entry.sandbox.0.insert(agent.as_str(), status.clone());
+                    }
                 }
                 entry.case = case;
                 entry.earlier_checksum_confirmed = earlier_checksum_confirmed;
@@ -2408,6 +2531,7 @@ pub(super) fn prepare(
                         previous.other_reasons.insert(reason);
                     }
                     previous.agents.extend(entry.agents);
+                    previous.sandbox.0.extend(entry.sandbox.0);
                     if entry.grant.is_some() {
                         previous.grant = entry.grant;
                     }
@@ -2417,6 +2541,15 @@ pub(super) fn prepare(
                 }
             }
             if runs_here {
+                if let Some(sandbox) = status {
+                    statuses.push(PartStatus {
+                        package: package.name.clone(),
+                        agent: agent.as_str(),
+                        kind: approval.kind.as_str(),
+                        id: approval.id.clone(),
+                        sandbox,
+                    });
+                }
                 package.approvals.push(approval);
             }
         }
@@ -2424,7 +2557,7 @@ pub(super) fn prepare(
             first.review_context.extend(review_context);
         }
     }
-    Ok(())
+    Ok(statuses)
 }
 
 pub(super) fn describe_folders(
@@ -3054,7 +3187,7 @@ mod tests {
             sections[2].lines,
             [
                 "Not declared. The publisher does not say,",
-                "and nothing limits it yet.",
+                "and ks does not limit it.",
                 "ks cannot verify this code.",
             ]
         );
@@ -3065,15 +3198,14 @@ mod tests {
         let sections = review_sections(&Theme::plain(80), &[declared_hook()], true, false);
         assert_eq!(section_titles(&sections), REVIEW_TITLES);
         assert!(!sections[1].lines.join("\n").contains("The publisher says"));
-        let note = crate::output::powers::DECLARED_NOTE;
         assert_eq!(
-            sections[2].lines,
-            [
-                &format!("The publisher says it only reads `./data`. {note}"),
-                "Declared entries:",
-                "  reads `./data`",
-                "ks cannot verify this code.",
-            ]
+            sections[2].lines[0],
+            "The publisher says it only reads `./data`."
+        );
+        assert_eq!(sections[2].lines[1], "Declared entries:");
+        assert_eq!(
+            sections[2].lines.last().unwrap(),
+            "ks cannot verify this code."
         );
     }
 
@@ -3089,14 +3221,12 @@ mod tests {
         let lines = sections[1].lines.join("\n");
         let before_mcp = lines.split_once("  demo-mcp  1 MCP server").unwrap().0;
         assert!(before_mcp.contains("    The publisher says it only reads `./data`."));
-        assert_eq!(
-            sections[2].lines,
-            [
-                "1 of 2 parts declares nothing: demo-mcp.",
-                "The publisher does not say, and nothing limits it yet.",
-                "ks cannot verify this code.",
-            ]
+        let lines = sections[2].lines.join(" ");
+        assert!(lines.starts_with("1 of 2 parts declares nothing: demo-mcp."));
+        assert!(
+            lines.contains("Not declared. The publisher does not say, and ks does not limit it.")
         );
+        assert!(lines.ends_with("ks cannot verify this code."));
     }
 
     #[test]
@@ -3153,6 +3283,146 @@ mod tests {
             &[],
             &[],
         ))
+    }
+
+    #[test]
+    fn sandbox_review_reports_each_supported_mode_on_both_review_widths() {
+        use crate::sandbox::{capability::Os, part::Launch};
+
+        let mac = SandboxCapability {
+            os: Os::Macos,
+            sandbox_exec: true,
+            landlock_abi: None,
+        };
+        let linux = SandboxCapability {
+            os: Os::Linux,
+            sandbox_exec: false,
+            landlock_abi: Some(2),
+        };
+        let windows = SandboxCapability {
+            os: Os::Windows,
+            sandbox_exec: false,
+            landlock_abi: None,
+        };
+        let no_landlock = SandboxCapability {
+            landlock_abi: None,
+            ..linux
+        };
+        let table = PowerTable::canonical(
+            &["./a folder with spaces".into()],
+            &[],
+            &["example.org".into()],
+            &[],
+            &[],
+        );
+        let cases = [
+            (
+                mac,
+                Run::On,
+                Launch::Command,
+                true,
+                "ks holds it to this on this computer.",
+            ),
+            (
+                linux,
+                Run::On,
+                Launch::Command,
+                true,
+                "It cannot limit TCP connections here.",
+            ),
+            (
+                no_landlock,
+                Run::On,
+                Launch::Command,
+                true,
+                "This Linux kernel has no Landlock, so nothing limits file access or programs here.",
+            ),
+            (
+                windows,
+                Run::On,
+                Launch::Command,
+                true,
+                "Nothing enforces this yet.",
+            ),
+            (
+                mac,
+                Run::Off,
+                Launch::Command,
+                true,
+                "You turned the sandbox off, so nothing enforces this.",
+            ),
+            (
+                mac,
+                Run::ProbeFailed,
+                Launch::Command,
+                true,
+                "Sandboxing is off for this run because the launch probe could not start a sandboxed command.",
+            ),
+            (
+                mac,
+                Run::On,
+                Launch::Command,
+                false,
+                "Not declared. The publisher does not say, and ks does not limit it.",
+            ),
+            (
+                mac,
+                Run::On,
+                Launch::UserConfig,
+                true,
+                "Declared only. The agent needs to substitute user configuration in the shell command.",
+            ),
+            (
+                mac,
+                Run::On,
+                Launch::Agent,
+                true,
+                "Reached by the agent itself. ks can only show the address: `https://example.org/mcp`",
+            ),
+        ];
+        for (capability, run, launch, declared, expected) in cases {
+            for agent in ["claude", "codex"] {
+                for kind in [ApprovalKind::Hook, ApprovalKind::Mcp] {
+                    for verbose in [false, true] {
+                        for width in [80, 100] {
+                            let mut part = if kind == ApprovalKind::Hook {
+                                hook(Case::New)
+                            } else {
+                                mcp(Case::New)
+                            };
+                            part.agents = vec![agent];
+                            part.powers_declared = declared;
+                            part.powers = table.clone();
+                            if launch == Launch::Agent {
+                                part.sandbox_address = Some("https://example.org/mcp".into());
+                            }
+                            let state = sandbox_state(capability, run, launch, part.declared());
+                            part.sandbox.0.insert(agent, state);
+                            let sections =
+                                review_sections(&Theme::plain(width), &[part], verbose, false);
+                            let lines = &sections[2].lines;
+                            assert!(lines.iter().all(|line| line.width() <= width));
+                            assert_eq!(lines.last().unwrap(), "ks cannot verify this code.");
+                            let text = lines
+                                .iter()
+                                .map(|line| line.trim())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            assert!(text.contains(expected), "{text}");
+                            assert_eq!(text.contains("Declared entries:"), declared && verbose);
+                            if declared {
+                                assert!(
+                                    lines
+                                        .iter()
+                                        .any(|line| line.contains("`./a folder with spaces`"))
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            println!("{expected}");
+        }
     }
 
     #[test]
@@ -3663,15 +3933,14 @@ mod tests {
             .iter()
             .position(|line| line == "What the code does")
             .unwrap();
-        let note = crate::output::powers::DECLARED_NOTE;
         assert_eq!(
-            &lines[powers + 1..powers + 4],
+            &lines[powers + 1..powers + 3],
             [
                 "The publisher says it only reads `/Users` and runs `bash`, `dirname` and",
-                &format!("`where`. {note}"),
-                "ks cannot verify this code.",
+                "`where`.",
             ]
         );
+        assert_eq!(lines.last().unwrap(), "ks cannot verify this code.");
     }
 
     #[test]
@@ -3923,7 +4192,7 @@ mod tests {
                 "  For all capabilities, events and arguments, run again with -v.",
                 "",
                 "What the code does",
-                "Not declared. The publisher does not say, and nothing limits it yet.",
+                "Not declared. The publisher does not say, and ks does not limit it.",
                 "ks cannot verify this code.",
             ]
         );
@@ -4128,7 +4397,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_declaration_reads_the_same_in_the_review_and_in_info() {
+    fn an_empty_declaration_reports_the_publisher_claim_and_sandbox() {
         let part = hook(Case::New).with_powers(PowerTable::default());
         let lines = review_lines(std::slice::from_ref(&part), false);
         let said = crate::output::powers::statement(Some(&PowerTable::default()));
@@ -4139,7 +4408,10 @@ mod tests {
                 crate::output::powers::DECLARED_NOTE
             )
         );
-        assert!(lines.contains(&said), "{lines:?}");
+        assert!(
+            lines.contains(&"The publisher declares nothing.".into()),
+            "{lines:?}"
+        );
         assert!(
             !lines.iter().any(|line| line.starts_with("Not declared.")),
             "{lines:?}"

@@ -142,7 +142,12 @@ fn execute(
             plan.lock.as_ref(),
             options.trust,
         ) {
-            Ok(review) => plan.target_reviews = review,
+            Ok(mut review) => {
+                if globals.no_sandbox {
+                    review.iter_mut().for_each(Needed::mark_sandbox_off);
+                }
+                plan.target_reviews = review;
+            }
             Err(error) => {
                 let scope = if globals.global { " -g" } else { "" };
                 let help = format!("run `ks doctor{scope}` before retrying adoption");
@@ -167,7 +172,11 @@ fn execute(
                 .map(|package| package.locked.clone())
                 .collect(),
         );
-        for part in trust::preview_adoption(&session, &env, &store, &ADAPTERS, &reviewed_lock)? {
+        for mut part in trust::preview_adoption(&session, &env, &store, &ADAPTERS, &reviewed_lock)?
+        {
+            if globals.no_sandbox {
+                part.mark_sandbox_off();
+            }
             reviewed_code
                 .entry(part.package.clone())
                 .or_default()

@@ -30,7 +30,7 @@ use crate::output::diagnostic::Diagnostic;
 use crate::store::{Limits, NamePolicy, StoreError, policy::check_entries};
 
 mod rewrite;
-pub(crate) use rewrite::{SandboxRewrite, eligible_part, uses_launcher};
+pub(crate) use rewrite::{SandboxRewrite, eligible_part, unwrapped_reason, uses_launcher};
 
 const MAX_FILES: usize = 20_000;
 const MAX_BYTES: u64 = 512 * 1024 * 1024;

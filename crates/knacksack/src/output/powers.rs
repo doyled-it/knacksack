@@ -100,6 +100,10 @@ pub fn statement(table: Option<&PowerTable>) -> String {
     let Some(table) = table else {
         return UNDECLARED_STATEMENT.to_owned();
     };
+    format!("{} {DECLARED_NOTE}", declaration(table))
+}
+
+fn declaration(table: &PowerTable) -> String {
     let lines = power_lines(table);
     let clauses: Vec<String> = [READ, WRITE, CONNECT, ENVIRONMENT, RUN]
         .into_iter()
@@ -118,12 +122,9 @@ pub fn statement(table: Option<&PowerTable>) -> String {
         })
         .collect();
     if clauses.is_empty() {
-        format!("The publisher declares nothing. {DECLARED_NOTE}")
+        "The publisher declares nothing.".into()
     } else {
-        format!(
-            "The publisher says it only {}. {DECLARED_NOTE}",
-            join_and(&clauses)
-        )
+        format!("The publisher says it only {}.", join_and(&clauses))
     }
 }
 
@@ -169,7 +170,7 @@ pub(crate) fn write_prompt_declaration(
     table: &PowerTable,
     detail: bool,
 ) -> io::Result<()> {
-    for line in super::width::wrap(&statement(Some(table)), theme.width, indent, indent) {
+    for line in super::width::wrap(&declaration(table), theme.width, indent, indent) {
         writeln!(out, "{line}")?;
     }
     write_entries(out, theme, indent, table, detail)
@@ -188,6 +189,23 @@ pub(crate) fn write_review(
     };
     writeln!(out, "{indent}{text}")?;
     write_entries(out, theme, indent, table, detail)
+}
+
+pub(crate) fn write_sandbox_review(
+    out: &mut impl Write,
+    theme: &Theme,
+    indent: &str,
+    table: Option<&PowerTable>,
+    verbose: bool,
+    (states, address): (&crate::sandbox::part::States, Option<&str>),
+) -> io::Result<()> {
+    if states.0.is_empty() {
+        return write_review(out, theme, indent, table, verbose);
+    }
+    if let Some(table) = table {
+        write_prompt_declaration(out, theme, indent, table, verbose)?;
+    }
+    super::sandbox::write_states(out, theme, indent, states, address)
 }
 
 fn write_entries(

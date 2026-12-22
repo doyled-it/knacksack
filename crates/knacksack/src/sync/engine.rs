@@ -118,6 +118,7 @@ pub struct Report {
     pub absent_agents: Vec<&'static str>,
     /// Executable parts that require confirmation on this invocation.
     pub needed: Vec<Needed>,
+    pub(crate) sandbox: Vec<serde_json::Value>,
     /// A trust decision preventing all installation changes.
     pub blocked: Option<Diagnostic>,
     /// Prospective update changes in display order.
@@ -418,6 +419,7 @@ impl Engine<'_> {
                 sandbox.refresh(false).map_err(adapter_error)?;
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
+                report.sandbox.clone_from(&stamp.sandbox_status);
                 return Ok(report);
             }
         }
@@ -698,6 +700,7 @@ impl Engine<'_> {
             report.absent_agents = absent.clone();
             report.warnings.clone_from(&warnings);
             let mut planned = Vec::new();
+            let mut sandbox_status = Vec::new();
             sandbox.launcher = None;
             let mut trees_to_verify = BTreeSet::new();
             let mut installing = BTreeSet::new();
@@ -872,7 +875,7 @@ impl Engine<'_> {
                                 })
                                 .map(|(_, checksum)| checksum.clone()),
                         );
-                        trust::prepare(
+                        sandbox_status.extend(trust::prepare(
                             &self.session.scope,
                             &mut wanted,
                             agent,
@@ -884,13 +887,19 @@ impl Engine<'_> {
                             &local,
                             &evidence,
                             &mut report.needed,
-                        )?;
+                        )?);
                         planned.push((adapter, wanted, owned, plan));
                     }
                     Err(error) => report.failed.push(adapter_error(error)),
                 }
             }
             if let Some(Some(reason)) = &sandbox.probe_failure {
+                for status in &mut sandbox_status {
+                    status.mark_probe_failed();
+                }
+                for part in &mut report.needed {
+                    part.mark_sandbox_probe_failed();
+                }
                 report.warnings.push(
                     Diagnostic::warning("sandboxing is off for new or changed commands in this run")
                         .cause(crate::output::sanitize::text(reason).into_owned())
@@ -901,6 +910,10 @@ impl Engine<'_> {
                 );
             }
 
+            report.sandbox = sandbox_status
+                .into_iter()
+                .map(|status| serde_json::to_value(status).expect("sandbox status serializes"))
+                .collect();
             let targets: Vec<_> = report
                 .lock
                 .packages
@@ -1288,7 +1301,7 @@ impl Engine<'_> {
                 desired::kinds(&prepared),
             )
             .with_skips(skipped)
-            .with_sandbox(sandbox.mode, sandbox_packages)
+            .with_sandbox(sandbox.mode, sandbox_packages, report.sandbox.clone())
             .write(self.stamp)
             .map_err(adapter_error)?;
         }
@@ -1721,6 +1734,7 @@ impl Report {
             notes,
             absent_agents: Vec::new(),
             needed: Vec::new(),
+            sandbox: Vec::new(),
             blocked: None,
             diff: Vec::new(),
             updated: 0,

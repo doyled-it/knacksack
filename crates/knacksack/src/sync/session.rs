@@ -132,6 +132,8 @@ pub struct Stamp {
     pub(crate) sandbox_mode: SandboxMode,
     #[serde(default)]
     pub(super) sandbox_packages: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    pub(super) sandbox_status: Vec<serde_json::Value>,
 
     #[serde(default)]
     approvals: BTreeMap<String, StampedApprovals>,
@@ -164,6 +166,7 @@ impl Stamp {
             skipped: Skips::new(),
             sandbox_mode: SandboxMode::select(false, &NotProbed),
             sandbox_packages: BTreeMap::new(),
+            sandbox_status: Vec::new(),
 
             approvals: lock
                 .packages
@@ -182,7 +185,7 @@ impl Stamp {
         }
     }
 
-    pub(super) fn read(path: &Path, scope: &ScopeId) -> Option<Self> {
+    pub(crate) fn read(path: &Path, scope: &ScopeId) -> Option<Self> {
         let bytes = fs::read(path).ok()?;
         let stamp: Self = serde_json::from_slice(&bytes).ok()?;
         (stamp.schema == SCHEMA && stamp.scope == scope.key()).then_some(stamp)
@@ -234,9 +237,11 @@ impl Stamp {
         mut self,
         mode: SandboxMode,
         packages: BTreeMap<String, BTreeSet<String>>,
+        status: Vec<serde_json::Value>,
     ) -> Self {
         self.sandbox_mode = mode;
         self.sandbox_packages = packages;
+        self.sandbox_status = status;
         self
     }
 

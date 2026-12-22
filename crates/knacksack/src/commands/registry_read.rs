@@ -24,6 +24,10 @@ use crate::{
         undeclared_flag,
     },
     registry_client::{RegistryClient, Transport},
+    sandbox::{
+        capability::Capability,
+        part::{self, Launch, Run, State, States},
+    },
     store::{Store, StoreEnv, cache_dir},
     sync::{
         desired,
@@ -111,6 +115,7 @@ struct LocalPart<'a> {
     path: Option<&'a str>,
     declared: Option<knacksack_index::powers::PowerTable>,
     code: Option<CodeView<'a>>,
+    sandbox: States,
 }
 
 fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
@@ -131,6 +136,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
         .and_then(Store::open)
         .ok();
     let manifest_dir = paths.manifest.parent().expect("scope has a parent");
+    let sandbox = super::scope::sandbox_status(globals, &paths)?;
     let theme = Theme::for_stdout(globals);
     let entries = super::scope::verified_package_entries(store.as_ref(), manifest_dir, package);
     if let Some(entries) = entries {
@@ -162,6 +168,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
             .collect();
         let parts = executable.parts.iter().map(|part| {
             let (approval, declaration) = Approval::for_part(part, &manifest);
+            let table = declaration.map(crate::manifest::Powers::table);
             LocalPart {
                 code: findings
                     .get(&(approval.kind, part.id.as_str()))
@@ -172,7 +179,8 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
                 source: part.source,
                 codex_ignores_event: unsupported_codex_hook_event(part).is_some(),
                 path: Some(&part.definition_path),
-                declared: declaration.map(crate::manifest::Powers::table),
+                sandbox: sandbox.states(package, part, table.as_ref()),
+                declared: table,
             }
         });
         let review = (!globals.json).then(|| {
@@ -180,7 +188,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
                 &theme,
                 package,
                 (&lock, manifest_dir),
-                (&executable.parts, &manifest),
+                (&executable.parts, &manifest, &sandbox),
                 &findings,
                 globals.verbose > 0,
             )
@@ -206,6 +214,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
             path: None,
             declared: None,
             code: None,
+            sandbox: States::default(),
         })
         .peekable();
     let scope = if globals.global { " -g" } else { "" };
@@ -256,14 +265,16 @@ fn render_local_info<'a>(
         let mut result = sync::package(package);
         result["executables"] = json!(parts.map(|part| {
             let agents = part_agents(part.source, &package.agents);
-            json!({
+            let mut fields = json!({
                 "kind": part.approval.kind.as_str(), "id": part.approval.id, "digest": part.approval.digest,
                 "powers": (!agents.is_empty()).then_some(part.approval.powers),
                 "declared": part.declared, "path": part.path,
                 "agents": agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
                 "ignored_reason": ignored_reason(part.source, &package.agents, &agents),
                 "code": part.code,
-            })
+            });
+            part.sandbox.add_json_fields(&mut fields);
+            fields
         }).collect::<Vec<_>>());
         return sync::data(globals, json!({"package": result}));
     }
@@ -557,6 +568,13 @@ impl PackageView {
                         write_review(out, theme, "      ", Some(&part.declared), false)?;
                     }
                 }
+                crate::output::sandbox::write(
+                    out,
+                    theme,
+                    "      ",
+                    &registry_sandbox(&part.declared),
+                    None,
+                )?;
             }
             for flag in &state.record.checks.flagged {
                 // The content digest is for -v and --json, like other digests.
@@ -579,6 +597,7 @@ impl PackageView {
             let record = &state.record;
             let executables: Vec<_> = record.executables.iter().map(|part| json!({
                 "kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers, "declared": part.declared,
+                "sandbox": registry_sandbox(&part.declared),
             })).collect();
             json!({
                 "version": version, "source": record.source.as_str(), "commit": record.commit,
@@ -595,6 +614,10 @@ impl PackageView {
             "in_cooling": self.cooling, "delisted": self.file.delisted, "malware": self.malware, "versions": versions,
         })
     }
+}
+
+fn registry_sandbox(table: &crate::powers::PowerTable) -> State {
+    part::state(Capability::detect(), Run::On, Launch::Unknown, Some(table))
 }
 
 /// Read an executable ID as a person would. A hook ID is

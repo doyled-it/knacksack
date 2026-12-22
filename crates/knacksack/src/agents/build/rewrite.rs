@@ -62,6 +62,11 @@ fn needs_encoded_user_config(part: &ExecPart) -> bool {
     })
 }
 
+pub(crate) fn unwrapped_reason(agent: Agent, part: &ExecPart) -> Option<UnwrappedReason> {
+    (agent == Agent::Claude && needs_encoded_user_config(part))
+        .then_some(UnwrappedReason::UserConfigInEncodedCommand)
+}
+
 pub(crate) fn eligible_part(agent: Agent, part: &ExecPart) -> bool {
     crate::sandbox::held(part.kind)
         && PartId::from(part).runs_on(agent)
@@ -136,11 +141,8 @@ impl SandboxRewrite<'_> {
         {
             let id = PartId::from(part);
             if let Some(table) = self.tables.get(&id) {
-                if self.agent == Agent::Claude && needs_encoded_user_config(part) {
-                    result.unwrapped.push(UnwrappedPart {
-                        part: id,
-                        reason: UnwrappedReason::UserConfigInEncodedCommand,
-                    });
+                if let Some(reason) = unwrapped_reason(self.agent, part) {
+                    result.unwrapped.push(UnwrappedPart { part: id, reason });
                     continue;
                 }
                 for (path, definition) in &part.definitions {

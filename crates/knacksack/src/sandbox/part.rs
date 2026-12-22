@@ -1,24 +1,65 @@
 //! Per-part sandbox status for reviews and diagnostics.
 
-use serde::Serialize;
+use std::{collections::BTreeMap, path::Path};
 
-use crate::powers::PowerTable;
+use serde::{Serialize, Serializer, ser::SerializeMap};
 
-use super::capability::{Capability, Enforcement, Mode, Os};
+use crate::{
+    agents::{
+        Agent, ScopeId, build,
+        marker::{Owned, OwnedPackage, Owner, OwnerIdentity},
+        state::owner_path,
+    },
+    executable::{ExecPart, PartKind},
+    lock::LockedPackage,
+    powers::PowerTable,
+    sync::{desired, trust::locked_part_runs_on},
+};
+
+use super::{
+    capability::{Capability, Enforcement, Mode, Os},
+    generation::SandboxMode,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Run {
     On,
     Off,
     ProbeFailed,
+    InstalledUnwrapped,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Launch {
     Command,
     Agent,
+    NotRun,
     UserConfig,
     Unknown,
+}
+
+impl Launch {
+    pub(crate) fn for_part(part: &ExecPart, agent: Agent) -> Self {
+        if !build::eligible_part(agent, part) {
+            return Self::Agent;
+        }
+        match build::unwrapped_reason(agent, part) {
+            Some(build::UnwrappedReason::UserConfigInEncodedCommand) => Self::UserConfig,
+            None => Self::Command,
+        }
+    }
+}
+
+pub(crate) fn agent_address(part: &ExecPart) -> Option<&str> {
+    part.definitions
+        .iter()
+        .find_map(|(_, definition)| match part.kind {
+            PartKind::Hook if definition["hook"]["type"] == "http" => {
+                definition["hook"]["url"].as_str()
+            }
+            PartKind::Mcp => definition["url"].as_str(),
+            _ => None,
+        })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -42,8 +83,10 @@ pub(crate) enum Reason {
     UnsupportedPlatform,
     NoTable,
     AgentLaunch,
+    AgentDoesNotRun,
     UserConfigInEncodedCommand,
     CommandFormUnavailable,
+    InstalledUnwrapped,
     LinuxHostAllowlist,
     LinuxTcpUnavailable,
 }
@@ -53,6 +96,39 @@ pub(crate) struct State {
     pub mode: PartMode,
     pub not_enforced: Vec<&'static str>,
     pub reason: Option<Reason>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct States(pub BTreeMap<&'static str, State>);
+
+impl States {
+    pub(crate) fn add_json_fields(&self, fields: &mut serde_json::Value) {
+        let serde_json::Value::Object(status) =
+            serde_json::to_value(self).expect("sandbox states serialize")
+        else {
+            unreachable!("sandbox states serialize as an object")
+        };
+        fields
+            .as_object_mut()
+            .expect("executable fields are an object")
+            .extend(status);
+    }
+}
+
+impl Serialize for States {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let common = self
+            .0
+            .values()
+            .next()
+            .filter(|first| self.0.values().all(|state| state == *first));
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("sandbox", &common)?;
+        if common.is_none() && !self.0.is_empty() {
+            map.serialize_entry("sandbox_by_agent", &self.0)?;
+        }
+        map.end()
+    }
 }
 
 pub(crate) fn state(
@@ -71,11 +147,12 @@ pub(crate) fn state(
     };
     match launch {
         Launch::Agent => return unrestricted(DeclaredOnly, AgentLaunch),
+        Launch::NotRun => return unrestricted(DeclaredOnly, AgentDoesNotRun),
         Launch::UserConfig => return unrestricted(DeclaredOnly, UserConfigInEncodedCommand),
-        Launch::Unknown if table.is_some() => {
+        Launch::Unknown => {
             return unrestricted(DeclaredOnly, CommandFormUnavailable);
         }
-        Launch::Unknown | Launch::Command => {}
+        Launch::Command => {}
     }
     let Some(table) = table else {
         return unrestricted(Unsandboxed, NoTable);
@@ -83,7 +160,7 @@ pub(crate) fn state(
     match run {
         Run::Off => return unrestricted(Off, Disabled),
         Run::ProbeFailed => return unrestricted(Off, ProbeFailed),
-        Run::On => {}
+        Run::On | Run::InstalledUnwrapped => {}
     }
     let enforcement = Enforcement::for_capability(&capability);
     if enforcement.fs == Mode::NotEnforced {
@@ -93,6 +170,9 @@ pub(crate) fn state(
             Os::Windows | Os::Other => UnsupportedPlatform,
         };
         return unrestricted(PartMode::None, reason);
+    }
+    if run == Run::InstalledUnwrapped {
+        return unrestricted(DeclaredOnly, InstalledUnwrapped);
     }
 
     let (network, reason) = if !table.net.is_empty() {
@@ -122,5 +202,92 @@ pub(crate) fn state(
         },
         not_enforced,
         reason: net_open.then_some(reason),
+    }
+}
+
+pub(crate) struct ScopeStatus {
+    pub capability: Capability,
+    pub project: bool,
+    pub disabled: bool,
+    pub owners: [(Agent, Owned); 2],
+}
+
+impl ScopeStatus {
+    pub(crate) fn read(state_dir: &Path, scope: &ScopeId, mode: Option<SandboxMode>) -> Self {
+        Self {
+            capability: Capability::detect(),
+            project: scope.root().is_some(),
+            disabled: mode == Some(SandboxMode::Off),
+            owners: [Agent::Claude, Agent::Codex].map(|agent| {
+                let owner = Owner::read(
+                    &owner_path(state_dir, agent, scope),
+                    &OwnerIdentity::new(agent, scope),
+                )
+                .ok()
+                .flatten();
+                (agent, owner)
+            }),
+        }
+    }
+
+    pub(crate) fn run(&self, package: &LockedPackage, agent: Agent) -> Run {
+        match self
+            .installed(package, agent)
+            .map(|installed| installed.sandbox)
+        {
+            Some(SandboxMode::Enforced) => Run::On,
+            Some(SandboxMode::Off) if !self.disabled => Run::ProbeFailed,
+            _ if self.disabled => Run::Off,
+            Some(SandboxMode::None) => Run::InstalledUnwrapped,
+            _ => Run::On,
+        }
+    }
+
+    pub(crate) fn installed(&self, package: &LockedPackage, agent: Agent) -> Option<&OwnedPackage> {
+        self.owners
+            .iter()
+            .find(|(target, _)| *target == agent)?
+            .1
+            .as_ref()?
+            .packages
+            .iter()
+            .find(|installed| {
+                installed.name == package.name
+                    && installed.source == package.source
+                    && installed.store_checksum == package.checksum
+            })
+    }
+
+    pub(crate) fn runs(&self, package: &LockedPackage, part: &ExecPart, agent: Agent) -> bool {
+        desired::targets(package, agent)
+            && locked_part_runs_on(part, agent)
+            && !(self.project && agent == Agent::Codex && part.kind == PartKind::Mcp)
+    }
+
+    pub(crate) fn states(
+        &self,
+        package: &LockedPackage,
+        part: &ExecPart,
+        table: Option<&PowerTable>,
+    ) -> States {
+        States(
+            [Agent::Claude, Agent::Codex]
+                .into_iter()
+                .filter(|&agent| {
+                    desired::targets(package, agent) && locked_part_runs_on(part, agent)
+                })
+                .map(|agent| {
+                    let launch = if self.runs(package, part, agent) {
+                        Launch::for_part(part, agent)
+                    } else {
+                        Launch::NotRun
+                    };
+                    (
+                        agent.as_str(),
+                        state(self.capability, self.run(package, agent), launch, table),
+                    )
+                })
+                .collect(),
+        )
     }
 }
