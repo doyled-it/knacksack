@@ -120,6 +120,10 @@ impl KeysFile {
         self.key(key_id)
             .is_some_and(|key| key.not_before <= time && time <= key.not_after)
     }
+
+    pub fn latest_key_expiry(&self) -> Option<Timestamp> {
+        self.keys.values().map(|key| key.not_after).max()
+    }
 }
 
 pub fn decode_public_key(value: &str) -> Option<VerifyingKey> {

@@ -1,0 +1,3 @@
+# Replace these examples with the registry's pinned root public keys, one ID:BASE64 per line.
+# root-1:BASE64_PUBLIC_KEY
+# root-2:BASE64_PUBLIC_KEY

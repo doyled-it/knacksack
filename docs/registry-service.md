@@ -130,7 +130,7 @@ Use the [deployment reference](registry-deploy.md) for owner setup and recovery,
 - [ ] Decide custody of each offline root and its backup. Generate the online keys and distribute operator keys. Configure the public roots and operator keys and upload the online seed and verified key list.
 - [ ] Create the OAuth app and GitHub token for each environment and configure their secrets.
 - [ ] Attach both custom domains, set the client index URL, verify the monitored abuse and security contacts and response targets, and add a dashboard rate-limiting rule.
-- [ ] Configure the external mirror and expiry alerts.
+- [ ] [Set up the public registry mirror](registry-mirror.md) and its expiry alerts, so a frozen writer and a `meta.json` close to expiry are reported outside the hosting account.
 - [ ] Verify the shared executable-parts rule and review hold, account age, daily limit, and name policies in staging.
 - [ ] Smoke-test staging, record the tested commit, and deploy production.
 
