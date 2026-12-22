@@ -74,6 +74,10 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         }
     }
 
+    pub fn github(&self) -> &H {
+        &self.github
+    }
+
     pub fn writer(&self) -> &IndexWriter<S, G, C> {
         &self.writer
     }
@@ -573,7 +577,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         match credentials(request)? {
             Credential::Oidc(token) => {
                 let keys = self.github.jwks()?;
-                let proof = verify_oidc(token, keys, &self.cfg, self.writer.now())?;
+                let proof = verify_oidc(token, &keys, &self.cfg, self.writer.now())?;
                 let (jti, expiry) = proof
                     .jti
                     .as_deref()

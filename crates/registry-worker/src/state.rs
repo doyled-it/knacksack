@@ -39,6 +39,12 @@ pub struct DoState<K, C> {
     clock: C,
 }
 
+pub struct BackupExport {
+    pub bytes: Vec<u8>,
+    pub skipped_pins: usize,
+    pub skipped_holds: usize,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Envelope<T> {
     v: u8,
@@ -112,6 +118,54 @@ impl<K: KvBackend, C: Clock> DoState<K, C> {
             .await?
             .filter(|(_, record)| record.is_err())
             .count())
+    }
+
+    /// Export decodable workflow pins and holds without replay identifiers.
+    pub async fn export_backup(&self) -> Result<BackupExport, KvError> {
+        #[derive(Serialize)]
+        struct Backup {
+            v: u8,
+            pins: BTreeMap<String, Pin>,
+            holds: BTreeMap<String, Hold>,
+            skipped_pins: usize,
+            skipped_holds: usize,
+        }
+
+        let (pins, skipped_pins) = self.backup_records(PIN).await?;
+        let (mut holds, skipped_holds) = self.backup_records::<Hold>(HOLD).await?;
+        for hold in holds.values_mut() {
+            hold.proof.jti = None;
+        }
+        let bytes = serde_json::to_vec(&Backup {
+            v: 1,
+            pins,
+            holds,
+            skipped_pins,
+            skipped_holds,
+        })
+        .map_err(|_| KvError::InvalidRecord)?;
+        Ok(BackupExport {
+            bytes,
+            skipped_pins,
+            skipped_holds,
+        })
+    }
+
+    async fn backup_records<T: DeserializeOwned>(
+        &self,
+        prefix: &str,
+    ) -> Result<(BTreeMap<String, T>, usize), KvError> {
+        let mut records = BTreeMap::new();
+        let mut skipped = 0;
+        for (key, result) in self.list::<T>(prefix).await? {
+            match result {
+                Ok(record) => {
+                    records.insert(key[prefix.len()..].to_owned(), record);
+                }
+                Err(_) => skipped += 1,
+            }
+        }
+        Ok((records, skipped))
     }
 
     /// Count distinct unreadable records currently stored. A storage read error

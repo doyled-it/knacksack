@@ -1,4 +1,6 @@
 use std::{
+    borrow::Cow,
+    cell::RefCell,
     collections::BTreeMap,
     fmt::{self, Write as _},
     time::Duration,
@@ -104,6 +106,9 @@ pub trait HttpBackend {
     ) -> Result<HttpResponse<Self::Body>, TransportError>;
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct EndpointError(pub &'static str);
+
 pub struct FetchGitHub<H> {
     http: H,
     api_base: String,
@@ -111,7 +116,24 @@ pub struct FetchGitHub<H> {
     archive_origin: String,
     api_token: Option<String>,
     oauth_app: Option<OAuthApp>,
-    jwks: Option<Jwks>,
+    jwks: RefCell<Option<(Timestamp, Jwks)>>,
+    now: Box<dyn Fn() -> Timestamp>,
+}
+
+fn wall_time() -> Timestamp {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        registry_service::traits::Clock::now(&crate::clock::JsClock)
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        let seconds = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_secs();
+        Timestamp::from_unix_seconds(seconds as i64)
+            .expect("system clock is outside the supported range")
+    }
 }
 
 struct OAuthApp {
@@ -131,7 +153,7 @@ impl<H> FetchGitHub<H> {
         api_base: &str,
         jwks_url: &str,
         archive_origin: &str,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, EndpointError> {
         Self::with_endpoint_scheme(http, api_base, jwks_url, archive_origin, "https://")
     }
 
@@ -141,7 +163,7 @@ impl<H> FetchGitHub<H> {
         api_base: &str,
         jwks_url: &str,
         archive_origin: &str,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, EndpointError> {
         Self::with_endpoint_scheme(http, api_base, jwks_url, archive_origin, "http://")
     }
 
@@ -151,17 +173,16 @@ impl<H> FetchGitHub<H> {
         jwks_url: &str,
         archive_origin: &str,
         scheme: &str,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, EndpointError> {
         let archive_origin = archive_origin.trim_end_matches('/');
-        if !valid_endpoint(api_base, scheme, false)
-            || !valid_endpoint(jwks_url, scheme, false)
-            || !valid_endpoint(archive_origin, "https://", true)
-        {
-            return Err(ServiceError::new(
-                "github_invalid_endpoint",
-                Status::BadRequest,
-                "Invalid GitHub endpoint configuration",
-            ));
+        for (endpoint, scheme, origin_only, binding) in [
+            (api_base, scheme, false, "GITHUB_API_BASE"),
+            (jwks_url, scheme, false, "GITHUB_JWKS_URL"),
+            (archive_origin, "https://", true, "GITHUB_ARCHIVE_ORIGIN"),
+        ] {
+            if !valid_endpoint(endpoint, scheme, origin_only) {
+                return Err(EndpointError(binding));
+            }
         }
         Ok(Self {
             http,
@@ -170,8 +191,25 @@ impl<H> FetchGitHub<H> {
             archive_origin: archive_origin.into(),
             api_token: None,
             oauth_app: None,
-            jwks: None,
+            jwks: RefCell::new(None),
+            now: Box::new(wall_time),
         })
+    }
+
+    pub fn with_time_source(mut self, now: impl Fn() -> Timestamp + 'static) -> Self {
+        self.now = Box::new(now);
+        self
+    }
+
+    pub fn jwks_age_secs(&self) -> Option<u64> {
+        let cache = self.jwks.borrow();
+        let (refreshed, _) = cache.as_ref()?;
+        Some(
+            (self.now)()
+                .unix_seconds()
+                .saturating_sub(refreshed.unix_seconds())
+                .max(0) as u64,
+        )
     }
 
     pub fn with_api_token(mut self, token: impl Into<String>) -> Self {
@@ -193,7 +231,7 @@ impl<H> FetchGitHub<H> {
 }
 
 impl<H: HttpBackend> FetchGitHub<H> {
-    pub async fn refresh_jwks(&mut self) -> Result<(), ServiceError> {
+    pub async fn refresh_jwks(&self) -> Result<(), ServiceError> {
         let response = self
             .request("GET", self.jwks_url.clone(), None, None, API_TIMEOUT)
             .await?;
@@ -201,7 +239,7 @@ impl<H: HttpBackend> FetchGitHub<H> {
         if keys.keys.is_empty() {
             return Err(unavailable());
         }
-        self.jwks = Some(keys);
+        self.jwks.replace(Some(((self.now)(), keys)));
         Ok(())
     }
 
@@ -331,8 +369,15 @@ struct TokenApp {
 }
 
 impl<H: HttpBackend> GitHub for FetchGitHub<H> {
-    fn jwks(&self) -> Result<&Jwks, ServiceError> {
-        self.jwks.as_ref().ok_or_else(unavailable)
+    fn jwks(&self) -> Result<Cow<'_, Jwks>, ServiceError> {
+        if self.jwks_age_secs().is_none_or(|age| age > 24 * 60 * 60) {
+            return Err(unavailable());
+        }
+        self.jwks
+            .borrow()
+            .as_ref()
+            .map(|(_, keys)| Cow::Owned(keys.clone()))
+            .ok_or_else(unavailable)
     }
 
     async fn token_app_matches(&self, token: &str) -> bool {
@@ -499,7 +544,7 @@ async fn collect(mut body: impl HttpBody, limit: usize) -> Result<Vec<u8>, BodyE
     Ok(bytes)
 }
 
-fn valid_endpoint(endpoint: &str, scheme: &str, origin_only: bool) -> bool {
+pub(crate) fn valid_endpoint(endpoint: &str, scheme: &str, origin_only: bool) -> bool {
     let Some(rest) = endpoint.strip_prefix(scheme) else {
         return false;
     };
@@ -621,7 +666,7 @@ fn unavailable() -> ServiceError {
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use wasm::{WorkerBody, WorkerHttp};
+pub use wasm::{WorkerBody, WorkerHttp, bounded_request_body};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod wasm {
@@ -639,7 +684,7 @@ mod wasm {
 
     pub struct WorkerBody {
         reader: Option<ReadableStreamDefaultReader>,
-        deadline: AbortSignal,
+        deadline: Option<AbortSignal>,
     }
 
     impl HttpBackend for WorkerHttp {
@@ -684,9 +729,36 @@ mod wasm {
             Ok(HttpResponse {
                 status: response.status_code(),
                 headers: response.headers().entries().collect(),
-                body: WorkerBody { reader, deadline },
+                body: WorkerBody {
+                    reader,
+                    deadline: Some(deadline),
+                },
             })
         }
+    }
+
+    pub async fn bounded_request_body(
+        request: &Request,
+        limit: usize,
+    ) -> Result<Vec<u8>, BodyError> {
+        let reader = request
+            .inner()
+            .body()
+            .map(|stream| {
+                stream
+                    .get_reader()
+                    .dyn_into()
+                    .map_err(|_| BodyError::Unavailable)
+            })
+            .transpose()?;
+        collect(
+            WorkerBody {
+                reader,
+                deadline: None,
+            },
+            limit,
+        )
+        .await
     }
 
     impl HttpBody for WorkerBody {
@@ -694,13 +766,13 @@ mod wasm {
             let Some(reader) = &self.reader else {
                 return Ok(None);
             };
-            if self.deadline.aborted() {
+            if self.deadline.as_ref().is_some_and(AbortSignal::aborted) {
                 return Err(BodyError::Unavailable);
             }
             let result = JsFuture::from(reader.read())
                 .await
                 .map_err(|_| BodyError::Unavailable)?;
-            if self.deadline.aborted() {
+            if self.deadline.as_ref().is_some_and(AbortSignal::aborted) {
                 return Err(BodyError::Unavailable);
             }
             let field = |key| {

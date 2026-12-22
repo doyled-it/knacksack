@@ -80,6 +80,10 @@ impl KeysFile {
         message
     }
 
+    pub fn key_ids(&self) -> impl Iterator<Item = &str> {
+        self.keys.keys().map(String::as_str)
+    }
+
     /// Check the root signature, expiry and optional previously accepted serial.
     pub fn verify(
         &self,
