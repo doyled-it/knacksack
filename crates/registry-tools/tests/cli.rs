@@ -491,27 +491,44 @@ fn verify_meta_rejects_reused_meta_serial_and_accepts_identical_signed_content()
 }
 
 #[test]
-fn verify_meta_warns_before_the_last_current_online_key_expires() {
+fn verify_meta_reports_expiry_of_the_key_that_signed_meta() {
     let dir = scratch();
     let path = dir.path();
     let (_, public) = fixture(path, "root", 11);
     let pin = format!("root:{public}");
     let ending = (12, "z", NOW, "2026-01-02T00:00:00Z");
-    let future = (13, "future", "2026-01-01T00:00:01Z", ONLINE_END);
+    let later = (13, "later", NOW, "2026-03-02T00:00:00Z");
+    let boundary = (12, "z", NOW, "2026-01-31T00:00:00Z");
     common::mirror_meta(path, "meta.json", 8, NOW, "2026-01-03T00:00:00Z");
 
-    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[ending, future]);
+    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[ending, later]);
     let output = verify_mirror(path, &pin, NOW, &[]);
     assert_eq!(output.status.code(), Some(3));
     assert!(
         String::from_utf8_lossy(&output.stderr)
-            .contains("online signing key expires in less than 30 days")
+            .contains("the online key that signed meta.json expires in less than 30 days")
     );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(
+        "The key list includes an online key that expires later, at 2026-03-02T00:00:00Z"
+    ));
 
-    let overlap = (13, "overlap", NOW, "2026-01-31T00:00:00Z");
-    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[ending, overlap]);
+    let output = verify_mirror(path, &pin, NOW, &["--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["online_key_expires_in_seconds"], 86_400);
+    assert_eq!(report["later_online_key_expires_at"], later.3);
+
+    let signed: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("meta.json")).unwrap()).unwrap();
+    common::write_signed_meta_with_key(path, "meta.json", signed.clone(), "later", 13);
+    let output = verify_mirror(path, &pin, NOW, &["--json"]);
+    success(&output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["online_key_expires_in_seconds"], 5_184_000);
+    assert!(report["later_online_key_expires_at"].is_null());
+
+    common::write_signed_meta(path, "meta.json", signed);
+    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[boundary, later]);
     success(&verify_mirror(path, &pin, NOW, &[]));
-
     let output = verify_mirror(path, &pin, "2026-01-01T00:00:01Z", &["--json"]);
     assert_eq!(output.status.code(), Some(3));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -583,6 +600,31 @@ fn verify_meta_reports_file_causes_and_rejects_invalid_signed_fields() {
     rejected(&verify(&[]), "min_client is not a semantic version");
     common::mirror_meta(path, "meta.json", 8, "2026-01-01T01:00:00Z", NOW);
     rejected(&verify(&[]), "expires before it was generated");
+}
+
+#[test]
+fn verify_meta_identifies_local_baseline_errors() {
+    let dir = scratch();
+    let path = dir.path();
+    let (_, public) = fixture(path, "root", 11);
+    let pin = format!("root:{public}");
+    common::mirror_keys(path, "keys.json", 1, EXPIRES, &[(12, "z", NOW, ONLINE_END)]);
+    common::mirror_meta(path, "meta.json", 8, NOW, "2026-01-03T00:00:00Z");
+    fs::create_dir(path.join("previous")).unwrap();
+    for (flag, file) in [
+        ("--previous", "meta.json"),
+        ("--previous-keys", "keys.json"),
+    ] {
+        let baseline = format!("previous/{file}");
+        fs::write(path.join(&baseline), "{").unwrap();
+        let output = verify_mirror(path, &pin, NOW, &[flag, &baseline]);
+        rejected(&output, &format!("previous \"{file}\": EOF"));
+        let served = fs::read(path.join(file)).unwrap();
+        fs::write(path.join(file), "{").unwrap();
+        let output = verify_mirror(path, &pin, NOW, &[]);
+        rejected(&output, &format!("error: \"{file}\": EOF"));
+        fs::write(path.join(file), served).unwrap();
+    }
 }
 
 #[test]

@@ -39,7 +39,7 @@ struct Freshness {
     meta_seconds: i64,
     age_seconds: i64,
     keys_seconds: i64,
-    online_key_seconds: Option<i64>,
+    online_key_seconds: i64,
 }
 
 impl Freshness {
@@ -58,13 +58,8 @@ impl Freshness {
                 "keys.json expires in less than 21 days",
             ),
             (
-                self.online_key_seconds
-                    .is_some_and(|seconds| seconds < 30 * DAY),
-                "the last currently valid online signing key expires in less than 30 days",
-            ),
-            (
-                self.online_key_seconds.is_none(),
-                "no online signing key is currently valid",
+                self.online_key_seconds < 30 * DAY,
+                "the online key that signed meta.json expires in less than 30 days",
             ),
         ]
         .into_iter()
@@ -81,7 +76,7 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
     let previous_keys = args
         .previous_keys
         .as_deref()
-        .map(|path| read_parsed(path, KeysFile::parse))
+        .map(|path| read_parsed(path, KeysFile::parse).map_err(previous_file_error))
         .transpose()?;
     keys.verify(
         pins.get(&keys.signature.key_id),
@@ -99,7 +94,7 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
     let previous = args
         .previous
         .as_deref()
-        .map(|path| read_parsed(path, Meta::parse))
+        .map(|path| read_parsed(path, Meta::parse).map_err(previous_file_error))
         .transpose()?;
     let previous_serial = previous.as_ref().map(|previous| previous.serial);
     meta.verify(&keys, now, previous_serial)
@@ -114,6 +109,7 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
     if let Some(path) = args.snapshot {
         let bytes = fs::read(&path).map_err(|error| file_error(&path, error))?;
         if !meta.matches_snapshot(&bytes) {
+            // The mirror checker retries this specific diagnostic once.
             return Err(file_error(
                 &path,
                 "registry snapshot digest does not match metadata",
@@ -123,13 +119,18 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
         Snapshot::parse(text).map_err(|error| file_error(&path, error))?;
     }
 
+    let signer_expiry = keys
+        .key(&meta.signature.key_id)
+        .expect("verified metadata has a listed signer")
+        .not_after;
+    let later_key_expiry = keys
+        .latest_key_expiry()
+        .filter(|expiry| *expiry > signer_expiry);
     let freshness = Freshness {
         meta_seconds: meta.expires_at.unix_seconds() - now.unix_seconds(),
         age_seconds: now.unix_seconds() - meta.generated_at.unix_seconds(),
         keys_seconds: keys.expires_at.unix_seconds() - now.unix_seconds(),
-        online_key_seconds: keys
-            .latest_valid_key_expiry(now)
-            .map(|expiry| expiry.unix_seconds() - now.unix_seconds()),
+        online_key_seconds: signer_expiry.unix_seconds() - now.unix_seconds(),
     };
     let keys_days = freshness.keys_seconds / DAY;
     let warnings = freshness.warnings();
@@ -143,6 +144,7 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
                 "generated_at_age_seconds": freshness.age_seconds,
                 "keys_expires_in_days": keys_days,
                 "online_key_expires_in_seconds": freshness.online_key_seconds,
+                "later_online_key_expires_at": later_key_expiry,
                 "warnings": warnings,
             })
         );
@@ -157,8 +159,9 @@ pub(crate) fn verify(args: VerifyMetaArgs) -> Result<u8> {
             freshness.age_seconds
         );
         println!("{keys_days} days left until keys.json expires");
-        if let Some(seconds) = freshness.online_key_seconds {
-            println!("{seconds} seconds until the last currently valid online signing key expires");
+        println!("The online key that signed meta.json expires at {signer_expiry}");
+        if let Some(expiry) = later_key_expiry {
+            println!("The key list includes an online key that expires later, at {expiry}");
         }
         for warning in &warnings {
             eprintln!("warning: {warning}");
@@ -191,6 +194,10 @@ fn file_error(path: &Path, cause: impl std::fmt::Display) -> Box<dyn std::error:
     format!("{name:?}: {}", cause.to_string().escape_debug()).into()
 }
 
+fn previous_file_error(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    format!("previous {error}").into()
+}
+
 fn read_parsed<T>(
     path: &Path,
     parse: impl FnOnce(&str) -> std::result::Result<T, knacksack_index::registry::RegistryError>,
@@ -209,7 +216,7 @@ mod tests {
             meta_seconds: 12 * HOUR,
             age_seconds: 30 * HOUR,
             keys_seconds: 21 * DAY,
-            online_key_seconds: Some(30 * DAY),
+            online_key_seconds: 30 * DAY,
         };
         assert!(limits.warnings().is_empty());
         assert_eq!(
@@ -238,11 +245,11 @@ mod tests {
         );
         assert_eq!(
             Freshness {
-                online_key_seconds: None,
+                online_key_seconds: limits.online_key_seconds - 1,
                 ..limits
             }
             .warnings(),
-            ["no online signing key is currently valid"]
+            ["the online key that signed meta.json expires in less than 30 days"]
         );
     }
 }

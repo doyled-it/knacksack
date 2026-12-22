@@ -58,11 +58,23 @@ pub fn mirror_meta(dir: &Path, file: &str, serial: u64, generated: &str, expires
 }
 
 #[allow(dead_code)]
-pub fn write_signed_meta(dir: &Path, file: &str, mut meta: serde_json::Value) {
+pub fn write_signed_meta(dir: &Path, file: &str, meta: serde_json::Value) {
+    write_signed_meta_with_key(dir, file, meta, "z", 12);
+}
+
+#[allow(dead_code)]
+pub fn write_signed_meta_with_key(
+    dir: &Path,
+    file: &str,
+    mut meta: serde_json::Value,
+    id: &str,
+    key_byte: u8,
+) {
+    meta["signature"]["key_id"] = id.into();
     let parsed = Meta::parse(&meta.to_string()).unwrap();
     meta["signature"]["value"] = STANDARD
         .encode(
-            SigningKey::from_bytes(&[12; 32])
+            SigningKey::from_bytes(&[key_byte; 32])
                 .sign(parsed.signed_message().as_bytes())
                 .to_bytes(),
         )

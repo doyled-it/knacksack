@@ -113,21 +113,12 @@ impl KeysFile {
     }
 
     pub fn key_valid_at(&self, key_id: &str, time: Timestamp) -> bool {
-        self.key(key_id).is_some_and(|key| key.valid_at(time))
+        self.key(key_id)
+            .is_some_and(|key| key.not_before <= time && time <= key.not_after)
     }
 
-    pub fn latest_valid_key_expiry(&self, time: Timestamp) -> Option<Timestamp> {
-        self.keys
-            .values()
-            .filter(|key| key.valid_at(time))
-            .map(|key| key.not_after)
-            .max()
-    }
-}
-
-impl OnlineKey {
-    fn valid_at(&self, time: Timestamp) -> bool {
-        self.not_before <= time && time <= self.not_after
+    pub fn latest_key_expiry(&self) -> Option<Timestamp> {
+        self.keys.values().map(|key| key.not_after).max()
     }
 }
 
