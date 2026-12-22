@@ -131,6 +131,7 @@ pub(crate) struct Scoped {
     pub findings: Vec<Finding>,
     pub repair: Vec<Agent>,
     pub repair_launcher: bool,
+    sandbox_probe: Option<bool>,
 }
 
 impl Scoped {

@@ -226,7 +226,7 @@ pub(super) fn computed_approvals(
         .collect())
 }
 
-pub(super) fn sandbox_tables(
+pub(crate) fn sandbox_tables(
     package: &DesiredPackage,
     agent: Agent,
     project: bool,

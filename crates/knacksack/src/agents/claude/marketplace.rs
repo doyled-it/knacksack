@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::agents::{
-    AdapterError, Agent, AgentEnv, Desired, PackageOutcome, RestartCode, ScopeId,
+    AdapterError, Agent, AgentEnv, Desired, DesiredPackage, PackageOutcome, RestartCode, ScopeId,
     build::{self, BuildError, BuildSpec, CommandRewrite, FinishCtx, MarketplaceEntry, NoRewrite},
     marker::{KS_VERSION, OwnedPackage},
     state, tree_compare,
@@ -56,18 +56,12 @@ impl Stage {
         let mut outcomes = Vec::with_capacity(desired.packages.len());
         for package in &desired.packages {
             let rewrite = package.sandbox.rewrite(Agent::Claude, None);
-            let spec = BuildSpec {
-                name: &package.name,
-                version: package.version.as_ref(),
-                agent: Agent::Claude,
-                kind: package.kind,
-                tree: &package.tree,
-                without: &package.without,
-                rewrite: rewrite
+            let spec = build_spec(
+                package,
+                rewrite
                     .as_ref()
                     .map_or(&NoRewrite as &dyn CommandRewrite, |rewrite| rewrite),
-                finish: &validate_manifest,
-            };
+            );
             let dest = self.0.join("plugins").join(&package.name);
             let source = entries_from_dir(&package.tree).map_err(|source| BuildError::Io {
                 path: package.tree.clone(),
@@ -263,6 +257,29 @@ fn verify_staged_files(
         });
     }
     Ok(())
+}
+
+fn build_spec<'a>(package: &'a DesiredPackage, rewrite: &'a dyn CommandRewrite) -> BuildSpec<'a> {
+    BuildSpec {
+        name: &package.name,
+        version: package.version.as_ref(),
+        agent: Agent::Claude,
+        kind: package.kind,
+        tree: &package.tree,
+        without: &package.without,
+        rewrite,
+        finish: &validate_manifest,
+    }
+}
+
+pub(crate) fn build_expected(package: &DesiredPackage, dest: &Path) -> Result<(), AdapterError> {
+    let rewrite = package.sandbox.rewrite(Agent::Claude, None);
+    let rewrite = rewrite
+        .as_ref()
+        .map_or(&NoRewrite as &dyn CommandRewrite, |rewrite| rewrite);
+    build::build_plugin(&build_spec(package, rewrite), dest)
+        .map(|_| ())
+        .map_err(|error| AdapterError::io(dest, error))
 }
 
 fn validate_manifest(ctx: FinishCtx<'_>) -> Result<(), BuildError> {

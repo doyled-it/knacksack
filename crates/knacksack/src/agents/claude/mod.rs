@@ -4,6 +4,8 @@ mod files;
 mod marketplace;
 mod settings;
 
+pub(crate) use marketplace::build_expected;
+
 #[cfg(test)]
 mod tests;
 

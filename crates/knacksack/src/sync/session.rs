@@ -129,7 +129,7 @@ pub struct Stamp {
     pub(super) kinds: Kinds,
     pub(crate) skipped: Skips,
     #[serde(default)]
-    pub(super) sandbox_mode: SandboxMode,
+    pub(crate) sandbox_mode: SandboxMode,
     #[serde(default)]
     pub(super) sandbox_packages: BTreeMap<String, BTreeSet<String>>,
 

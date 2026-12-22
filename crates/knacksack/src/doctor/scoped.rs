@@ -95,6 +95,7 @@ pub(super) fn agent(
         }
     };
     super::sandbox::check_launcher(selected, agent, &owned, result);
+    super::sandbox::check_wrappers(doctor, selected, agent, &owned, result);
     let settings_valid = inventory::settings_paths(env, agent, scope.root())
         .iter()
         .all(|path| inventory::settings_issue(path, agent).is_none());

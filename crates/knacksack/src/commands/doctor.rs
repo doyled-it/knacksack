@@ -183,8 +183,15 @@ fn check(
             ));
         }
         if !scoped.repair.is_empty() {
+            let no_sandbox = globals.no_sandbox
+                || inputs.stamp.as_ref().is_some_and(|stamp| {
+                    stamp.sandbox_mode == crate::sandbox::generation::SandboxMode::Off
+                });
             failures.extend(repair(
-                globals,
+                &Globals {
+                    no_sandbox,
+                    ..*globals
+                },
                 env,
                 cache,
                 session,
