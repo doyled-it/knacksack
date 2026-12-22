@@ -22,6 +22,7 @@ use worker::{
 use crate::{
     clock::JsClock,
     config::{ConfigError, load_hosted},
+    cron_status::{CronFailure, CronJob},
     github::{FetchGitHub, WorkerHttp},
     http_response::{bounded_publish_body, error, method_not_allowed, not_found, service_response},
     maintenance::{BACKUP_PREFIX, CronRuns, old_backups, resign_due},
@@ -41,8 +42,28 @@ type Registry = Service<
     FetchGitHub<WorkerHttp>,
     DoState<Storage, JsClock>,
 >;
-const HOURLY_RUNNING: &str = "hourly_running";
-const DAILY_RUNNING: &str = "daily_running";
+impl CronJob {
+    fn failure_key(self) -> &'static str {
+        match self {
+            Self::Daily => "daily_cron_failure",
+            Self::Hourly => "hourly_cron_failure",
+        }
+    }
+
+    fn success_key(self) -> &'static str {
+        match self {
+            Self::Daily => "last_daily_ok_at",
+            Self::Hourly => "last_hourly_ok_at",
+        }
+    }
+
+    fn running_key(self) -> &'static str {
+        match self {
+            Self::Daily => "daily_running",
+            Self::Hourly => "hourly_running",
+        }
+    }
+}
 
 type Initialization = std::result::Result<Rc<Runtime>, &'static str>;
 
@@ -140,7 +161,8 @@ pub(crate) struct WriterStatus {
     pub last_resign_ok_at: Option<Timestamp>,
     pub last_backup_ok_at: Option<Timestamp>,
     pub last_hourly_ok_at: Option<Timestamp>,
-    pub last_cron_failure: Option<String>,
+    pub last_daily_ok_at: Option<Timestamp>,
+    pub last_cron_failure: Option<CronFailure>,
 }
 
 struct Runtime {
@@ -199,14 +221,16 @@ impl Runtime {
             .with_api_token(api_token)
             .with_oauth_app(oauth_id, oauth_secret);
 
-        for key in [HOURLY_RUNNING, DAILY_RUNNING] {
+        for job in [CronJob::Hourly, CronJob::Daily] {
+            let key = job.running_key();
             if cron_storage.get::<bool>(key).await.ok().flatten() == Some(true) {
-                console_log!("cron failure_kind=cron_interrupted");
-                if cron_storage
-                    .put("last_cron_failure", "cron_interrupted")
-                    .await
-                    .is_ok()
-                {
+                console_log!("cron job={} failure_kind=cron_interrupted", job);
+                let failure = CronFailure {
+                    job,
+                    kind: "cron_interrupted".into(),
+                    at: JsClock.now(),
+                };
+                if cron_storage.put(job.failure_key(), failure).await.is_ok() {
                     let _ = cron_storage.delete(key).await;
                 }
             }
@@ -240,6 +264,22 @@ impl Runtime {
 
     async fn status(&self) -> Result<Response> {
         let writer = self.service.writer();
+        let last_hourly_ok_at = self.job_success(CronJob::Hourly).await;
+        let last_daily_ok_at = self.job_success(CronJob::Daily).await;
+        let mut failures = Vec::new();
+        for (job, success) in [
+            (CronJob::Daily, last_daily_ok_at),
+            (CronJob::Hourly, last_hourly_ok_at),
+        ] {
+            if let Ok(Some(failure)) = self
+                .cron_storage
+                .get::<CronFailure>(job.failure_key())
+                .await
+                && !success.is_some_and(|at| failure.cleared_by(job, at))
+            {
+                failures.push(failure);
+            }
+        }
         Response::from_json(&WriterStatus {
             frozen: writer.is_frozen(),
             last_consistency: writer.last_consistency().into(),
@@ -259,58 +299,84 @@ impl Runtime {
                 .await
                 .ok()
                 .flatten(),
-            last_hourly_ok_at: self
-                .cron_storage
-                .get("last_hourly_ok_at")
-                .await
-                .ok()
-                .flatten(),
-            last_cron_failure: self
-                .cron_storage
-                .get("last_cron_failure")
-                .await
-                .ok()
-                .flatten(),
+            last_hourly_ok_at,
+            last_daily_ok_at,
+            last_cron_failure: failures.into_iter().max_by_key(|failure| failure.at),
         })
     }
 
-    async fn record_failure(&self, kind: &'static str) {
-        console_log!("cron failure_kind={}", kind);
+    async fn job_success(&self, job: CronJob) -> Option<Timestamp> {
+        self.cron_storage
+            .get(job.success_key())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn record_failure(&self, job: CronJob, kind: &'static str) {
+        console_log!("cron job={} failure_kind={}", job, kind);
+        let failure = CronFailure {
+            job,
+            kind: kind.into(),
+            at: JsClock.now(),
+        };
         if self
             .cron_storage
-            .put("last_cron_failure", kind)
+            .put(job.failure_key(), failure)
             .await
             .is_err()
         {
-            console_log!("cron failure_kind=status_write_failed");
+            console_log!("cron job={} failure_kind=status_write_failed", job);
         }
     }
 
-    async fn record_success(&self, key: &'static str) {
+    async fn record_success(&self, job: CronJob, key: &'static str) -> bool {
         if self.cron_storage.put(key, JsClock.now()).await.is_err() {
-            self.record_failure("status_write_failed").await;
+            self.record_failure(job, "status_write_failed").await;
+            return false;
+        }
+        true
+    }
+
+    async fn finish_cron(&self, job: CronJob) {
+        let at = JsClock.now();
+        let result: Result<()> = async {
+            self.cron_storage.put(job.success_key(), at).await?;
+            if self
+                .cron_storage
+                .get::<CronFailure>(job.failure_key())
+                .await?
+                .is_some_and(|failure| failure.cleared_by(job, at))
+            {
+                self.cron_storage.delete(job.failure_key()).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            console_log!("cron job={} failure_kind=status_write_failed", job);
         }
     }
 
-    async fn mark_cron(&self, key: &'static str, running: bool) {
+    async fn mark_cron(&self, job: CronJob, running: bool) -> bool {
+        let key = job.running_key();
         let result = if running {
             self.cron_storage.put(key, true).await
         } else {
             self.cron_storage.delete(key).await.map(|_| ())
         };
         if result.is_err() {
-            self.record_failure("status_write_failed").await;
+            self.record_failure(job, "status_write_failed").await;
+            return false;
         }
+        true
     }
 
-    async fn resign(&self) -> bool {
+    async fn resign(&self, job: CronJob) -> bool {
         match self.service.writer().resign().await {
-            Ok(()) => {
-                self.record_success("last_resign_ok_at").await;
-                true
-            }
+            Ok(()) => self.record_success(job, "last_resign_ok_at").await,
             Err(error) => {
-                self.record_failure(error.kind).await;
+                self.record_failure(job, error.kind).await;
                 false
             }
         }
@@ -327,20 +393,20 @@ impl Runtime {
     }
 
     async fn hourly(&self) -> Result<Response> {
+        let job = CronJob::Hourly;
         let Some(_guard) = self.cron.hourly() else {
-            self.record_failure("cron_busy").await;
+            self.record_failure(job, "cron_busy").await;
             return error(503, "cron_busy", "Registry maintenance is already running");
         };
-        self.mark_cron(HOURLY_RUNNING, true).await;
+        let mut failed = usize::from(!self.mark_cron(job, true).await);
         let mut released = 0;
-        let mut failed = 0;
         match self.service.release_due_holds().await {
             Ok(outcomes) => {
                 for (_, result) in outcomes {
                     match result {
                         Ok(()) => released += 1,
                         Err(error) => {
-                            self.record_failure(error.kind).await;
+                            self.record_failure(job, error.kind).await;
                             failed += 1;
                         }
                     }
@@ -350,7 +416,7 @@ impl Runtime {
                 console_log!("hourly release_paused=1");
             }
             Err(error) => {
-                self.record_failure(error.kind).await;
+                self.record_failure(job, error.kind).await;
                 failed += 1;
             }
         }
@@ -359,8 +425,9 @@ impl Runtime {
             self.initial_refresh_started.set(true);
             match self.refresh_jwks().await {
                 Ok(()) => refreshed = true,
+                Err("jwks_refresh_busy") => {}
                 Err(kind) => {
-                    self.record_failure(kind).await;
+                    self.record_failure(job, kind).await;
                     failed += 1;
                 }
             }
@@ -369,17 +436,17 @@ impl Runtime {
             .sweep_expired_with_hold_max_age(JsClock.now(), self.hold_max_age_secs)
             .await;
         match self.needs_resign().await {
-            Ok(true) => failed += usize::from(!self.resign().await),
+            Ok(true) => failed += usize::from(!self.resign(job).await),
             Ok(false) => {}
             Err(_) => {
-                self.record_failure("meta_read_failed").await;
+                self.record_failure(job, "meta_read_failed").await;
                 failed += 1;
             }
         }
+        failed += usize::from(!self.mark_cron(job, false).await);
         if failed == 0 {
-            self.record_success("last_hourly_ok_at").await;
+            self.finish_cron(job).await;
         }
-        self.mark_cron(HOURLY_RUNNING, false).await;
         console_log!(
             "hourly released={} failures={} jwks_refreshed={}",
             released,
@@ -390,29 +457,33 @@ impl Runtime {
     }
 
     async fn daily(&self) -> Result<Response> {
+        let job = CronJob::Daily;
         let Some(_guard) = self.cron.daily() else {
-            self.record_failure("cron_busy").await;
+            self.record_failure(job, "cron_busy").await;
             return error(503, "cron_busy", "Registry maintenance is already running");
         };
-        self.mark_cron(DAILY_RUNNING, true).await;
-        let resigned = self.resign().await;
+        let marked = self.mark_cron(job, true).await;
+        let resigned = self.resign(job).await;
         let consistent = match self.service.writer().check_consistency().await {
             Ok(()) => true,
             Err(error) => {
-                self.record_failure(error.kind).await;
+                self.record_failure(job, error.kind).await;
                 false
             }
         };
-        let result = self.backup(JsClock.now()).await;
+        let result = self.backup(job, JsClock.now()).await;
         let completed = result.is_ok();
         let (deleted, skipped_pins, skipped_holds) = match result {
             Ok(counts) => counts,
             Err(_) => {
-                self.record_failure("backup_failed").await;
+                self.record_failure(job, "backup_failed").await;
                 (0, 0, 0)
             }
         };
-        self.mark_cron(DAILY_RUNNING, false).await;
+        let unmarked = self.mark_cron(job, false).await;
+        if marked && resigned && consistent && completed && unmarked {
+            self.finish_cron(job).await;
+        }
         console_log!(
             "daily resigned={} consistent={} backup_completed={} backups_deleted={} skipped_pins={} skipped_holds={}",
             usize::from(resigned),
@@ -425,7 +496,7 @@ impl Runtime {
         Ok(Response::builder().with_status(204).empty())
     }
 
-    async fn backup(&self, now: Timestamp) -> Result<(usize, usize, usize)> {
+    async fn backup(&self, job: CronJob, now: Timestamp) -> Result<(usize, usize, usize)> {
         let date = now.to_string();
         let key = format!("{BACKUP_PREFIX}{}.json", &date[..10]);
         let bytes = self
@@ -437,7 +508,9 @@ impl Runtime {
             return Err("State backup was not written".into());
         }
 
-        self.record_success("last_backup_ok_at").await;
+        if !self.record_success(job, "last_backup_ok_at").await {
+            return Err("Backup status write failed".into());
+        }
 
         let mut keys = Vec::new();
         let mut cursor = None;

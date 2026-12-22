@@ -228,6 +228,7 @@ async fn status_data(env: &Env) -> StatusData {
         data.last_resign_ok_at = writer.last_resign_ok_at;
         data.last_backup_ok_at = writer.last_backup_ok_at;
         data.last_hourly_ok_at = writer.last_hourly_ok_at;
+        data.last_daily_ok_at = writer.last_daily_ok_at;
         data.last_cron_failure = writer.last_cron_failure;
     }
     data

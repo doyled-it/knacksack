@@ -1,5 +1,6 @@
 pub mod clock;
 pub mod config;
+pub mod cron_status;
 pub mod github;
 pub mod pages;
 pub mod router;
