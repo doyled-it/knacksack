@@ -8,7 +8,8 @@ umask 077
 runs="$scratch/smoke-runs"
 mkdir -p "$scratch/tmp" "$runs"
 if ! mkdir "$runs/active"; then
-    printf '%s\n' 'A local smoke run is already active.' >&2
+    printf 'A local smoke run holds the lock at %s.\n' "$runs/active" >&2
+    printf 'If the run has stopped, clear the empty lock directory with: rmdir "%s"\n' "$runs/active" >&2
     exit 1
 fi
 run=
@@ -216,7 +217,7 @@ header "ETag: $etag"
 request GET /_state/fixture.json 404
 request GET /status 200
 grep -q 'smoke-key' "$run/body" || fail 'status is missing the R2 signing key ID'
-grep -q 'keys_unavailable' "$run/body" || fail 'status is missing the persisted cron failure'
+grep -q 'daily: keys_unavailable at ' "$run/body" || fail 'status is missing the persisted cron failure'
 
 stop
 printf 'KILL_SWITCH=invalid-smoke-value\n' >> "$run/.dev.vars.staging"
@@ -248,6 +249,7 @@ grep -q 'on (invalid value)' "$run/body" || fail 'status omitted the kill switch
 grep -q 'invalid-smoke-value' "$run/body" && fail 'status exposed the invalid setting'
 grep -Eq 'Last successful resign</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful resign'
 grep -Eq 'Last successful backup</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful backup'
+grep -q 'Last cron failure</dt><dd>unknown</dd>' "$run/body" || fail 'successful daily run did not clear its earlier failure'
 grep -Eq 'Last successful hourly run</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful hourly run'
 
 stop
