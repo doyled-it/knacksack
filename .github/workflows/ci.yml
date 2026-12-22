@@ -116,6 +116,9 @@ jobs:
           rustup toolchain install 1.89.0 --profile minimal --target wasm32-unknown-unknown
           cargo +1.89.0 check -p registry-service --target wasm32-unknown-unknown --locked
 
+      - name: Check the workspace on Rust 1.89
+        run: cargo +1.89.0 check --workspace --all-targets --locked
+
   crate-package:
     runs-on: ubuntu-latest
     timeout-minutes: 15
