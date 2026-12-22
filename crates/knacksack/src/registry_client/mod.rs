@@ -2,6 +2,7 @@
 
 mod client;
 mod config;
+pub mod pinned;
 pub mod state;
 mod transport;
 mod verify;
@@ -40,6 +41,14 @@ mod auth;
 pub(crate) mod client_tests;
 #[cfg(test)]
 mod foundation_tests;
+#[cfg(test)]
+#[test]
+fn embedded_pins_report_placeholder_status() {
+    assert_eq!(
+        pinned::is_placeholder(),
+        pinned::URL == "https://registry.invalid/not-configured" && pinned::ROOT_KEYS.is_empty()
+    );
+}
 #[cfg(test)]
 mod proof_tests;
 pub(crate) mod publish;
