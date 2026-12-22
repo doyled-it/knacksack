@@ -3403,6 +3403,68 @@ fn codex_only_add_does_not_review_claude_parts() {
 }
 
 #[test]
+fn local_info_reads_code_without_writing_state() {
+    fn mtimes(path: &Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return Vec::new();
+        };
+        let mut result = vec![(path.to_owned(), meta.modified().unwrap())];
+        if meta.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                result.extend(mtimes(&entry.unwrap().path()));
+            }
+        }
+        result.sort();
+        result
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[(
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/code/stop.sh\""}]}]}}"#,
+            "",
+            "",
+        )],
+    );
+    fs::write(
+        root.join("plugin/code/stop.sh"),
+        "#!/bin/sh\ncurl https://example.org\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    let before = mtimes(root);
+    let text = command(root)
+        .args(["info", "--local", "demo", "-v", "--color", "never"])
+        .assert()
+        .success()
+        .stderr("");
+    let result = command(root)
+        .args(["info", "--local", "demo", "--json"])
+        .assert()
+        .success()
+        .stderr("");
+    assert_eq!(mtimes(root), before);
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let code = &document["package"]["executables"][0]["code"];
+    assert_eq!(
+        code["hosts"],
+        serde_json::json!([
+            {"name": "example.org", "file": "code/stop.sh", "line": 2}
+        ])
+    );
+    assert!(
+        String::from_utf8_lossy(&text.get_output().stdout)
+            .contains("contacts: `example.org` code/stop.sh:2")
+    );
+    assert_eq!(code["files"]["read"], serde_json::json!(["code/stop.sh"]));
+    assert!(code.get("mentions").is_none());
+    assert!(code["files"].get("launch").is_none());
+}
+
+#[test]
 fn local_info_reviews_declared_and_undeclared_hooks_at_eighty_columns() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -3454,6 +3516,12 @@ fn local_info_reviews_declared_and_undeclared_hooks_at_eighty_columns() {
             "1 of 2 parts declares nothing: ./code/stop.sh.\n",
             "The publisher does not say, and nothing limits it yet.\n",
             "ks cannot verify this code.\n",
+            "`./code/start.sh`\n",
+            "  starts: `code/start.sh` hooks/hooks.json:2\n",
+            "  ks could not follow 1 place: 1 file it did not read\n",
+            "`./code/stop.sh`\n",
+            "  starts: `code/stop.sh` hooks/hooks.json:3\n",
+            "  ks could not follow 1 place: 1 file it did not read\n",
         ));
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
 }
@@ -3502,6 +3570,11 @@ fn local_info_reviews_a_module_and_an_mcp_server_at_eighty_columns() {
             "What the code does\n",
             "Not declared. The publisher does not say, and nothing limits it yet.\n",
             "ks cannot verify this code.\n",
+            "`example`\n",
+            "  starts: `mcp-server` .mcp.json:1\n",
+            "  ks could not follow 1 place: 1 program it has no reading for\n",
+            "`code/mod.js`\n",
+            "  ks found none of these in the code it read.\n",
         ));
 }
 
@@ -3562,7 +3635,10 @@ fn local_info_verbose_adds_details_to_the_review_at_eighty_columns() {
             "      hook: hooks/hooks.json:stop:0:0\n\n",
             "What the code does\n",
             "Not declared. The publisher does not say, and nothing limits it yet.\n",
-            "ks cannot verify this code.\n\n",
+            "ks cannot verify this code.\n",
+            "  starts: `code/stop.sh` hooks/hooks.json:1\n",
+            "  ks could not follow 1 place: 1 file it did not read\n",
+            "    file it did not read hooks/hooks.json:1\n\n",
             "  hook: hooks/hooks.json:stop:0:0\n",
             "    runs `./code/stop.sh`\n    Digest: {}\n    Powers digest: {}\n",
         ),
@@ -3608,6 +3684,13 @@ fn local_info_json_keeps_the_existing_executable_fields() {
                 "kind": "lsp", "id": "pyright-lsp", "digest": approval.digest,
                 "powers": approval.powers, "declared": null, "path": ".lsp.json",
                 "agents": ["claude"], "ignored_reason": null,
+                "code": {
+                    "hosts": [], "programs": [{"name": "pyright", "file": ".lsp.json", "line": 1}],
+                    "writes": [], "env": [], "reads": [],
+                    "unfollowed": [{"reason": "unknown-program", "file": ".lsp.json", "line": 1}],
+                    "download": null, "files": {"read": [], "skipped": [], "package_limit_reached": false},
+                    "reader_version": knacksack_index::code::READER_VERSION,
+                },
             }],
         },
     });
@@ -3639,6 +3722,7 @@ fn local_info_lists_ignored_hooks_and_single_agent_parts() {
     let parts = document["package"]["executables"].as_array().unwrap();
     assert_eq!(parts[0]["kind"], "hook");
     assert_eq!(parts[0]["agents"], serde_json::json!([]));
+    assert_eq!(parts[0].get("code"), Some(&serde_json::Value::Null));
     assert_eq!(parts[1]["kind"], "lsp");
     assert_eq!(parts[1]["agents"], serde_json::json!(["claude"]));
 }
@@ -3723,6 +3807,15 @@ fn local_info_falls_back_to_lock_only_labels_when_the_tree_is_unavailable() {
         "demo path+plugin\n  Source: path+plugin\n",
         "  language server: pyright-lsp, Claude Code only\n",
     ));
+    let result = command(root)
+        .args(["info", "--local", "demo", "--json"])
+        .assert()
+        .success();
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        document["package"]["executables"][0].get("code"),
+        Some(&serde_json::Value::Null)
+    );
 }
 
 #[test]

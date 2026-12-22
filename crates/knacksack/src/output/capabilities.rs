@@ -1896,7 +1896,7 @@ pub(crate) fn downloaded_package(command: &str, args: Option<&[&str]>) -> Option
     })
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub(crate) struct Download {
     pub spec: String,
     pub source: String,

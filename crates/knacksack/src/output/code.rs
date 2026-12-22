@@ -5,7 +5,8 @@ use std::{
     io::{self, Write},
 };
 
-use knacksack_index::code::{CodeFindings, Finding, Reason};
+use knacksack_index::code::{CodeFindings, Finding, Reason, Unfollowed};
+use serde::Serialize;
 use unicode_width::UnicodeWidthChar;
 
 use crate::executable::{ExecPart, PartKind};
@@ -102,6 +103,47 @@ pub(crate) struct PartFindings {
     pub findings: CodeFindings,
     pub definition_paths: Vec<String>,
     pub downloaded_package: Option<Download>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct CodeView<'a> {
+    hosts: &'a [Finding],
+    programs: &'a [Finding],
+    writes: &'a [Finding],
+    env: &'a [Finding],
+    reads: &'a [Finding],
+    unfollowed: &'a [Unfollowed],
+    download: Option<&'a Download>,
+    files: FilesView<'a>,
+    reader_version: u32,
+}
+
+#[derive(Serialize)]
+struct FilesView<'a> {
+    read: &'a [String],
+    skipped: &'a [(String, String)],
+    package_limit_reached: bool,
+}
+
+impl<'a> From<&'a PartFindings> for CodeView<'a> {
+    fn from(part: &'a PartFindings) -> Self {
+        let findings = &part.findings;
+        Self {
+            hosts: &findings.hosts,
+            programs: &findings.programs,
+            writes: &findings.writes,
+            env: &findings.env,
+            reads: &findings.reads,
+            unfollowed: &findings.unfollowed,
+            download: part.downloaded_package.as_ref(),
+            files: FilesView {
+                read: &findings.files.read,
+                skipped: &findings.files.skipped,
+                package_limit_reached: findings.files.package_limit_reached,
+            },
+            reader_version: findings.reader_version,
+        }
+    }
 }
 
 pub(crate) fn part_findings(part: &ExecPart, findings: CodeFindings) -> PartFindings {

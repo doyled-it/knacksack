@@ -706,11 +706,17 @@ pub(crate) fn review_sections(
 }
 
 /// Describe a verified tree using the locked targets, independently of local installs.
+pub(crate) fn locked_part_runs_on(part: &ExecPart, agent: Agent) -> bool {
+    crate::executable::runs(agent, part.source) == crate::executable::Runs::Yes
+        && (agent != Agent::Codex || unsupported_codex_hook_event(part).is_none())
+}
+
 pub(crate) fn locked_review_sections(
     theme: &Theme,
     package: &LockedPackage,
     (lock, manifest_dir): (&Lock, &Path),
     (parts, manifest): (&[ExecPart], &Manifest),
+    findings: &BTreeMap<(ApprovalKind, &str), PartFindings>,
     verbose: bool,
 ) -> Vec<ReviewSection> {
     let version = package.version.as_ref().map(ToString::to_string);
@@ -730,13 +736,10 @@ pub(crate) fn locked_review_sections(
         .iter()
         .zip(&commands)
         .filter_map(|(part, command)| {
-            let codex_ignores_event = unsupported_codex_hook_event(part).is_some();
             let runnable: Vec<_> = targets
                 .iter()
                 .copied()
-                .filter(|&agent| {
-                    command.part.runs_on(agent) && !(agent == Agent::Codex && codex_ignores_event)
-                })
+                .filter(|&agent| locked_part_runs_on(part, agent))
                 .collect();
             if runnable.is_empty() {
                 return None;
@@ -751,6 +754,7 @@ pub(crate) fn locked_review_sections(
                 &event_scripts,
                 runnable,
             );
+            entry.findings = findings.get(&(approval.kind, part.id.as_str())).cloned();
             entry.agents = entry.runnable.iter().map(|agent| agent.as_str()).collect();
             if package.approvals.contains(&approval) {
                 entry.case = Case::Local;

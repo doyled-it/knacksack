@@ -306,8 +306,11 @@ Registry lookups need a configured registry, like `ks search`.
 With `--local`, the **Source** section identifies the package and says it
 matches `ks.lock`. **What it can do** describes the capabilities of the
 parts the targeted agents load. **What the code does** explains what the
-publisher declared. Add `-v` to expand capabilities and see raw part IDs,
-commands and arguments, part digests, and powers digests.
+publisher declared and shows what `ks` found in the code of those parts.
+Add `-v` for every finding and every location the reader could not follow,
+along with expanded capabilities, raw part IDs, commands and arguments,
+part digests, and powers digests. The local lookup works offline and leaves
+the package and cache untouched.
 
 The review prints to standard output without prompting. Parts ignored by
 all targeted agents are listed below it with the reason. For a bare skill,
@@ -329,6 +332,15 @@ for each part.
 | `path` | Definition file path, or null when only the lock is available. |
 | `agents` | Names of the targeted agents that can run the part. |
 | `ignored_reason` | Reason the targeted agents do not run the part, or null. |
+| `code` | Full code findings for a runnable part, or null when the part is ignored or only the lock is available. |
+
+The `code` object has `hosts`, `programs`, `writes`, `env`, and `reads`
+lists of `{name, file, line}` observations, and `unfollowed` entries of
+`{reason, file, line}`. `download` gives `{spec, source, exact}` for a
+recognized package download, or null. `files` gives `read` paths,
+`skipped` pairs of `[path, reason]`, and `package_limit_reached`.
+`reader_version` identifies the reader's findings format. JSON lists
+include every observation regardless of `-v`.
 
 Lock-only labels can name the definition file only when the part ID carries
 the path. For example, a language server approval records `pyright-lsp`
