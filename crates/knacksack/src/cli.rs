@@ -86,6 +86,22 @@ impl Cli {
                 "the argument '--quiet' cannot be used with '--verbose'",
             ));
         }
+        if self.no_sandbox
+            && !matches!(
+                self.command,
+                Command::Add(_)
+                    | Command::Adopt(_)
+                    | Command::Remove { .. }
+                    | Command::Sync { .. }
+                    | Command::Update { .. }
+                    | Command::Doctor { fix: true, .. }
+            )
+        {
+            return Err(command.error(
+                ErrorKind::ArgumentConflict,
+                "--no-sandbox is only available on add, adopt, remove, sync, update and doctor --fix",
+            ));
+        }
         if let Command::Add(args) = &self.command
             && args.pkg.len() != 1
             && (args.git.is_some()
@@ -432,6 +448,8 @@ pub(crate) struct ExecArgs {
     pub blocking: bool,
     #[arg(long)]
     pub command_b64: Option<String>,
+    #[arg(long, requires = "command_b64")]
+    pub expand_agent_tokens: bool,
     #[arg(long)]
     pub plugin_dir: Option<std::path::PathBuf>,
     #[arg(last = true, num_args = 1..)]

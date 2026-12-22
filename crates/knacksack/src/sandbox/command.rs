@@ -5,6 +5,33 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 
+pub(crate) const AGENT_TOKENS: [&str; 4] = [
+    "CLAUDE_PLUGIN_ROOT",
+    "CLAUDE_PLUGIN_DATA",
+    "CLAUDE_PROJECT_DIR",
+    "PLUGIN_ROOT",
+];
+
+pub(super) fn expand_agent_tokens(text: &str) -> String {
+    let mut expanded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((prefix, suffix)) = rest.split_once("${") {
+        expanded.push_str(prefix);
+        if let Some((name, tail)) = suffix.split_once('}')
+            && AGENT_TOKENS.contains(&name)
+            && let Ok(value) = std::env::var(name)
+        {
+            expanded.push_str(&value);
+            rest = tail;
+        } else {
+            expanded.push_str("${");
+            rest = suffix;
+        }
+    }
+    expanded.push_str(rest);
+    expanded
+}
+
 pub(super) fn decode_command(encoded: &str) -> Result<String, &'static str> {
     let bytes = [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
         .iter()

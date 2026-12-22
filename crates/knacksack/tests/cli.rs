@@ -522,3 +522,26 @@ fn rehearsal_add_source_conflict_shows_a_single_package_example() {
         }
     }
 }
+
+#[test]
+fn no_sandbox_is_rejected_outside_install_commands() {
+    for command in [
+        vec!["info", "example", "--no-sandbox"],
+        vec![
+            "exec",
+            "--powers",
+            "invalid",
+            "--part",
+            "test",
+            "--no-sandbox",
+            "--",
+            "/bin/true",
+        ],
+    ] {
+        cargo_bin_cmd!("ks")
+            .args(command)
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains("--no-sandbox is only available"));
+    }
+}

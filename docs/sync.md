@@ -112,12 +112,18 @@ installations alone. `--json` returns the same rows as structured data.
 
 ## Sandbox wrappers in generated plugins
 
-On macOS, sync wraps declared command hooks and stdio MCP servers supported by
-the selected agent. An empty powers table still applies the sandbox's base
-profile. Undeclared commands, remote MCP servers, and HTTP and prompt hooks
-keep their original launch behavior. The generated configuration uses
-`<state_dir>/bin/ks` to launch wrapped parts. Sync refreshes that link when a
-scope has wrapped parts, and `ks self update` refreshes it after an update.
+On platforms with sandbox support, sync wraps commands with declared powers
+when the selected agent runs them. This includes command hooks, stdio MCP and
+LSP servers, remote MCP header helpers, monitors, and command settings such
+as the status line. HTTP and prompt hooks, remote MCP connections, and modules
+loaded inside the agent keep their original behavior. An empty powers table
+still applies the sandbox's base profile.
+
+Wrapped commands use `<state_dir>/bin/ks`. Sync refreshes the link and prefers
+a stable install path on PATH when it resolves to the running executable.
+A successful self-update refreshes an existing or recorded link. If the link
+or its target is missing, a shell hook exits 127 and a blocking hook can let
+the action proceed. Run `ks sync` to restore the link.
 
 Use `ks sync --no-sandbox` to rebuild a scope without wrappers. You can also
 pass the flag to `add`, `update`, `remove`, `adopt`, and `doctor --fix` when

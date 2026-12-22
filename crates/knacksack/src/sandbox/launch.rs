@@ -26,6 +26,7 @@ pub(crate) fn start(
     powers: &str,
     part: &str,
     command: Option<&str>,
+    expand_agent_tokens: bool,
     argv: Vec<OsString>,
     plugin_dir: Option<PathBuf>,
 ) -> Result<Outcome, String> {
@@ -35,7 +36,13 @@ pub(crate) fn start(
         .map_err(|_| "invalid powers encoding")?;
     let table: PowerTable = serde_json::from_slice(&bytes).map_err(|_| "invalid powers JSON")?;
     table.check_shape()?;
-    let shell = command.map(decode_command).transpose()?;
+    let shell = command.map(decode_command).transpose()?.map(|shell| {
+        if expand_agent_tokens {
+            super::command::expand_agent_tokens(&shell)
+        } else {
+            shell
+        }
+    });
     #[cfg(target_os = "macos")]
     {
         macos::start(&table, part, shell, argv, plugin_dir)

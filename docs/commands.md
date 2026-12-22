@@ -8,7 +8,7 @@ Run `ks <command> --help` for the options your installed version accepts. Use th
 
 ## Global options
 
-These options work on every command.
+These options are available across the command tree. The table lists the commands that apply `--no-sandbox`.
 
 | Option | Effect |
 | --- | --- |
@@ -17,7 +17,7 @@ These options work on every command.
 | `-v`, `--verbose` | Show more detail. Repeat the flag for more. |
 | `--json` | Print one JSON document on stdout and no status lines. A failure prints `{"status":"error","error":{...}}` on stdout and the readable message on stderr. |
 | `--locked` | Fail with exit code 4 if the command would change `ks.lock`. |
-| `--no-sandbox` | Generate plugin copies without sandbox wrappers when installing or repairing a scope. |
+| `--no-sandbox` | Build without wrappers on `add`, `adopt`, `remove`, `sync`, `update`, or `doctor --fix`. |
 | `--color <auto\|always\|never>` | Choose when to use colour. The default is `auto`. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the version. |

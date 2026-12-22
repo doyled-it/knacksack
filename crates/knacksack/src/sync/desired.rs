@@ -231,12 +231,7 @@ pub(super) fn sandbox_tables(
     agent: Agent,
     project: bool,
 ) -> Result<BTreeMap<PartId, PowerTable>, AdapterError> {
-    if !package.parts.for_agent(agent).any(|part| {
-        matches!(
-            part.kind,
-            knacksack_index::ApprovalKind::Hook | knacksack_index::ApprovalKind::Mcp
-        )
-    }) {
+    if package.parts.for_agent(agent).next().is_none() {
         return Ok(BTreeMap::new());
     }
     let (executable, manifest) =

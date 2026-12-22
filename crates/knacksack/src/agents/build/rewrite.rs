@@ -13,7 +13,7 @@ use knacksack_index::{
 
 use super::*;
 use crate::agents::{PartId, codex, types::codex_hook_event_supported};
-use crate::sandbox::command::simple_argv;
+use crate::sandbox::command::{AGENT_TOKENS, simple_argv};
 
 pub(crate) struct SandboxRewrite<'a> {
     pub launcher: &'a Path,
@@ -22,10 +22,15 @@ pub(crate) struct SandboxRewrite<'a> {
     pub codex_root: Option<&'a Path>,
 }
 
+const HEADER_HELPERS: [&str; 2] = ["headersHelper", "http_headers_helper"];
+
 pub(crate) fn eligible_part(agent: Agent, part: &ExecPart) -> bool {
-    PartId::from(part).runs_on(agent)
-        && part.definitions.iter().any(|(_, definition)| {
-            match part.kind {
+    crate::sandbox::held(part.kind)
+        && PartId::from(part).runs_on(agent)
+        && part
+            .definitions
+            .iter()
+            .any(|(_, definition)| match part.kind {
                 PartKind::Hook => {
                     let hook = &definition["hook"];
                     hook["type"].as_str().is_none_or(|kind| kind == "command")
@@ -38,17 +43,15 @@ pub(crate) fn eligible_part(agent: Agent, part: &ExecPart) -> bool {
                                         && codex::hook_command_supported(command)))
                         })
                 }
-                // HTTP hooks, prompt hooks and non-stdio servers run in the agent.
-                PartKind::Mcp => {
-                    definition["url"].is_null()
-                        && definition["type"]
-                            .as_str()
-                            .is_none_or(|kind| kind == "stdio")
-                        && definition["command"].is_string()
+                PartKind::Mcp => definition.as_object().is_some_and(|server| {
+                    (stdio(server) && definition["command"].is_string())
+                        || HEADER_HELPERS.iter().any(|key| definition[key].is_string())
+                }),
+                PartKind::Lsp | PartKind::Monitor | PartKind::Setting => {
+                    definition["command"].is_string()
                 }
-                _ => false,
-            }
-        })
+                PartKind::Module => false,
+            })
 }
 
 impl CommandRewrite for SandboxRewrite<'_> {
@@ -117,22 +120,31 @@ impl SandboxRewrite<'_> {
                 frontmatter = Some(range);
                 document
             } else {
-                serde_json::from_slice(&entry.bytes).map_err(|error| invalid(error.to_string()))?
+                executable::read_loader_json(&entry.bytes)
+                    .map_err(|error| invalid(error.to_string()))?
             };
             let mut changed = false;
             for (part, definition, table) in &loaders[entry.path.as_str()] {
-                let Some(handler) = handler(&mut document, &entry.path, part, definition) else {
+                let handlers = handlers(&mut document, &entry.path, part, definition);
+                if handlers.is_empty() {
                     return Err(invalid(format!(
                         "cannot locate executable part {}",
                         part.id
                     )));
-                };
-                if handler.get("command").is_some_and(Value::is_string)
-                    && (part.kind == PartKind::Hook || stdio(handler))
-                {
-                    self.wrap(handler, part, definition, table)
-                        .map_err(invalid)?;
-                    changed = true;
+                }
+                for handler in handlers {
+                    for field in ["command", HEADER_HELPERS[0], HEADER_HELPERS[1]] {
+                        let selected = if field == "command" {
+                            part.kind != PartKind::Mcp || stdio(handler)
+                        } else {
+                            part.kind == PartKind::Mcp
+                        };
+                        if selected && handler.get(field).is_some_and(Value::is_string) {
+                            self.wrap(handler, part, definition, field, table)
+                                .map_err(invalid)?;
+                            changed = true;
+                        }
+                    }
                 }
             }
             if changed {
@@ -152,9 +164,10 @@ impl SandboxRewrite<'_> {
         handler: &mut JsonObject,
         part: &ExecPart,
         definition: &Value,
+        field: &str,
         table: &PowerTable,
     ) -> Result<(), String> {
-        let command = handler["command"].as_str().expect("command checked");
+        let command = handler[field].as_str().expect("command checked");
         let launcher = path_text(self.launcher)?;
         let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(table).expect("powers serialize"));
         let blocking = part.kind == PartKind::Hook
@@ -174,7 +187,7 @@ impl SandboxRewrite<'_> {
         }
         if let Some(root) = self.codex_root {
             argv.extend(["--plugin-dir".into(), path_text(root)?.into()]);
-        } else if part.kind == PartKind::Mcp {
+        } else if matches!(part.kind, PartKind::Mcp | PartKind::Lsp) {
             argv.extend(["--plugin-dir".into(), "${CLAUDE_PLUGIN_ROOT}".into()]);
         }
         let original_args = handler.get("args");
@@ -206,7 +219,10 @@ impl SandboxRewrite<'_> {
             handler.insert("args".into(), json!(argv));
             return Ok(());
         }
-        if part.kind == PartKind::Mcp || original_args.is_some() {
+        if field == "command"
+            && (matches!(part.kind, PartKind::Mcp | PartKind::Lsp)
+                || (part.kind == PartKind::Hook && original_args.is_some()))
+        {
             let expand = |word: &str| -> Result<String, String> {
                 let Some(root) = self.codex_root else {
                     return Ok(word.to_owned());
@@ -227,7 +243,7 @@ impl SandboxRewrite<'_> {
             }
             if part.kind == PartKind::Hook && self.agent == Agent::Codex {
                 // Codex's command handler has a shell command and no args field.
-                let mut line = shell_prefix(launcher, &argv[..prefix_len]);
+                let mut line = shell_prefix(launcher, &argv[..prefix_len], false);
                 line.push_str(" --");
                 for word in &argv[prefix_len + 1..] {
                     line.push(' ');
@@ -247,7 +263,9 @@ impl SandboxRewrite<'_> {
                 // Codex substitutes into shell text. Refuse paths whose spelling could
                 // introduce shell syntax when the agent's token is replaced.
                 let root_text = path_text(root)?;
-                if command.contains("${")
+                if ["${PLUGIN_ROOT}", "${CLAUDE_PLUGIN_ROOT}"]
+                    .iter()
+                    .any(|token| command.contains(token))
                     && root_text.contains([
                         '\'', '"', '$', '`', '\\', '\n', '\r', ';', '&', '|', '<', '>', '(', ')',
                         '*', '?', '[', ']', '#', '~', '{', '}',
@@ -255,44 +273,63 @@ impl SandboxRewrite<'_> {
                 {
                     return Err("Codex plugin cache path contains shell syntax".into());
                 }
-                codex::expand_command(command, root).map_err(|error| error.to_string())?
+                if part.kind == PartKind::Hook {
+                    codex::expand_command(command, root).map_err(|error| error.to_string())?
+                } else {
+                    command
+                        .replace("${PLUGIN_ROOT}", root_text)
+                        .replace("${CLAUDE_PLUGIN_ROOT}", root_text)
+                }
             }
             None => command.to_owned(),
         };
         let placeholder = |name: &str| {
-            (self.agent == Agent::Claude
-                && matches!(
-                    name,
-                    "CLAUDE_PLUGIN_ROOT"
-                        | "CLAUDE_PLUGIN_DATA"
-                        | "CLAUDE_PROJECT_DIR"
-                        | "PLUGIN_ROOT"
-                ))
-            .then(|| format!("\0{name}\0"))
+            (self.agent == Agent::Claude && AGENT_TOKENS.contains(&name))
+                .then(|| format!("\0{name}\0"))
         };
-        let mut line = shell_prefix(launcher, &argv);
-        if let Some(words) = simple_argv(&command, &placeholder) {
+        let mut line = shell_prefix(
+            launcher,
+            &argv,
+            self.codex_root.is_none() && part.kind == PartKind::Mcp,
+        );
+        if let Some(words) = (field == "command")
+            .then(|| simple_argv(&command, &placeholder))
+            .flatten()
+        {
             line.push_str(" --");
             for word in words {
                 line.push(' ');
-                line.push_str(&quote_word(&word));
+                line.push_str(&quote_word(&word, self.agent == Agent::Claude));
             }
         } else {
+            if self.agent == Agent::Claude
+                && AGENT_TOKENS
+                    .iter()
+                    .any(|name| command.contains(&format!("${{{name}}}")))
+            {
+                // Shell text is encoded, so apply these textual substitutions
+                // inside the launcher before the sandboxed shell parses it.
+                line.push_str(" --expand-agent-tokens");
+            }
             line.push_str(" --command-b64 ");
             line.push_str(&URL_SAFE_NO_PAD.encode(command));
         }
-        handler.insert("command".into(), json!(line));
+        handler.insert(field.into(), json!(line));
         Ok(())
     }
 }
 
-fn shell_prefix(launcher: &str, argv: &[String]) -> String {
+fn shell_prefix(launcher: &str, argv: &[String], claude_root: bool) -> String {
     let mut line = quote(launcher);
     let mut quote_next = false;
     for argument in argv {
         line.push(' ');
         if quote_next {
-            line.push_str(&quote(argument));
+            if claude_root && argument == "${CLAUDE_PLUGIN_ROOT}" {
+                line.push_str(r#""${CLAUDE_PLUGIN_ROOT}""#);
+            } else {
+                line.push_str(&quote(argument));
+            }
             quote_next = false;
         } else {
             line.push_str(argument);
@@ -315,20 +352,82 @@ fn stdio(server: &JsonObject) -> bool {
             .is_none_or(|kind| kind == "stdio")
 }
 
-fn handler<'a>(
+fn handlers<'a>(
+    document: &'a mut Value,
+    path: &str,
+    part: &ExecPart,
+    definition: &Value,
+) -> Vec<&'a mut JsonObject> {
+    match part.kind {
+        PartKind::Mcp | PartKind::Lsp => {
+            let key = if part.kind == PartKind::Mcp {
+                "mcpServers"
+            } else {
+                "lspServers"
+            };
+            let servers = if document.get(key).is_some() {
+                &mut document[key]
+            } else {
+                document
+            };
+            match servers {
+                Value::Array(lists) => lists
+                    .iter_mut()
+                    .filter_map(|map| map.get_mut(&part.id))
+                    .filter_map(Value::as_object_mut)
+                    .collect(),
+                map => map
+                    .get_mut(&part.id)
+                    .and_then(Value::as_object_mut)
+                    .into_iter()
+                    .collect(),
+            }
+        }
+        PartKind::Monitor => {
+            if document.is_array() {
+                return monitor_handlers(document, definition).collect();
+            }
+            document
+                .as_object_mut()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, value)| match key.as_str() {
+                    "monitors" => Some(value),
+                    "experimental" => value.get_mut("monitors"),
+                    _ => None,
+                })
+                .flat_map(|list| monitor_handlers(list, definition))
+                .collect()
+        }
+        PartKind::Setting => document
+            .get_mut(&part.id)
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .collect(),
+        PartKind::Module => Vec::new(),
+        PartKind::Hook => hook_handler(document, path, part, definition)
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn monitor_handlers<'a>(
+    list: &'a mut Value,
+    definition: &Value,
+) -> impl Iterator<Item = &'a mut JsonObject> {
+    list.as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter(|monitor| **monitor == *definition)
+        .filter_map(Value::as_object_mut)
+}
+
+fn hook_handler<'a>(
     document: &'a mut Value,
     path: &str,
     part: &ExecPart,
     definition: &Value,
 ) -> Option<&'a mut JsonObject> {
-    if part.kind == PartKind::Mcp {
-        let servers = if document.get("mcpServers").is_some() {
-            &mut document["mcpServers"]
-        } else {
-            document
-        };
-        return servers.get_mut(&part.id)?.as_object_mut();
-    }
     let mut indices = part.id.rsplit(':');
     let hook: usize = indices.next()?.parse().ok()?;
     let group: usize = indices.next()?.parse().ok()?;
@@ -360,26 +459,45 @@ fn markdown_bytes(original: &[u8], range: std::ops::Range<usize>, document: &Val
         {
             key.clone()
         } else {
-            serde_json::to_string(key).expect("key serializes")
+            yaml_escapes(&serde_json::to_string(key).expect("key serializes"))
         };
-        let value = value
-            .to_string()
-            .replace('\u{85}', "\\u0085")
-            .replace('\u{2028}', "\\u2028")
-            .replace('\u{2029}', "\\u2029");
+        let value = yaml_escapes(&value.to_string());
         bytes.extend_from_slice(format!("{key}: {value}\n").as_bytes());
     }
     bytes.extend_from_slice(&original[range.end..]);
     bytes
 }
 
+fn yaml_escapes(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}') {
+            write!(escaped, "\\u{:04x}", ch as u32).expect("writing to a String");
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped
+}
+
+fn quote_literal(text: &str, claude: bool) -> String {
+    let mut quoted = quote(text);
+    if claude {
+        for name in AGENT_TOKENS {
+            quoted = quoted.replace(&format!("$''{{{name}}}"), &format!("${{{name}}}"));
+        }
+    }
+    quoted
+}
+
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''").replace("${", "$''{"))
 }
 
-fn quote_word(word: &str) -> String {
+fn quote_word(word: &str, claude: bool) -> String {
     if !word.contains('\0') {
-        return quote(word);
+        return quote_literal(word, claude);
     }
     let mut rendered = String::new();
     for (index, piece) in word
@@ -388,7 +506,7 @@ fn quote_word(word: &str) -> String {
         .filter(|(_, piece)| !piece.is_empty())
     {
         if index % 2 == 0 {
-            rendered.push_str(&quote(piece));
+            rendered.push_str(&quote_literal(piece, claude));
         } else {
             rendered.push_str(&format!("\"${{{piece}}}\""));
         }
@@ -399,7 +517,8 @@ fn quote_word(word: &str) -> String {
 fn blocking(agent: Agent, event: &str) -> bool {
     // See https://code.claude.com/docs/en/hooks#exit-code-2-behavior-per-event
     // and the event handlers in codex-rs/hooks/src/events in Codex 0.170.0.
-    // PostToolUse replaces the tool result and Stop/SubagentStop continue the turn.
+    // Exit 2 asks the agent to keep working on stop, idle, and task-completed
+    // events. Use the ordinary launch-error status there to avoid retry loops.
     match agent {
         Agent::Claude => matches!(
             executable::snake_case(event).as_str(),
@@ -407,11 +526,7 @@ fn blocking(agent: Agent, event: &str) -> bool {
                 | "user_prompt_submit"
                 | "user_prompt_expansion"
                 | "pre_skill_shell_command"
-                | "stop"
-                | "subagent_stop"
-                | "teammate_idle"
                 | "task_created"
-                | "task_completed"
                 | "config_change"
                 | "post_tool_batch"
                 | "pre_compact"
@@ -423,12 +538,7 @@ fn blocking(agent: Agent, event: &str) -> bool {
         ),
         Agent::Codex => matches!(
             event,
-            "PreToolUse"
-                | "PermissionRequest"
-                | "PostToolUse"
-                | "UserPromptSubmit"
-                | "Stop"
-                | "SubagentStop"
+            "PreToolUse" | "PermissionRequest" | "PostToolUse" | "UserPromptSubmit"
         ),
     }
 }

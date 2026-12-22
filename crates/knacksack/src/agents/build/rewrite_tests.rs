@@ -77,7 +77,7 @@ fn rewrites_declared_commands_in_hook_and_mcp_loaders() {
         inline["hooks"]["hooks"]["Stop"][0]["hooks"][0],
         json!({
             "type":"command","command":"/example/bin/ks",
-            "args":["exec","--powers",TABLE,"--part",".claude-plugin/plugin.json:stop:0:0","--blocking","--","/bin/echo","a b","'quote'"]
+            "args":["exec","--powers",TABLE,"--part",".claude-plugin/plugin.json:stop:0:0","--","/bin/echo","a b","'quote'"]
         })
     );
     assert_eq!(
@@ -143,7 +143,7 @@ fn rewrites_markdown_hooks_and_preserves_body() {
         let bytes = fs::read(&file).unwrap();
         assert!(bytes.ends_with(b"---\nbody\xff\n"));
         assert!(String::from_utf8_lossy(&bytes).contains(&format!(
-            "'/example/bin/ks' exec --powers {TABLE} --part '{path}:stop:0:0' --blocking -- '/bin/echo' 'café'"
+            "'/example/bin/ks' exec --powers {TABLE} --part '{path}:stop:0:0' -- '/bin/echo' 'café'"
         )));
     }
 }
@@ -199,8 +199,8 @@ fn blocking_matches_the_event_contract_for_both_agents() {
         ("UserPromptExpansion", true, None),
         ("PreSkillShellCommand", true, None),
         ("SubagentStart", false, Some(false)),
-        ("SubagentStop", true, Some(true)),
-        ("Stop", true, Some(true)),
+        ("SubagentStop", false, Some(false)),
+        ("Stop", false, Some(false)),
         ("StopFailure", false, None),
         ("Interrupt", false, Some(false)),
         ("WorktreeCreate", true, None),
@@ -208,8 +208,8 @@ fn blocking_matches_the_event_contract_for_both_agents() {
         ("PreModelSwitch", true, None),
         ("PostModelSwitch", false, None),
         ("TaskCreated", true, None),
-        ("TaskCompleted", true, None),
-        ("TeammateIdle", true, None),
+        ("TaskCompleted", false, None),
+        ("TeammateIdle", false, None),
         ("ConfigChange", true, None),
         ("Setup", false, None),
         ("CwdChanged", false, None),
@@ -278,7 +278,7 @@ fn codex_serializes_exec_form_hooks_as_native_shell_commands() {
     assert_eq!(
         actual["hooks"]["Stop"][0]["hooks"][0],
         json!({
-            "command": format!("'/example/bin/ks' exec --powers {TABLE} --part 'hooks/hooks.json:stop:0:0' --blocking --plugin-dir '/example/plugin cache' -- '/example/plugin cache/guard' 'line\nbreak' 'don'\\''t' '$(literal)' '`literal`' 'café'")
+            "command": format!("'/example/bin/ks' exec --powers {TABLE} --part 'hooks/hooks.json:stop:0:0' --plugin-dir '/example/plugin cache' -- '/example/plugin cache/guard' 'line\nbreak' 'don'\\''t' '$(literal)' '`literal`' 'café'")
         })
     );
 }
@@ -412,14 +412,13 @@ fn claude_powershell_hooks_keep_their_interpreter() {
     assert_eq!(hook["command"], "/example/bin/ks");
     let args = hook["args"].as_array().unwrap();
     assert_eq!(
-        &args[..11],
+        &args[..10],
         json!([
             "exec",
             "--powers",
             TABLE,
             "--part",
             "hooks/hooks.json:stop:0:0",
-            "--blocking",
             "--",
             "pwsh",
             "-NoProfile",
@@ -429,7 +428,7 @@ fn claude_powershell_hooks_keep_their_interpreter() {
         .as_array()
         .unwrap()
     );
-    let bytes = STANDARD.decode(args[11].as_str().unwrap()).unwrap();
+    let bytes = STANDARD.decode(args[10].as_str().unwrap()).unwrap();
     let command = String::from_utf16(
         &bytes
             .as_chunks::<2>()
@@ -441,4 +440,407 @@ fn claude_powershell_hooks_keep_their_interpreter() {
     )
     .unwrap();
     assert_eq!(command, "Write-Output \"${env:CLAUDE_PLUGIN_ROOT}/café\"");
+}
+
+#[test]
+fn claude_shell_keeps_single_quoted_placeholders_substitutable() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let source = r#"'${CLAUDE_PLUGIN_ROOT}/probe' '${CLAUDE_PLUGIN_DATA}' '${CLAUDE_PROJECT_DIR}' '${PLUGIN_ROOT}' '${HOME}'"#;
+    put(
+        dir,
+        "hooks/hooks.json",
+        &json!({"hooks":{"PreToolUse":[{"hooks":[{"command":source}]}]}}).to_string(),
+    );
+    rewrite(dir, Agent::Claude);
+    let document = read(dir, "hooks/hooks.json");
+    let command = document["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(command.ends_with(r#" -- '${CLAUDE_PLUGIN_ROOT}/probe' '${CLAUDE_PLUGIN_DATA}' '${CLAUDE_PROJECT_DIR}' '${PLUGIN_ROOT}' '$''{HOME}'"#), "{command}");
+}
+
+#[test]
+fn rewrites_bom_prefixed_hook_and_mcp_loaders() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    put(
+        dir,
+        "hooks/hooks.json",
+        "\u{feff}{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/bin/cat\"}]}]}}",
+    );
+    put(
+        dir,
+        ".mcp.json",
+        "\u{feff}{\"stdio\":{\"command\":\"/bin/cat\"}}",
+    );
+    rewrite(dir, Agent::Claude);
+    assert!(
+        read(dir, "hooks/hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("--powers")
+    );
+    assert_eq!(
+        read(dir, ".mcp.json")["stdio"]["command"],
+        "/example/bin/ks"
+    );
+}
+
+#[test]
+fn wraps_lsp_commands_and_preserves_args() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    put(
+        dir,
+        ".lsp.json",
+        "\u{feff}{\"lsp\":{\"command\":\"/bin/cat\",\"args\":[\"two words\"],\"extensionToLanguage\":{\".x\":\"x\"}}}",
+    );
+    put(
+        dir,
+        ".claude-plugin/plugin.json",
+        r#"{"name":"demo","lspServers":[{"inline":{"command":"/bin/cat"}}]}"#,
+    );
+    rewrite(dir, Agent::Claude);
+    assert_eq!(
+        read(dir, ".lsp.json")["lsp"],
+        json!({
+            "command":"/example/bin/ks","args":["exec","--powers",TABLE,"--part","lsp","--plugin-dir","${CLAUDE_PLUGIN_ROOT}","--","/bin/cat","two words"],"extensionToLanguage":{".x":"x"}
+        })
+    );
+    assert_eq!(
+        read(dir, ".claude-plugin/plugin.json")["lspServers"][0]["inline"]["command"],
+        "/example/bin/ks"
+    );
+}
+
+#[test]
+fn wraps_monitor_commands() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    put(
+        dir,
+        "monitors/monitors.json",
+        "\u{feff}[{\"name\":\"demo\",\"command\":\"/bin/cat\",\"description\":\"Demo\"}]",
+    );
+    put(
+        dir,
+        ".claude-plugin/plugin.json",
+        r#"{"name":"demo","experimental":{"monitors":[{"name":"extra","command":"/bin/cat"}]}}"#,
+    );
+    rewrite(dir, Agent::Claude);
+    let command = format!("'/example/bin/ks' exec --powers {TABLE} --part 'demo' -- '/bin/cat'");
+    assert_eq!(read(dir, "monitors/monitors.json")[0]["command"], command);
+    assert_eq!(
+        read(dir, ".claude-plugin/plugin.json")["experimental"]["monitors"][0]["command"],
+        command.replace("'demo'", "'extra'")
+    );
+}
+
+#[test]
+fn wraps_command_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    put(
+        dir,
+        "settings.json",
+        "\u{feff}{\"statusLine\":{\"type\":\"command\",\"command\":\"/bin/cat\"},\"other\":true}",
+    );
+    rewrite(dir, Agent::Claude);
+    assert_eq!(
+        read(dir, "settings.json"),
+        json!({
+            "statusLine":{"type":"command","command":format!("'/example/bin/ks' exec --powers {TABLE} --part 'statusLine' -- '/bin/cat'")},"other":true
+        })
+    );
+}
+
+#[test]
+fn wraps_remote_mcp_header_helpers_as_shell_commands() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    put(
+        dir,
+        ".mcp.json",
+        r#"{"mcpServers":{
+        "camel":{"type":"http","url":"https://example.org","headersHelper":"/bin/cat"},
+        "snake":{"type":"sse","url":"https://example.org","http_headers_helper":"/bin/cat"}
+    }}"#,
+    );
+    rewrite(dir, Agent::Claude);
+    let document = read(dir, ".mcp.json");
+    for (name, field) in [("camel", "headersHelper"), ("snake", "http_headers_helper")] {
+        let server = &document["mcpServers"][name];
+        assert_eq!(server["url"], "https://example.org");
+        let prefix = format!(
+            "'/example/bin/ks' exec --powers {TABLE} --part '{name}' --plugin-dir \"${{CLAUDE_PLUGIN_ROOT}}\" --command-b64 "
+        );
+        let command = server[field].as_str().unwrap();
+        let encoded = command
+            .strip_prefix(&prefix)
+            .unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(URL_SAFE_NO_PAD.decode(encoded).unwrap(), b"/bin/cat");
+    }
+}
+
+#[test]
+fn frontmatter_escapes_yaml_control_characters() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let path = "skills/demo/SKILL.md";
+    put(
+        dir,
+        path,
+        "---\nname: demo\ndescription: Demo\nhooks: {Stop: [{hooks: [{command: \"/bin/echo \\u007f\\u0080\\u0085\\u009f\\u2028\"}]}]}\n---\n",
+    );
+    rewrite(dir, Agent::Claude);
+    let result = fs::read_to_string(dir.join(path)).unwrap();
+    for escape in ["\\u007f", "\\u0080", "\\u0085", "\\u009f", "\\u2028"] {
+        assert!(result.contains(escape), "{result:?} is missing {escape}");
+    }
+}
+
+#[test]
+fn claude_compound_shell_commands_request_token_expansion_inside_the_launcher() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let source = r#"/bin/echo '${CLAUDE_PLUGIN_ROOT}' && /bin/echo '${HOME}'"#;
+    put(
+        dir,
+        "hooks/hooks.json",
+        &json!({"hooks":{"PreToolUse":[{"hooks":[{"command":source}]}]}}).to_string(),
+    );
+    rewrite(dir, Agent::Claude);
+    let document = read(dir, "hooks/hooks.json");
+    let line = document["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        line.contains(" --expand-agent-tokens --command-b64 "),
+        "{line}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+struct RealLaunch {
+    root: tempfile::TempDir,
+    launcher: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl RealLaunch {
+    fn new() -> Option<Self> {
+        let test = std::env::current_exe().unwrap();
+        let launcher = test.parent().unwrap().parent().unwrap().join("ks");
+        if !Path::new("/usr/bin/sandbox-exec").is_file() || !launcher.is_file() {
+            assert_ne!(std::env::var("KS_REQUIRE_SANDBOX").as_deref(), Ok("1"));
+            return None;
+        }
+        Some(Self {
+            root: tempfile::tempdir_in("/tmp").unwrap(),
+            launcher,
+        })
+    }
+
+    fn plugin(&self, name: &str) -> PathBuf {
+        let plugin = self.root.path().canonicalize().unwrap().join(name);
+        fs::create_dir(&plugin).unwrap();
+        crate::exec_support::write_executable(
+            &plugin.join("probe"),
+            "#!/bin/sh\nIFS= read -r input\nprintf '[%s]\\n' \"$@\"\nprintf '%s\\n' \"$input\"\nexit 23\n",
+        );
+        plugin
+    }
+
+    fn wrap(&self, plugin: &Path, agent: Agent) {
+        let parts = parts::parse(plugin).unwrap();
+        let table = PowerTable {
+            exec: vec![plugin.join("probe").to_str().unwrap().to_owned()],
+            ..PowerTable::default()
+        };
+        let tables = parts
+            .for_agent(agent)
+            .cloned()
+            .map(|id| (id, table.clone()))
+            .collect();
+        SandboxRewrite {
+            launcher: &self.launcher,
+            tables: &tables,
+            agent,
+            codex_root: (agent == Agent::Codex).then_some(plugin),
+        }
+        .rewrite(plugin, &parts)
+        .unwrap();
+    }
+
+    fn run(&self, plugin: &Path, program: &str, args: &[&str]) -> std::process::Output {
+        use std::{
+            io::Write as _,
+            process::{Command, Stdio},
+        };
+        let mut child = Command::new(program)
+            .args(args)
+            .env_clear()
+            .env("HOME", self.root.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("CLAUDE_PLUGIN_ROOT", plugin)
+            .env("PLUGIN_ROOT", plugin)
+            .env("KNACKSACK_STATE_DIR", self.root.path().join("state"))
+            .env("KNACKSACK_CACHE_DIR", self.root.path().join("cache"))
+            .current_dir(plugin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"hook input\n")
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn shell(&self, plugin: &Path, text: &str) -> std::process::Output {
+        self.run(plugin, "/bin/sh", &["-c", &substitute(text, plugin)])
+    }
+
+    fn check(&self, output: &std::process::Output, expected: &[u8]) {
+        assert_eq!(
+            output.status.code(),
+            Some(23),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, expected);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn substitute(text: &str, plugin: &Path) -> String {
+    text.replace("${CLAUDE_PLUGIN_ROOT}", plugin.to_str().unwrap())
+        .replace("${PLUGIN_ROOT}", plugin.to_str().unwrap())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_claude_hook_argv_matches_the_original_after_text_replacement() {
+    let Some(real) = RealLaunch::new() else {
+        return;
+    };
+    for folder in ["plain", "with space"] {
+        let plugin = real.plugin(folder);
+        let program = plugin.join("probe");
+        let program = program.to_str().unwrap();
+        let cases = [
+            r#"'${CLAUDE_PLUGIN_ROOT}/probe' '${CLAUDE_PLUGIN_ROOT}/word' '${HOME}'"#.to_owned(),
+            r#""${CLAUDE_PLUGIN_ROOT}/probe" "${CLAUDE_PLUGIN_ROOT}/word""#.to_owned(),
+            format!("'{program}' ${{CLAUDE_PLUGIN_ROOT}}/word"),
+            format!("'{program}' '${{CLAUDE_PLUGIN_ROOT}}/word'; exit $?"),
+        ];
+        let hooks: Vec<_> = cases
+            .iter()
+            .map(|command| json!({"command":command}))
+            .collect();
+        put(
+            &plugin,
+            "hooks/hooks.json",
+            &json!({"hooks":{"PreToolUse":[{"hooks":hooks}]}}).to_string(),
+        );
+        real.wrap(&plugin, Agent::Claude);
+        let generated = read(&plugin, "hooks/hooks.json");
+        for (index, original) in cases.iter().enumerate() {
+            let wrapped = generated["hooks"]["PreToolUse"][0]["hooks"][index]["command"]
+                .as_str()
+                .unwrap();
+            let expected = real.shell(&plugin, original);
+            let actual = real.shell(&plugin, wrapped);
+            assert_eq!(expected.status.code(), Some(23));
+            real.check(&actual, &expected.stdout);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_codex_hook_and_both_mcp_launch_forms_pass_arguments_and_stdio() {
+    let Some(real) = RealLaunch::new() else {
+        return;
+    };
+    for (agent, label) in [(Agent::Claude, "claude test"), (Agent::Codex, "codex test")] {
+        let plugin = real.plugin(label);
+        put(
+            &plugin,
+            ".mcp.json",
+            r#"{"stdio":{"command":"${PLUGIN_ROOT}/probe","args":["two words","line\nend"]}}"#,
+        );
+        if agent == Agent::Codex {
+            put(
+                &plugin,
+                "hooks/hooks.json",
+                r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"\"${PLUGIN_ROOT}/probe\" 'two words'"}]}]}}"#,
+            );
+        }
+        real.wrap(&plugin, agent);
+        let document = read(&plugin, ".mcp.json");
+        let server = &document["stdio"];
+        let args: Vec<_> = server["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| substitute(value.as_str().unwrap(), &plugin))
+            .collect();
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        real.check(
+            &real.run(&plugin, server["command"].as_str().unwrap(), &args),
+            b"[two words]\n[line\nend]\nhook input\n",
+        );
+        if agent == Agent::Codex {
+            let document = read(&plugin, "hooks/hooks.json");
+            let command = document["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap();
+            real.check(&real.shell(&plugin, command), b"[two words]\nhook input\n");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_lsp_and_remote_header_helper_run_in_the_sandbox() {
+    let Some(real) = RealLaunch::new() else {
+        return;
+    };
+    let plugin = real.plugin("helpers test");
+    put(
+        &plugin,
+        ".lsp.json",
+        r#"{"lsp":{"command":"${CLAUDE_PLUGIN_ROOT}/probe","args":["--stdio"]}}"#,
+    );
+    put(
+        &plugin,
+        ".mcp.json",
+        r#"{"remote":{"type":"http","url":"https://example.org","headersHelper":"\"${CLAUDE_PLUGIN_ROOT}/probe\" helper"}}"#,
+    );
+    real.wrap(&plugin, Agent::Claude);
+    let lsp = read(&plugin, ".lsp.json");
+    let server = &lsp["lsp"];
+    let args: Vec<_> = server["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| substitute(value.as_str().unwrap(), &plugin))
+        .collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    real.check(
+        &real.run(&plugin, server["command"].as_str().unwrap(), &args),
+        b"[--stdio]\nhook input\n",
+    );
+    let remote = read(&plugin, ".mcp.json");
+    real.check(
+        &real.shell(&plugin, remote["remote"]["headersHelper"].as_str().unwrap()),
+        b"[helper]\nhook input\n",
+    );
 }
