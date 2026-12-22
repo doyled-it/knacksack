@@ -79,9 +79,11 @@ user to manage.
 
 Doctor checks that a recorded sandbox launcher link exists and resolves to the
 running binary. It accepts either executable name, `ks` or `knacksack`, from
-the same installation directory. Doctor warns about missing links, dangling
-links, and other mismatches. With `--fix`, it repairs missing and dangling
-links. Doctor also compares generated commands with the wrappers derived
+the same installation directory. With wrapped packages present, missing or
+dangling launcher links cause doctor to exit 1. Use `ks sync` to restore the
+link or `ks doctor --fix` to repair it. If that repair fails, doctor exits 1.
+A link to a different binary produces a warning. Doctor also compares
+generated commands with the wrappers derived
 from the locked source tree and names the affected package and parts. Before
 reporting a missing wrapper, doctor checks that sandboxing is enabled for the
 scope and that the launcher can start a sandbox in the current environment.

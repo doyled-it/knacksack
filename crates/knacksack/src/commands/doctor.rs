@@ -173,7 +173,7 @@ fn check(
         if scoped.repair_launcher
             && let Err(error) = crate::doctor::repair_launcher(doctor, session)
         {
-            failures.push(Finding::warning(
+            failures.push(Finding::failure(
                 "sandbox_launcher_repair_failed",
                 Some(&session.scope),
                 error,

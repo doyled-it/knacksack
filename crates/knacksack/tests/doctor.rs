@@ -46,6 +46,21 @@ fn healthy_doctor_json_is_one_document() {
 }
 
 #[test]
+fn doctor_ignores_a_missing_launcher_without_wrapped_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    fs::create_dir_all(root.join("state/bin")).unwrap();
+    let result = command(root)
+        .args(["doctor", "--offline", "--json", "--fix"])
+        .assert()
+        .success();
+    let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(value, serde_json::json!({"status":"ok","findings":[]}));
+    assert!(!root.join("state/bin/ks").exists());
+}
+
+#[test]
 fn doctor_json_reports_partial_temp_usage_and_recent_denials() {
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -506,7 +521,7 @@ esac
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
-    fn doctor_warns_about_launchers_and_repairs_only_missing_or_dangling_links() {
+    fn doctor_reports_broken_launchers_and_repairs_only_missing_or_dangling_links() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
@@ -514,48 +529,56 @@ esac
             return;
         }
         let link = root.join("state/bin/ks");
-        let doctor = |fix| {
+        let doctor = |fix, exit_code: i32| {
             let mut cmd = command(root);
             cmd.args(["doctor", "--offline", "--json"]);
             if fix {
                 cmd.arg("--fix");
             }
-            let result = cmd.assert().success();
+            let result = cmd.assert().code(exit_code);
             serde_json::from_slice::<serde_json::Value>(&result.get_output().stdout).unwrap()
         };
         fs::remove_file(&link).unwrap();
-        let report = doctor(false);
+        let report = doctor(false, 1);
         let finding = &report["findings"][0];
-        assert_eq!(report["status"], "ok");
+        assert_eq!(report["status"], "problems");
         assert_eq!(finding["id"], "sandbox_launcher");
-        assert_eq!(finding["severity"], "warning");
+        assert_eq!(finding["severity"], "problem");
         assert_eq!(finding["agent"], serde_json::Value::Null);
         assert_eq!(finding["fix"], serde_json::json!(["run `ks sync`"]));
-        doctor(true);
+        doctor(true, 0);
         assert!(link.is_file());
 
         fs::remove_file(&link).unwrap();
         symlink(root.join("gone"), &link).unwrap();
-        doctor(true);
+        let dangling = doctor(false, 1);
+        assert_eq!(dangling["findings"][0]["id"], "sandbox_launcher");
+        assert_eq!(dangling["findings"][0]["severity"], "problem");
+        assert_eq!(
+            dangling["findings"][0]["fix"],
+            serde_json::json!(["run `ks sync`"])
+        );
+        doctor(true, 0);
         assert!(link.is_file());
 
         fs::remove_file(&link).unwrap();
         symlink("/usr/bin/true", &link).unwrap();
         let inode = fs::symlink_metadata(&link).unwrap().ino();
-        let report = doctor(true);
+        let report = doctor(true, 0);
         assert_eq!(report["findings"][0]["id"], "sandbox_launcher");
+        assert_eq!(report["findings"][0]["severity"], "warning");
         assert_eq!(fs::read_link(&link).unwrap(), Path::new("/usr/bin/true"));
         assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), inode);
 
         fs::remove_file(&link).unwrap();
         fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
-        let failure = doctor(true);
+        let failure = doctor(true, 1);
         let findings = failure["findings"].as_array().unwrap();
         let repair = findings
             .iter()
             .find(|finding| finding["id"] == "sandbox_launcher_repair_failed")
             .unwrap();
-        assert_eq!(repair["severity"], "warning");
+        assert_eq!(repair["severity"], "problem");
         assert_eq!(repair["agent"], serde_json::Value::Null);
         assert!(!link.exists());
     }
