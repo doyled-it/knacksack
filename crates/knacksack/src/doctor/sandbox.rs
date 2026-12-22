@@ -379,10 +379,10 @@ impl TempScan {
         let Ok(metadata) = path.symlink_metadata() else {
             return;
         };
-        if metadata.is_file() || metadata.is_dir() {
-            if let Ok(modified) = metadata.modified() {
-                *newest = (*newest).max(Some(modified));
-            }
+        if (metadata.is_file() || metadata.is_dir())
+            && let Ok(modified) = metadata.modified()
+        {
+            *newest = (*newest).max(Some(modified));
         }
         if metadata.is_file() {
             self.usage.bytes = self.usage.bytes.saturating_add(metadata.len());

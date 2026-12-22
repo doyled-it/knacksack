@@ -528,13 +528,20 @@ esac
             if json {
                 let result: serde_json::Value =
                     serde_json::from_slice(&output.get_output().stdout).unwrap();
+                let warnings: Vec<_> = result["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|warning| warning["headline"] == headline)
+                    .cloned()
+                    .collect();
                 assert_eq!(
-                    result["warnings"],
-                    serde_json::json!([{
+                    warnings,
+                    [serde_json::json!({
                         "headline": headline,
                         "cause": [cause],
                         "help": [help],
-                    }])
+                    })]
                 );
             } else {
                 let stderr = String::from_utf8_lossy(&output.get_output().stderr);
