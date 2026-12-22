@@ -565,6 +565,7 @@ fn developer_tools_select_the_first_usable_root() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn macos_runtime_helpers_use_exact_exec_and_config_rules() {
     const APP: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/Resources/Python.app/Contents/MacOS/Python";
     const RESOURCES: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/Resources";
