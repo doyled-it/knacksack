@@ -50,13 +50,13 @@ error and at least 10 rows when the prompt opens.
 
 ## Registry settings
 
-`ks search`, `ks info`, `ks publish`, `ks yank` and `ks unyank` talk to a registry. Override its settings in `registry.toml` in the config folder. On macOS and Linux `ks` refuses a `registry.toml` that other users can write to. Unknown keys are an error, and the file may not be larger than 64 KiB.
+`ks search`, `ks info`, `ks publish`, `ks yank` and `ks unyank` talk to a registry. Override its settings in `registry.toml` in the config folder. On macOS and Linux the file and its directory must be owned by the current user or root, with group and world write permissions disabled. Unknown keys are an error, and the file may not be larger than 64 KiB.
 
 | Key | Meaning |
 | --- | --- |
 | `url` | The registry's address. |
 | `root_keys` | The root keys you trust: an array of tables, each with `key_id` and `public` (base64). Every record the client reads is verified against them. |
-| `oidc_audience` | The audience for GitHub sign-in when publishing. The production audience is `knacksack-registry`. |
+| `oidc_audience` | The audience for GitHub sign-in when publishing. The built-in URL uses `knacksack-registry` by default. A different URL needs its own audience. |
 | `oauth_client_id` | The OAuth app used for device sign-in. Optional. |
 | `cooling_days` | How many days a new registry package must wait before a short name can select it. Defaults to 0. |
 
@@ -69,23 +69,24 @@ error and at least 10 rows when the prompt opens.
 
 ### Built-in registry pins
 
-Release builds embed the production index URL, trusted root public keys, and
+The client supports a built-in registry URL, trusted root public keys, and
 sign-in defaults. For each setting, the environment takes precedence over
 `registry.toml`, which takes precedence over the built-in value. A file that
 sets only `cooling_days` keeps all the built-in values. Omit `root_keys` to
 inherit the built-in roots, or provide a replacement list. An empty file list
 is refused when built-in roots are available.
 
-Write commands require replacement roots when an override changes the URL.
-Set `KNACKSACK_REGISTRY_ROOT_KEYS` alongside an environment URL override. For
-a file URL override, supply roots in the file or the environment. Changing the
-URL drops sign-in settings inherited from the previous registry. A file that
-specifies its own URL and roots can also specify sign-in settings for that URL.
+Write commands require roots for the selected URL. Set
+`KNACKSACK_REGISTRY_ROOT_KEYS` alongside an environment URL override to a
+different registry. For a file URL override, supply roots in the file or the
+environment. An empty environment root list disables registry access.
 
-Before building a tagged release, `scripts/check-pinned-roots.sh` checks for
-an HTTPS production hostname, at least two 32-byte base64 public keys with
-unique, nonempty IDs, and the production audience. It also rejects any ID or
-public key listed in the optional `KS_FORBIDDEN_KEYS` environment variable.
+Sign-in settings in the file apply to its configured URL even when the
+environment supplies the corresponding roots. If the environment changes that
+URL, the file's sign-in settings are dropped. The built-in sign-in defaults
+apply only to the built-in URL. For a different URL, set its OIDC audience in
+the file or through `KNACKSACK_REGISTRY_OIDC_AUDIENCE` before using Actions
+sign-in. Empty environment sign-in values leave the lower-priority setting in effect.
 
 ## Exit codes
 
