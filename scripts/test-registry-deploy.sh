@@ -69,10 +69,21 @@ if [ "${1-}" = -C ]; then
     shift 2
 fi
 case "$*" in
-    'status --porcelain') printf '%s' "${DIRTY_TREE:-}" ;;
+    'status --porcelain --untracked-files=normal') printf '%s' "${DIRTY_TREE:-}" ;;
+    'status --porcelain') : ;;
     'branch --show-current') printf '%s' "${TEST_BRANCH:-test-branch}" ;;
     'branch -r --contains HEAD') [ "${UNPUSHED:-0}" = 1 ] || echo origin/test-branch ;;
-    'rev-parse HEAD') echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    'rev-parse HEAD')
+        if [ -f "${CHANGE_CHECKOUT:-/dev/null}" ]; then
+            echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        else
+            echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        fi
+        ;;
+    'ls-remote origin refs/heads/main')
+        [ "${REMOTE_ERROR:-0}" = 0 ] || exit 2
+        printf '%s\trefs/heads/main\n' "${REMOTE_MAIN:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
+        ;;
     'rev-parse --is-inside-work-tree')
         if [ "$(pwd -P)" = "${BACKUP_TEST_DEST:-}" ]; then
             # The suite must keep even successful backup fixtures inside scratch.
@@ -142,6 +153,7 @@ case "$1" in
 esac
 case "${1#https://*/}" in
     v1/health)
+        if [ -n "${CHANGE_CHECKOUT:-}" ]; then : > "$CHANGE_CHECKOUT"; fi
         code=200
         case "${HEALTH:-healthy}" in
             unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
@@ -296,8 +308,9 @@ deploy_cases() {
 production
 EOF_INPUT
     reject 'type staging to continue' sh "$deploy" staging --yes < /dev/null
+    grep -F 'Registry health check passed.' result
     no_deploy
-    test ! -s "$CURL_LOG"
+    test -s "$CURL_LOG"
 
     printf 'staging\n' | HEALTH=frozen reject 'writer is frozen' sh "$deploy" staging --yes
     printf 'staging\n' | HEALTH=recent reject 'hourly job failed' sh "$deploy" staging --yes
@@ -312,6 +325,38 @@ EOF_INPUT
     reject 'production requires main' sh "$deploy" production
     UNPUSHED=1 reject 'HEAD is not on a remote' sh "$deploy" staging
     test ! -s "$WRANGLER_LOG"
+
+    clear_logs
+    KS_GIT="$scratch/bin/git" TEST_BRANCH=main REMOTE_MAIN=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+        reject 'HEAD does not match origin main' sh "$deploy" production --yes --skip-staging-gate
+    TEST_BRANCH=main REMOTE_ERROR=1 reject 'Could not read origin main' \
+        sh "$deploy" production --yes --skip-staging-gate
+    test ! -s "$WRANGLER_LOG"
+
+    CHANGE_CHECKOUT="$scratch/changed-after-health" reject 'Git checkout changed' \
+        sh "$deploy" staging --yes < /dev/null
+    no_deploy
+    test -f "$scratch/changed-after-health"
+
+    clear_logs
+    HEALTH=frozen reject 'recover staging to continue' sh "$deploy" staging --yes --recover < /dev/null
+    grep -F 'skipping the health gate for recovery' result
+    printf 'staging\n' | reject 'recover staging to continue' sh "$deploy" staging --yes --recover
+    no_deploy
+    test ! -s "$CURL_LOG"
+
+    printf 'recover staging\n' | HEALTH=frozen sh "$deploy" staging --yes --recover > result 2>&1
+    grep -x 'deploy --env staging' "$WRANGLER_LOG"
+    test ! -s "$CURL_LOG"
+
+    clear_logs
+    DIRTY_TREE='?? changed' reject 'Git tree is dirty' sh "$deploy" staging --yes --recover
+    reject 'requires main' sh "$deploy" production --yes --recover
+    TEST_BRANCH=main reject 'KS_STAGING_PROVEN' sh "$deploy" production --yes --recover
+    TEST_BRANCH=main REMOTE_MAIN=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+        reject 'HEAD does not match origin main' sh "$deploy" production --yes --recover --skip-staging-gate
+    reject 'Usage:' sh "$deploy" staging --yes --first --recover
+    no_deploy
 
     printf 'production\n' | TEST_BRANCH=main reject 'KS_STAGING_PROVEN' sh "$deploy" production --yes
     printf 'production\n' | TEST_BRANCH=main KS_STAGING_PROVEN=wrong \
@@ -398,9 +443,19 @@ publish_keys_cases() {
     grep -E '^r2 object put knacksack-registry-staging/v1/keys.json --file .*/keys.json --content-type application/json --remote --env staging$' "$WRANGLER_LOG"
 
     clear_logs
-    printf 'production\n' | KS_REGISTRY_ROOT_KEYS='primary:production-root secondary:production-root' LIVE_KEYS=unreachable sh "$publish" production "$candidate" --yes > result 2>&1
+    KS_REGISTRY_ROOT_KEYS='primary:production-root secondary:production-root' LIVE_KEYS=unreachable \
+        reject 'requires --live-list-unreachable' sh "$publish" production "$candidate" --yes < /dev/null
+    test ! -s "$WRANGLER_LOG"
+    KS_REGISTRY_ROOT_KEYS='primary:production-root secondary:production-root' LIVE_KEYS=unreachable \
+        reject 'type production to continue' \
+        sh "$publish" production "$candidate" --yes --live-list-unreachable < /dev/null
+    grep -F 'warning: live keys.json is unreachable' result
+    test ! -s "$WRANGLER_LOG"
+    printf 'production\n' | KS_REGISTRY_ROOT_KEYS='primary:production-root secondary:production-root' LIVE_KEYS=unreachable \
+        sh "$publish" production "$candidate" --yes --live-list-unreachable > result 2>&1
     grep -F 'warning: live keys.json is unreachable' result
     grep -F 'r2 object put knacksack-registry-production/v1/keys.json' "$WRANGLER_LOG"
+
 }
 
 publish_keys_cases

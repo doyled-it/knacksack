@@ -5,7 +5,7 @@ set -eu
 . "$(dirname -- "$0")/common.sh"
 
 usage() {
-    fail 'Usage: publish-keys.sh <staging|production> <keys.json> [--yes]'
+    fail 'Usage: publish-keys.sh <staging|production> <keys.json> [--yes] [--live-list-unreachable]'
 }
 
 environment=${1-}
@@ -13,11 +13,18 @@ check_environment
 input=${2-}
 [ -n "$input" ] || usage
 shift 2
-case "${1-}:$#" in
-    :0) yes=false ;;
-    --yes:1) yes=true ;;
-    *) usage ;;
-esac
+yes=false
+live_list_unreachable=false
+for option do
+    case "$option" in
+        --yes) [ "$yes" = false ] || usage; yes=true ;;
+        --live-list-unreachable)
+            [ "$live_list_unreachable" = false ] || usage
+            live_list_unreachable=true
+            ;;
+        *) usage ;;
+    esac
+done
 
 bind_registry_host
 
@@ -67,20 +74,21 @@ candidate_serial=$(serial "$candidate") || fail 'Could not read the verified key
 origin=$(registry_origin)
 bucket=$(registry_bucket) || fail "Could not read the INDEX bucket for $environment."
 printf 'Publish keys serial %s to %s/v1/keys.json for %s.\n' "$candidate_serial" "$bucket" "$environment"
-if [ "$yes" = true ]; then
-    require_tool wrangler "$wrangler_bin"
-    confirm_environment
-fi
-
-if code=$(registry_curl -fsS -o "$run/live.json" -w '%{http_code}' "$origin/v1/keys.json"); then
+if code=$(registry_curl -fsS -H 'Cache-Control: no-cache' -o "$run/live.json" -w '%{http_code}' "$origin/v1/keys.json"); then
     [ "$code" = 200 ] || fail "Live keys.json responded with HTTP $code."
     live_serial=$(serial "$run/live.json") || fail 'Could not read the live keys serial.'
     [ "$candidate_serial" -gt "$live_serial" ] ||
         fail "Candidate serial $candidate_serial must be higher than live serial $live_serial."
+    printf 'Candidate serial exceeds live serial %s.\n' "$live_serial"
 else
     case "$code" in
         404) echo 'Live keys.json is absent.' ;;
-        000) echo 'warning: live keys.json is unreachable. Confirm the serial from deployment records.' >&2 ;;
+        000)
+            if [ "$yes" = true ] && [ "$live_list_unreachable" = false ]; then
+                fail 'Uploading without reachability requires --live-list-unreachable. Confirm the serial from deployment records.'
+            fi
+            echo 'warning: live keys.json is unreachable. Confirm the serial from deployment records.' >&2
+            ;;
         *) fail "Live keys.json responded with HTTP $code." ;;
     esac
 fi
@@ -89,5 +97,7 @@ if [ "$yes" = false ]; then
     echo 'Plan only. Use --yes and type the environment name to upload.'
     exit 0
 fi
+require_tool wrangler "$wrangler_bin"
+confirm_environment
 wrangler r2 object put "$bucket/v1/keys.json" --file "$candidate" \
     --content-type application/json --remote --env "$environment"

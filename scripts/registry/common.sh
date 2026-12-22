@@ -44,9 +44,10 @@ require_tool() {
 }
 
 confirm_environment() {
-    printf 'Type %s to continue: ' "$environment" >&2
-    IFS= read -r confirmation && [ "$confirmation" = "$environment" ] ||
-        fail "Confirmation failed: type $environment to continue."
+    expected_phrase=${1:-$environment}
+    printf 'Type %s to continue: ' "$expected_phrase" >&2
+    IFS= read -r confirmation && [ "$confirmation" = "$expected_phrase" ] ||
+        fail "Confirmation failed: type $expected_phrase to continue."
 }
 
 wrangler() (
