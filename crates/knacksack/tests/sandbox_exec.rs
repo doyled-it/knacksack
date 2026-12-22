@@ -73,39 +73,28 @@ fn missing_program_diagnostic_uses_the_part_identifier() {
 }
 
 #[test]
-fn powers_must_be_canonical_and_net_requires_a_backend() {
+fn powers_must_be_canonical() {
     let scratch = tempfile::tempdir().unwrap();
-    for (table, cause) in [
-        (
-            PowerTable {
-                exec: vec!["sh".into(), "bash".into()],
-                ..PowerTable::default()
-            },
+    let table = PowerTable {
+        exec: vec!["sh".into(), "bash".into()],
+        ..PowerTable::default()
+    };
+    isolated(cargo_bin_cmd!("ks"), &scratch)
+        .args([
+            "exec",
+            "--powers",
+            &powers(&table),
+            "--part",
+            PART,
+            "--",
+            "sh",
+        ])
+        .assert()
+        .code(126)
+        .stdout("")
+        .stderr(failure(
             "powers exec must be sorted by UTF-8 bytes without duplicates",
-        ),
-        (
-            PowerTable {
-                net: vec!["example.org".into()],
-                ..PowerTable::default()
-            },
-            "net hosts are not supported by this build yet",
-        ),
-    ] {
-        isolated(cargo_bin_cmd!("ks"), &scratch)
-            .args([
-                "exec",
-                "--powers",
-                &powers(&table),
-                "--part",
-                PART,
-                "--",
-                "sh",
-            ])
-            .assert()
-            .code(126)
-            .stdout("")
-            .stderr(failure(cause));
-    }
+        ));
     assert!(!scratch.path().join("state").exists());
 }
 
@@ -488,6 +477,203 @@ mod macos {
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn proxy_allows_the_declared_port_and_logs_the_other_port() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            time::Duration,
+        };
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
+        let allowed_addr = allowed.local_addr().unwrap();
+        let blocked_addr = blocked.local_addr().unwrap();
+        blocked.set_nonblocking(true).unwrap();
+        let table = PowerTable {
+            env: vec!["NO_PROXY".into(), "no_proxy".into()],
+            net: vec![allowed_addr.to_string()],
+            ..PowerTable::default()
+        };
+        let origin = allowed.try_clone().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut connection, _) = origin.accept().unwrap();
+            connection
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = String::new();
+            BufReader::new(&connection).read_line(&mut request).unwrap();
+            assert_eq!(request, "GET / HTTP/1.1\r\n");
+            connection
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nhello\n")
+                .unwrap();
+        });
+        let curl = |address| {
+            let mut command = fixture.exec(&table);
+            command
+                .env("NO_PROXY", "*")
+                .env("no_proxy", "*")
+                .args(["--", "/usr/bin/curl", "--max-time", "5", "-sS"])
+                .arg(format!("http://{address}/"));
+            command
+        };
+        curl(allowed_addr)
+            .assert()
+            .success()
+            .stdout("hello\n")
+            .stderr("");
+        curl(blocked_addr)
+            .assert()
+            .success()
+            .stdout(format!("knacksack: blocked connection to {blocked_addr}. {PART} does not declare this host in net."))
+            .stderr("");
+        server.join().unwrap();
+        curl(allowed_addr).args(["--noproxy", "*"]).assert().code(7);
+        allowed.set_nonblocking(true).unwrap();
+        for listener in [allowed, blocked] {
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+        let entries =
+            fs::read_to_string(fixture.scratch.path().join("state/sandbox/denials.jsonl")).unwrap();
+        assert_eq!(entries.lines().count(), 1);
+        let denial: serde_json::Value = serde_json::from_str(&entries).unwrap();
+        assert_eq!(denial["part"], PART);
+        assert_eq!(denial["host"], "127.0.0.1");
+        assert_eq!(denial["port"], blocked_addr.port());
+    }
+
+    #[test]
+    fn supervisor_passes_stdin_and_child_exit_code() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let table = PowerTable {
+            net: vec!["example.org".into()],
+            ..PowerTable::default()
+        };
+        fixture
+            .shell(r#"IFS= read -r line; printf '%s' "$line"; exit 7"#, &table)
+            .write_stdin("text through the pipe\n")
+            .assert()
+            .code(7)
+            .stdout("text through the pipe")
+            .stderr("");
+    }
+
+    #[test]
+    fn supervisor_authenticates_and_forwards_sigterm_to_the_child() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpStream,
+            process::{Command as ProcessCommand, Stdio},
+            time::{Duration, Instant},
+        };
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let table = PowerTable {
+            net: vec!["example.org".into()],
+            ..PowerTable::default()
+        };
+        let mut child = ProcessCommand::new(env!("CARGO_BIN_EXE_ks"))
+            .env_clear()
+            .env("HOME", fixture.scratch.path())
+            .env("KNACKSACK_STATE_DIR", fixture.scratch.path().join("state"))
+            .env("KNACKSACK_CACHE_DIR", fixture.scratch.path().join("cache"))
+            .current_dir(&fixture.plugin)
+            .args([
+                "exec",
+                "--part",
+                PART,
+                "--powers",
+                &powers(&table),
+                "--",
+                "/bin/sh",
+                "-c",
+                r#"printf '%s\n' "${HTTP_PROXY##*@}"; IFS= read -r line"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut address = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        assert!(!address.is_empty(), "sandboxed child did not start");
+        let mut stream = TcpStream::connect(address.trim()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .write_all(b"CONNECT example.org:443 HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let mut status = String::new();
+        BufReader::new(stream).read_line(&mut status).unwrap();
+        assert!(status.starts_with("HTTP/1.1 407 "), "{status}");
+        assert!(
+            ProcessCommand::new("/bin/kill")
+                .env_clear()
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(143));
+                break;
+            }
+            if Instant::now() >= until {
+                drop(child.stdin.take());
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("supervisor did not exit after SIGTERM");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(TcpStream::connect(address.trim()).is_err());
+    }
+
+    #[test]
+    fn part_without_net_keeps_the_original_pid_and_parent() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_ks"))
+            .env_clear()
+            .env("HOME", fixture.scratch.path())
+            .env("KNACKSACK_STATE_DIR", fixture.scratch.path().join("state"))
+            .env("KNACKSACK_CACHE_DIR", fixture.scratch.path().join("cache"))
+            .current_dir(&fixture.plugin)
+            .args([
+                "exec",
+                "--part",
+                PART,
+                "--powers",
+                &powers(&PowerTable::default()),
+                "--",
+                "/bin/sh",
+                "-c",
+                r#"printf '%s %s' "$$" "$PPID""#,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            output.stdout,
+            format!("{pid} {}", std::process::id()).into_bytes()
         );
     }
 

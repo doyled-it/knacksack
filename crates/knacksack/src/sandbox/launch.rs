@@ -1,4 +1,4 @@
-use std::{convert::Infallible, ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::PathBuf};
 
 use base64::{
     Engine,
@@ -9,8 +9,9 @@ use crate::powers::PowerTable;
 
 use super::command::decode_command;
 
-/// Run the part in place. Only failures before exec can use the blocking
-/// exit status. The OS launcher reports later failures itself, for example
+/// Run the part in place or supervise it when it uses the network. Only failures
+/// before starting the launcher can use the blocking exit status. The OS
+/// launcher reports later failures itself, for example
 /// exit 71 if the calling agent is sandboxed. Sync and doctor probes are planned.
 ///
 /// Per-part temporary directories persist. Seatbelt may deny fstat on inherited
@@ -22,16 +23,13 @@ pub(crate) fn start(
     command: Option<&str>,
     argv: Vec<OsString>,
     plugin_dir: Option<PathBuf>,
-) -> Result<Infallible, String> {
+) -> Result<i32, String> {
     let bytes = URL_SAFE_NO_PAD
         .decode(powers)
         .or_else(|_| URL_SAFE.decode(powers))
         .map_err(|_| "invalid powers encoding")?;
     let table: PowerTable = serde_json::from_slice(&bytes).map_err(|_| "invalid powers JSON")?;
     table.check_shape()?;
-    if !table.net.is_empty() {
-        return Err("net hosts are not supported by this build yet".into());
-    }
     let shell = command.map(decode_command).transpose()?;
     #[cfg(target_os = "macos")]
     {
@@ -47,20 +45,26 @@ pub(crate) fn start(
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{
-        convert::Infallible,
         env,
         ffi::{OsStr, OsString},
         fs::{self, DirBuilder, File},
         io::{self, BufRead, BufReader, Read},
         os::unix::{
             fs::{DirBuilderExt, PermissionsExt},
-            process::CommandExt,
+            process::{CommandExt, ExitStatusExt},
         },
         path::{Component, Path, PathBuf},
-        process::Command,
+        process::{Child, Command, Stdio},
+        sync::{Condvar, Mutex},
+        thread,
+        time::Duration,
     };
 
     use sha2::{Digest, Sha256};
+    use signal_hook::{
+        consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM},
+        iterator::Signals,
+    };
 
     use crate::{
         agents::state::{StateEnv, state_dir},
@@ -69,8 +73,10 @@ mod macos {
 
     use super::super::{
         command::{first_program, shebang_chain},
-        env::{filter_env, tmpdir_override},
+        env::{REMOVE_WITH_PROXY, filter_env, proxy_env, tmpdir_override},
+        hosts::Allowlist,
         policy::{Context, Policy, PolicyError, Resolver, can_infer_shebang, write_paths},
+        proxy::{Proxy, Upstreams},
         seatbelt::{SANDBOX_EXEC, profile, sandbox_exec_args},
     };
 
@@ -80,7 +86,7 @@ mod macos {
         shell: Option<String>,
         mut argv: Vec<OsString>,
         plugin_dir: Option<PathBuf>,
-    ) -> Result<Infallible, String> {
+    ) -> Result<i32, String> {
         if !Path::new(SANDBOX_EXEC).is_file() {
             return Err("macOS sandbox launcher is unavailable".into());
         }
@@ -170,13 +176,103 @@ mod macos {
         argv[0] = original.into_os_string();
         let policy = Policy::resolve(table, &program, &context, &resolver, extra_exec)
             .map_err(policy_error)?;
-        let args = sandbox_exec_args(&profile(&policy, None), &argv);
-        let error = Command::new(SANDBOX_EXEC)
-            .args(args)
-            .env_clear()
-            .envs(child_env)
-            .exec();
-        Err(format!("cannot run the macOS sandbox launcher: {error}"))
+        let mut command = Command::new(SANDBOX_EXEC);
+        command.env_clear().envs(child_env);
+        if table.net.is_empty() {
+            let error = command
+                .args(sandbox_exec_args(&profile(&policy, None), &argv))
+                .exec();
+            return Err(format!("cannot run the macOS sandbox launcher: {error}"));
+        }
+
+        let upstream = Upstreams::from_vars(|name| env::var(name).ok());
+        let allowlist = Allowlist::new(&table.net)?;
+        let proxy = Proxy::start(allowlist, part, &state.join("sandbox"), upstream)
+            .map_err(|error| format!("cannot start the network proxy: {error}"))?;
+        for name in REMOVE_WITH_PROXY {
+            command.env_remove(name);
+        }
+        command
+            .args(sandbox_exec_args(
+                &profile(&policy, Some(proxy.port())),
+                &argv,
+            ))
+            .envs(proxy_env(proxy.port(), proxy.token()));
+        supervise(&mut command)
+    }
+
+    fn supervise(command: &mut Command) -> Result<i32, String> {
+        let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP, SIGCHLD])
+            .map_err(|error| format!("cannot register sandbox signal handlers: {error}"))?;
+        let handle = signals.handle();
+        let child = Mutex::new(None::<Child>);
+        let child_changed = Condvar::new();
+
+        thread::scope(|scope| {
+            let mut starting = child.lock().unwrap();
+            thread::Builder::new()
+                .spawn_scoped(scope, || {
+                    for signal in signals.forever() {
+                        // While holding the lock, an exited child has not been reaped
+                        // and its process ID cannot be reused.
+                        let slot = child.lock().unwrap();
+                        if signal == SIGCHLD {
+                            child_changed.notify_one();
+                        } else if let Some(child) = slot.as_ref() {
+                            let _ = Command::new("/bin/kill")
+                                .args([format!("-{signal}"), child.id().to_string()])
+                                .env_clear()
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status();
+                        }
+                    }
+                })
+                .map_err(|error| format!("cannot start the sandbox signal thread: {error}"))?;
+
+            let result = command.spawn();
+            let result = match result {
+                Ok(process) => {
+                    *starting = Some(process);
+                    drop(starting);
+                    wait_for_child(&child, &child_changed)
+                }
+                Err(error) => {
+                    drop(starting);
+                    Err(format!("cannot run the macOS sandbox launcher: {error}"))
+                }
+            };
+            handle.close();
+            result
+        })
+    }
+
+    fn wait_for_child(child: &Mutex<Option<Child>>, changed: &Condvar) -> Result<i32, String> {
+        let mut slot = child.lock().unwrap();
+        loop {
+            let process = slot.as_mut().unwrap();
+            match process.try_wait() {
+                Ok(None) => {
+                    // Recheck occasionally if the caller blocked SIGCHLD.
+                    (slot, _) = changed.wait_timeout(slot, Duration::from_secs(1)).unwrap();
+                }
+                Ok(Some(status)) => {
+                    *slot = None;
+                    return Ok(status
+                        .code()
+                        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()));
+                }
+                Err(error) => {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    *slot = None;
+                    return Err(format!(
+                        "cannot wait for the macOS sandbox launcher: {error}"
+                    ));
+                }
+            }
+        }
     }
 
     fn policy_error(error: PolicyError) -> String {

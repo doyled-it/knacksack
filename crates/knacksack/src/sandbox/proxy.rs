@@ -1,0 +1,386 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, Read, Write},
+    net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+use crate::output::sanitize;
+
+use super::hosts::{Allowlist, valid_hostname};
+
+mod request;
+mod upstream;
+use request::{Request, read_head};
+use upstream::Upstream;
+pub(super) use upstream::Upstreams;
+
+#[cfg(test)]
+mod tests;
+
+const HEAD_LIMIT: usize = 16 * 1024;
+const LOG_LIMIT: u64 = 256 * 1024;
+const MAX_CONNECTIONS: usize = 64;
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(super) struct Proxy {
+    port: u16,
+    token: String,
+    stopped: Arc<AtomicBool>,
+    listener: Option<JoinHandle<()>>,
+}
+
+impl Proxy {
+    pub(super) fn start(
+        allowlist: Allowlist,
+        part: &str,
+        log_dir: &Path,
+        upstream: Upstreams,
+    ) -> io::Result<Self> {
+        let mut random = [0; 16];
+        File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        Self::listen(allowlist, part, log_dir, token, upstream)
+    }
+
+    fn listen(
+        allowlist: Allowlist,
+        part: &str,
+        log_dir: &Path,
+        token: String,
+        upstream: Upstreams,
+    ) -> io::Result<Self> {
+        let (listener, ipv6_reservation) = bind_proxy_port()?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let proxy = Arc::new(ConnectionPolicy {
+            allowlist,
+            part: part.to_owned(),
+            log_dir: log_dir.to_owned(),
+            authorization: STANDARD.encode(format!("ks:{token}")),
+            upstream,
+        });
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopped);
+        let listener = thread::Builder::new().spawn(move || {
+            let _ipv6_reservation = ipv6_reservation;
+            listen(listener, &proxy, &stop);
+        })?;
+        Ok(Self {
+            port,
+            token,
+            stopped,
+            listener: Some(listener),
+        })
+    }
+
+    pub(super) fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub(super) fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.stopped.store(true, Relaxed);
+        if let Some(listener) = self.listener.take() {
+            listener.thread().unpark();
+            let _ = listener.join();
+        }
+    }
+}
+
+fn bind_proxy_port() -> io::Result<(TcpListener, TcpListener)> {
+    // Seatbelt's localhost rule covers both loopback families. Keep the IPv6
+    // port reserved for the lifetime of the IPv4 proxy.
+    for _ in 0..16 {
+        let ipv4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = ipv4.local_addr()?.port();
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            Ok(ipv6) => return Ok((ipv4, ipv6)),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "cannot reserve the proxy port on both loopback addresses",
+    ))
+}
+
+fn listen(listener: TcpListener, policy: &Arc<ConnectionPolicy>, stop: &AtomicBool) {
+    let active = Arc::new(AtomicUsize::new(0));
+    while !stop.load(Relaxed) {
+        match listener.accept() {
+            Ok((stream, _)) if active.load(Relaxed) < MAX_CONNECTIONS => {
+                active.fetch_add(1, Relaxed);
+                let slot = ConnectionSlot(Arc::clone(&active));
+                let policy = Arc::clone(policy);
+                let _ = thread::Builder::new().spawn(move || {
+                    let _slot = slot;
+                    let _ = policy.serve(stream);
+                });
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::park_timeout(Duration::from_millis(5));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+struct ConnectionPolicy {
+    allowlist: Allowlist,
+    part: String,
+    log_dir: PathBuf,
+    authorization: String,
+    upstream: Upstreams,
+}
+
+impl ConnectionPolicy {
+    fn serve(&self, client: TcpStream) -> io::Result<()> {
+        client.set_nonblocking(false)?;
+        set_timeouts(&client)?;
+        let mut client = BufReader::new(client);
+        let head = match read_head(&mut client) {
+            Ok(head) => head,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                return reply(
+                    client.get_mut(),
+                    "431 Request Header Fields Too Large",
+                    "",
+                    "",
+                );
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(request) = Request::parse(&head) else {
+            return reply(client.get_mut(), "400 Bad Request", "", "");
+        };
+        if !request.authorized(&self.authorization) {
+            return reply(
+                client.get_mut(),
+                "407 Proxy Authentication Required",
+                "Proxy-Authenticate: Basic realm=\"knacksack\"\r\n",
+                "",
+            );
+        }
+        if !self.allowlist.allows(request.host, request.port) {
+            return self.deny(client.get_mut(), &request);
+        }
+        let Ok(addresses) = resolve(request.host, request.port) else {
+            return reply(client.get_mut(), "502 Bad Gateway", "", "");
+        };
+        let addresses: Vec<_> = addresses
+            .filter(|address| {
+                self.allowlist
+                    .allows_resolved(request.host, request.port, address.ip())
+            })
+            .collect();
+        if addresses.is_empty() {
+            return self.deny(client.get_mut(), &request);
+        }
+
+        let route = self
+            .upstream
+            .select(request.host, request.port, request.tunnel());
+        let upstream = match route.map(Upstream::parse).transpose() {
+            Ok(upstream) => upstream,
+            Err(_) => return reply(client.get_mut(), "502 Bad Gateway", "", ""),
+        };
+        let Ok(remote) = Self::connect(&request, upstream.as_ref(), &addresses) else {
+            return reply(client.get_mut(), "502 Bad Gateway", "", "");
+        };
+        if request.tunnel() {
+            client
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
+        }
+        let body_bytes = (!request.tunnel()).then_some(request.body_bytes);
+        relay(client, remote, body_bytes)
+    }
+
+    fn connect(
+        request: &Request<'_>,
+        upstream: Option<&Upstream<'_>>,
+        addresses: &[SocketAddr],
+    ) -> io::Result<BufReader<TcpStream>> {
+        let mut remote = if let Some(upstream) = upstream {
+            connect(resolve(upstream.host, upstream.port)?)?
+        } else {
+            connect(addresses.iter().copied())?
+        };
+        let mut remote = if let Some(upstream) = upstream {
+            // Pass the vetted address so the upstream does not resolve the name again.
+            remote.write_all(
+                request
+                    .forward_head(
+                        addresses.first().copied(),
+                        upstream.authorization.as_deref(),
+                    )
+                    .as_bytes(),
+            )?;
+            BufReader::new(remote)
+        } else {
+            if !request.tunnel() {
+                remote.write_all(request.forward_head(None, None).as_bytes())?;
+            }
+            return Ok(BufReader::new(remote));
+        };
+        if request.tunnel() {
+            let response = read_head(&mut remote)?;
+            let line = response
+                .split(|byte| *byte == b'\r')
+                .next()
+                .unwrap_or_default();
+            if !matches!(
+                line.split(|byte| *byte == b' ').nth(1),
+                Some([b'2', b'0'..=b'9', b'0'..=b'9'])
+            ) {
+                return Err(io::Error::other("upstream refused the tunnel"));
+            }
+        }
+        Ok(remote)
+    }
+
+    fn deny(&self, client: &mut TcpStream, request: &Request<'_>) -> io::Result<()> {
+        let _ = record_denial(&self.log_dir, &self.part, request.host, request.port);
+        let host = sanitize::text(request.host);
+        let part: String = sanitize::text(&self.part).chars().take(256).collect();
+        let port = request.port;
+        reply(
+            client,
+            "403 Forbidden",
+            "",
+            &format!(
+                "knacksack: blocked connection to {host}:{port}. {part} does not declare this host in net."
+            ),
+        )
+    }
+}
+
+fn resolve(host: &str, port: u16) -> io::Result<impl Iterator<Item = SocketAddr> + use<>> {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    (host, port).to_socket_addrs()
+}
+
+fn connect(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<TcpStream> {
+    let deadline = Instant::now() + TIMEOUT;
+    for address in addresses {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if let Ok(stream) = TcpStream::connect_timeout(&address, remaining) {
+            set_timeouts(&stream)?;
+            return Ok(stream);
+        }
+    }
+    Err(io::Error::other("destination unavailable"))
+}
+
+fn set_timeouts(stream: &TcpStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))
+}
+
+fn reply(stream: &mut TcpStream, status: &str, headers: &str, body: &str) -> io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+        body.len()
+    )
+}
+
+fn relay(
+    mut client: BufReader<TcpStream>,
+    mut remote: BufReader<TcpStream>,
+    body: Option<u64>,
+) -> io::Result<()> {
+    let mut to_remote = remote.get_ref().try_clone()?;
+    let mut to_client = client.get_ref().try_clone()?;
+    thread::scope(|scope| {
+        thread::Builder::new().spawn_scoped(scope, move || {
+            match body {
+                Some(len) => {
+                    let _ = io::copy(&mut client.take(len), &mut to_remote);
+                }
+                None => {
+                    let _ = io::copy(&mut client, &mut to_remote);
+                }
+            }
+            let _ = to_remote.shutdown(Shutdown::Write);
+        })?;
+        let _ = io::copy(&mut remote, &mut to_client);
+        let _ = to_client.shutdown(if body.is_some() {
+            Shutdown::Both
+        } else {
+            Shutdown::Write
+        });
+        Ok(())
+    })
+}
+
+fn record_denial(dir: &Path, part: &str, host: &str, port: u16) -> io::Result<()> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut line =
+        serde_json::json!({"ts": timestamp, "part": part, "host": host, "port": port}).to_string();
+    line.push('\n');
+    if line.len() as u64 > LOG_LIMIT {
+        return Ok(());
+    }
+
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(dir.join("denials.lock"))?;
+    lock.lock()?;
+    let path = dir.join("denials.jsonl");
+    let open = || {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)
+    };
+    let mut log = open()?;
+    if log.metadata()?.len() + line.len() as u64 > LOG_LIMIT {
+        fs::rename(&path, dir.join("denials.jsonl.1"))?;
+        log = open()?;
+    }
+    // One append under a lock shared by every supervisor using this state directory.
+    if log.write(line.as_bytes())? != line.len() {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
+    Ok(())
+}
