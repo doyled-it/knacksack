@@ -577,13 +577,29 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     const BUILD: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/xcodebuild";
     const SHARED: &str = "/Applications/Xcode_26.6.app/Contents/SharedFrameworks";
     const SYSTEM: &str = "/Applications/Xcode_26.6.app/Contents/SystemFrameworks";
+    const PLATFORMS: &str = "/Applications/Xcode_26.6.app/Contents/Developer/Platforms";
+    const TOOLCHAINS: &str = "/Applications/Xcode_26.6.app/Contents/Developer/Toolchains";
+    const INFO: &str = "/Applications/Xcode_26.6.app/Contents/Info.plist";
+    const LICENSE: &str = "/Applications/Xcode_26.6.app/Contents/Resources/LicenseInfo.plist";
+    const PREFS: &str = "/Library/Preferences/com.apple.dt.Xcode.plist";
 
     struct Runtime;
     impl Resolver for Runtime {
         fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
-            [ROOT, BIN, GIT, LIB, BUILD, SHARED, SYSTEM, "/usr/bin/git"]
-                .contains(&path.to_str()?)
-                .then(|| path.to_owned())
+            [
+                ROOT,
+                BIN,
+                GIT,
+                LIB,
+                BUILD,
+                SHARED,
+                SYSTEM,
+                PLATFORMS,
+                TOOLCHAINS,
+                "/usr/bin/git",
+            ]
+            .contains(&path.to_str()?)
+            .then(|| path.to_owned())
         }
 
         fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
@@ -617,6 +633,8 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     assert!(resolved.exec.contains(&PathBuf::from(BUILD)));
     assert!(resolved.read.contains(&PathBuf::from(SHARED)));
     assert!(resolved.read.contains(&PathBuf::from(SYSTEM)));
+    assert!(resolved.read.contains(&PathBuf::from(PLATFORMS)));
+    assert!(resolved.read.contains(&PathBuf::from(TOOLCHAINS)));
     assert!(!resolved.exec.contains(&PathBuf::from(LIB)));
     assert!(
         !resolved
@@ -631,21 +649,16 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
             .iter()
             .any(|(name, path)| name.starts_with('C') && path == ROOT)
     );
-    assert!(
-        profile
+    for path in [LIB, INFO, LICENSE, PREFS] {
+        let (parameter, _) = profile
             .params
             .iter()
-            .any(|(name, path)| name.starts_with('M')
-                && path == "/Applications/Xcode_26.6.app/Contents/Info.plist")
-    );
-    let (parameter, _) = profile
-        .params
-        .iter()
-        .find(|(parameter, value)| parameter.starts_with('F') && value == LIB)
-        .expect("missing libxcrun read grant");
-    assert!(profile.text.contains(&format!(
-        "(allow file-read* (literal (param \"{parameter}\")))"
-    )));
+            .find(|(parameter, value)| parameter.starts_with('F') && value == path)
+            .unwrap_or_else(|| panic!("missing literal read for {path}"));
+        assert!(profile.text.contains(&format!(
+            "(allow file-read* (literal (param \"{parameter}\")))"
+        )));
+    }
 }
 
 #[test]
@@ -1087,7 +1100,6 @@ fn sample_policy(read: &str) -> Policy {
         read: vec![read.into()],
         read_files: Vec::new(),
         read_directories: Vec::new(),
-        read_metadata: Vec::new(),
         write: vec!["/write/out".into()],
         exec: vec!["/bin/runner".into()],
         hosts: Vec::new(),

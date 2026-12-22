@@ -485,13 +485,34 @@ mod macos {
                             paths.insert(path);
                         }
                     }
-                    for path in paths.into_iter().take(300) {
+                    for path in paths.into_iter().take(800) {
                         eprintln!("Xcode filesystem trace /{path}");
                     }
                 }
                 Err(error) => eprintln!("Cannot start filesystem trace: {error}"),
             }
         }
+
+        for variant in ["shell", "clt-sdk"] {
+            let replay = command
+                .env("KS_CI_APPLE_SHIM_PROBE", variant)
+                .output()
+                .unwrap();
+            eprintln!(
+                "Variant {variant}: status {}, stdout {:?}",
+                replay.status,
+                String::from_utf8_lossy(&replay.stdout)
+            );
+            for line in String::from_utf8_lossy(&replay.stderr).lines() {
+                if line.contains("error:")
+                    || line.contains("Library not loaded:")
+                    || line.contains("Reason: tried:")
+                {
+                    eprintln!("Variant {variant}: {line}");
+                }
+            }
+        }
+        command.env_remove("KS_CI_APPLE_SHIM_PROBE");
 
         let trace = fixture.data.join("apple-shim.trace");
         let replay = command

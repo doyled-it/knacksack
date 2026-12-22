@@ -101,8 +101,6 @@ pub struct Policy {
     pub read_files: Vec<PathBuf>,
     /// Directories whose own entries are readable.
     pub read_directories: Vec<PathBuf>,
-    /// Files whose metadata is readable.
-    pub read_metadata: Vec<PathBuf>,
     /// Paths the part may write.
     pub write: Vec<PathBuf>,
     /// Executable files the part may start.
@@ -209,14 +207,12 @@ impl Policy {
         let mut read_files = Vec::new();
         let cwd = lexical_path(&ctx.cwd);
         let mut read_directories = vec![resolve_path(cwd.clone(), resolver)?, cwd];
-        let mut read_metadata = Vec::new();
         let mut developer_dir = None;
         if os == Os::Macos {
             if let Some(tools) = developer_tools(&exec, ctx.developer_dir.as_deref(), resolver) {
                 if tools.opens_root {
                     read_directories.push(tools.root.clone());
                 }
-                read_metadata.extend(tools.bundle_info);
                 developer_dir = Some(tools.root);
                 exec.extend(tools.exec);
                 read.extend(tools.read);
@@ -239,7 +235,6 @@ impl Policy {
             read: sorted_unique(read),
             read_files,
             read_directories: sorted_unique(read_directories),
-            read_metadata,
             write: sorted_unique(write),
             exec: sorted_unique(exec),
             hosts: sorted_unique(table.net.clone()),
@@ -433,7 +428,6 @@ struct DeveloperTools {
     read: Vec<PathBuf>,
     read_files: Vec<PathBuf>,
     opens_root: bool,
-    bundle_info: Option<PathBuf>,
 }
 
 fn developer_tools(
@@ -542,8 +536,23 @@ fn developer_tools_at(
         }
         read_files.push(xcodebuild.clone());
         exec.push(xcodebuild);
-        for name in ["SharedFrameworks", "SystemFrameworks"] {
-            let path = contents.join(name);
+        read_files.extend([
+            contents.join("Info.plist"),
+            contents.join("Resources/LicenseInfo.plist"),
+            PathBuf::from("/Library/Preferences/com.apple.dt.Xcode.plist"),
+        ]);
+        for path in [
+            contents.join("Frameworks"),
+            contents.join("SharedFrameworks"),
+            contents.join("SystemFrameworks"),
+            root.join("Library/Frameworks"),
+            root.join("Library/Xcode"),
+            root.join("Platforms"),
+            root.join("SDKs"),
+            root.join("Toolchains"),
+            root.join("usr/Frameworks"),
+            root.join("usr/SharedFrameworks"),
+        ] {
             if let Some(resolved) = resolver.canonicalize(&path).filter(|resolved| {
                 valid_rooted_path(resolved)
                     && resolved != contents
@@ -557,14 +566,12 @@ fn developer_tools_at(
         }
     }
     read.push(bin);
-    let bundle_info = bundle_contents.map(|contents| contents.join("Info.plist"));
     Some(DeveloperTools {
         root,
         exec,
         read,
         read_files,
         opens_root,
-        bundle_info,
     })
 }
 

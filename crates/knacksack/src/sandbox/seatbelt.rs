@@ -123,7 +123,6 @@ fn metadata_ancestors(policy: &Policy) -> BTreeSet<&Path> {
                 .iter()
                 .flat_map(|path| path.ancestors()),
         )
-        .chain(policy.read_metadata.iter().map(PathBuf::as_path))
         .collect()
 }
 

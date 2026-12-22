@@ -193,6 +193,15 @@ mod macos {
                 profile.text.push_str("(trace (param \"TRACE\"))\n");
                 profile.params.push(("TRACE".into(), trace));
             }
+            match env::var("KS_CI_APPLE_SHIM_PROBE").as_deref() {
+                Ok("shell") => profile
+                    .text
+                    .push_str("(allow process-exec (literal \"/bin/sh\"))\n"),
+                Ok("clt-sdk") => profile.text.push_str(
+                    "(allow file-read* (subpath \"/Library/Developer/CommandLineTools/SDKs\"))\n",
+                ),
+                _ => {}
+            }
         }
         let args = sandbox_exec_args(&profile, &argv);
         let error = Command::new(SANDBOX_EXEC)
