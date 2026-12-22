@@ -135,6 +135,7 @@ pub(crate) struct Scoped {
     pub repair_launcher: bool,
     launcher_links: std::collections::BTreeSet<std::path::PathBuf>,
     sandbox_probe: Option<bool>,
+    claude_stale: std::collections::BTreeSet<String>,
 }
 
 impl Scoped {

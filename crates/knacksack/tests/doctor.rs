@@ -641,6 +641,75 @@ esac
         mismatch("`hooks/hooks.json:session_start:0:0` still uses the sandbox launcher");
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn doctor_reports_stale_claude_hook_commands_in_the_native_copy() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let Some(generated) = sandbox_installed(&root) else {
+            return;
+        };
+        let scope = ScopeId::project(&root).unwrap();
+        let native = root.join("home/.claude/plugins");
+        let cache = native
+            .join("cache")
+            .join(scope.marketplace_name())
+            .join("demo/1.0.0");
+        fs::create_dir_all(cache.join(".claude-plugin")).unwrap();
+        fs::create_dir_all(cache.join("hooks")).unwrap();
+        fs::copy(
+            generated.join(".claude-plugin/plugin.json"),
+            cache.join(".claude-plugin/plugin.json"),
+        )
+        .unwrap();
+        fs::copy(
+            generated.join("hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        let registry = native.join("installed_plugins.json");
+        let data = serde_json::json!({"version": 2, "plugins": {
+            (scope.plugin_key("demo").unwrap()): [{"scope":"local","projectPath":root,"installPath":cache}]
+        }}).to_string();
+        fs::write(&registry, &data).unwrap();
+        command(&root)
+            .args(["doctor", "--offline"])
+            .assert()
+            .success();
+        fs::copy(
+            root.join("plugin/hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        let result = command(&root)
+            .args(["doctor", "--offline", "--json"])
+            .assert()
+            .code(1);
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|finding| finding["id"] != "sandbox_active")
+        );
+        let finding = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| finding["id"] == "claude_stale_sandbox_copy")
+            .unwrap();
+        assert_eq!(finding["severity"], "problem");
+        assert!(finding.to_string().contains(cache.to_str().unwrap()));
+        assert!(
+            finding
+                .to_string()
+                .contains("hooks/hooks.json:session_start:0:0")
+        );
+        assert_eq!(fs::read_to_string(registry).unwrap(), data);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn launch_probe_reports_the_nested_seatbelt_failure_in_text_and_json() {

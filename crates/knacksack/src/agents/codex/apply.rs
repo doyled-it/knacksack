@@ -38,12 +38,11 @@ pub(super) fn reusable_layout(
     desired: &Desired,
     owner: &Owner,
 ) -> Result<bool, AdapterError> {
-    use crate::agents::marker::{GENERATOR_VERSION, KS_VERSION};
+    use crate::agents::marker::KS_VERSION;
     if desired.repair
         || owner.pending.is_some()
         || owner.failures.is_empty()
-        || owner.generator_version != GENERATOR_VERSION
-        || owner.ks_version != KS_VERSION
+        || !owner.uses_current_generator()
     {
         return Ok(false);
     }

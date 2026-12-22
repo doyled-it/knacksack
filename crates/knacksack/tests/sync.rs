@@ -559,6 +559,29 @@ fn sandbox_wrap_changes_review_codex_trust_before_switching_both_installations()
         .unwrap()
     };
     let claude_settings = root.join("home/.claude/settings.json");
+    let claude_registry = root.join("home/.claude/plugins/known_marketplaces.json");
+    fs::create_dir_all(claude_registry.parent().unwrap()).unwrap();
+    let first_market = state::marketplace_dir(&state_dir, Agent::Claude, &scope, 1);
+    fs::write(
+        &claude_registry,
+        json!({"ks-global":{"source":{"source":"directory","path":first_market},"installLocation":first_market}}).to_string(),
+    ).unwrap();
+    knacksack::exec_support::write_executable(
+        &root.join("bin/claude"),
+        r#"#!/bin/sh
+set -eu
+printf 'claude %s\n' "$*" >> "$HOME/calls"
+case "$*" in
+  --version) printf '2.1.353\n' ;;
+  "plugin list --json") printf '[]\n' ;;
+  "plugin marketplace add "*)
+    test -f "$4/.claude-plugin/marketplace.json"
+    printf '{"ks-global":{"source":{"source":"directory","path":"%s"},"installLocation":"%s"}}\n' "$4" "$4" > "$HOME/.claude/plugins/known_marketplaces.json"
+    ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
     let codex_settings = root.join("home/.codex/config.toml");
     let hooks = "plugins/demo/hooks/hooks.json";
     let assert_installed = |generation, wrapped| {
@@ -575,6 +598,9 @@ fn sandbox_wrap_changes_review_codex_trust_before_switching_both_installations()
                     settings["extraKnownMarketplaces"]["ks-global"]["source"]["path"],
                     json!(market)
                 );
+                let registered: Value =
+                    serde_json::from_slice(&fs::read(&claude_registry).unwrap()).unwrap();
+                assert_eq!(registered["ks-global"]["installLocation"], json!(market));
             } else {
                 let settings = fs::read_to_string(&codex_settings).unwrap();
                 assert!(settings.contains(market.to_str().unwrap()), "{settings}");
@@ -630,6 +656,16 @@ fn sandbox_wrap_changes_review_codex_trust_before_switching_both_installations()
                 .exists()
         );
     }
+    let calls = fs::read(root.join("home/calls")).unwrap();
+    for _ in 0..2 {
+        command(&root)
+            .args(["sync", "-g", "--locked"])
+            .assert()
+            .success()
+            .stderr(contains("Audited 1 package"));
+    }
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    assert_installed(3, true);
 }
 
 #[cfg(unix)]

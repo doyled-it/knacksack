@@ -1945,8 +1945,7 @@ fn same_tree(package: &LockedPackage, target: &Target) -> bool {
 fn owned_matches(owned: &Owned, package: &LockedPackage) -> bool {
     owned.as_ref().is_some_and(|owner| {
         owner.pending.is_none()
-            && owner.ks_version == env!("CARGO_PKG_VERSION")
-            && owner.generator_version == crate::agents::marker::GENERATOR_VERSION
+            && owner.uses_current_generator()
             && !owner
                 .failures
                 .iter()

@@ -297,7 +297,6 @@ impl Adapter for ClaudeAdapter {
             .into_iter()
             .filter(|entry| !edits.iter().any(|edit| edit.unconfirmed.contains(entry)))
             .collect();
-        let attempted = latest(Some(&previous));
         let mut claude_settings = previous
             .pending
             .take()
@@ -341,7 +340,7 @@ impl Adapter for ClaudeAdapter {
             drop(scope_lock);
             finish_scope_removal(&dir)?;
         } else {
-            files::repoint_installed(env, scope, &previous, attempted, &next)?;
+            refresh_registration(env, scope, &market(env, scope, next.generation))?;
             next.write(&owner_path)?;
         }
 
@@ -594,6 +593,48 @@ impl Adapter for ClaudeAdapter {
     }
 }
 
+fn refresh_registration(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    target: &Path,
+) -> Result<(), AdapterError> {
+    let Some(current) = files::registered_directory(env, scope)? else {
+        return Ok(());
+    };
+    if current == target {
+        return Ok(());
+    }
+    if !files::managed_generation(&current, target.parent()) {
+        return Err(AdapterError::Conflict {
+            message: format!(
+                "Claude Code has a foreign registration for {}",
+                scope.marketplace_name()
+            ),
+        });
+    }
+    // Claude Code can load hooks from its registered directory before it
+    // reconciles extraKnownMarketplaces. Ask its CLI to switch the source now.
+    let path = target
+        .to_str()
+        .expect("settings require a UTF-8 marketplace path");
+    run(
+        env,
+        &["plugin", "marketplace", "add", path, "--scope", "user"],
+        env.home.is_dir().then_some(env.home.as_path()),
+        LIST_TIMEOUT,
+    )
+    .map_err(super::native::redact_command_error)?;
+    if files::registered_directory(env, scope)?.as_deref() != Some(target) {
+        return Err(AdapterError::Conflict {
+            message: format!(
+                "Claude Code did not refresh the registration for {}",
+                scope.marketplace_name()
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn lock_user_settings(env: &AgentEnv) -> Result<ScopeLock, AdapterError> {
     let path = env
         .state_dir
@@ -791,6 +832,7 @@ struct NativeInventoryPlugin {
 struct InstalledPlugin {
     scope: Option<String>,
     project_path: Option<PathBuf>,
+    install_path: Option<PathBuf>,
     git_commit_sha: Option<String>,
     entry_declarations: Option<EntryDeclarations>,
 }
@@ -816,13 +858,66 @@ fn installed_plugins(env: &AgentEnv) -> BTreeMap<String, Vec<InstalledPlugin>> {
         plugins: BTreeMap<String, Vec<InstalledPlugin>>,
     }
     let path = env.claude_dir().join("plugins/installed_plugins.json");
-    let Some(Installed { plugins }) = fs::read(&path)
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
+    let Some(Installed { plugins }) =
+        files::read_registry(&path).and_then(|data| serde_json::from_slice(&data).ok())
     else {
         return BTreeMap::new();
     };
     plugins
+}
+
+/// The recorded local directories doctor can compare with the generated tree.
+pub(crate) fn recorded_plugin_directories(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    root: &Path,
+    packages: &[super::marker::OwnedPackage],
+) -> BTreeMap<String, BTreeSet<PathBuf>> {
+    let recorded = installed_plugins(env);
+    let old_market = files::registered_directory(env, scope)
+        .ok()
+        .flatten()
+        .filter(|old| old != root && files::managed_generation(old, root.parent()));
+    let scope_cache = env
+        .claude_dir()
+        .join("plugins/cache")
+        .join(scope.marketplace_name());
+    packages
+        .iter()
+        .filter_map(|package| {
+            let parent = scope_cache.join(&package.name);
+            let mut paths: BTreeSet<_> = recorded
+                .get(&package.plugin_key)
+                .into_iter()
+                .flatten()
+                .filter(|row| match scope.root() {
+                    None => native_scope(row.scope.as_deref()) == Some(NativeScope::User),
+                    Some(project) => {
+                        matches!(
+                            native_scope(row.scope.as_deref()),
+                            Some(NativeScope::Project | NativeScope::Local)
+                        ) && row.project_path.as_deref() == Some(project)
+                    }
+                })
+                .filter_map(|row| row.install_path.as_ref())
+                .filter(|path| {
+                    path.parent() == Some(parent.as_path()) && path.file_name().is_some()
+                })
+                .cloned()
+                .collect();
+            if let Some(old) = &old_market {
+                paths.insert(old.join("plugins").join(&package.name));
+            }
+            paths.retain(|path| {
+                let ancestors = if path.starts_with(&scope_cache) { 5 } else { 3 };
+                path.ancestors().take(ancestors).all(|dir| {
+                    dir.symlink_metadata()
+                        .is_ok_and(|meta| meta.is_dir() && !super::parts::is_link(&meta))
+                })
+            });
+            (!paths.is_empty()).then(|| (package.name.clone(), paths))
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
