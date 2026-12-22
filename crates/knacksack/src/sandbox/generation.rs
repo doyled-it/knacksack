@@ -428,11 +428,10 @@ mod tests {
                 probe.map_or_else(|error| error.to_string(), |probe| probe.failure().unwrap());
             assert!(!required, "{reason}");
             eprintln!("Skipping sandbox launch probe contract: {reason}");
-            return;
         }
 
         #[cfg(target_os = "macos")]
-        {
+        if available {
             use crate::agents::env::{CommandOutput, CommandRunner, CommandSpec, RunError};
 
             struct InsideSeatbelt;
