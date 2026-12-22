@@ -6,15 +6,24 @@ if [ "$#" -eq 0 ]; then
     cd "$scripts/.."
     exec cargo test -p registry-tools --locked --test mirror -- --ignored --nocapture
 fi
-[ "$#" -eq 2 ] || { echo 'usage: test-registry-mirror.sh [fixture-dir registry-tools]' >&2; exit 1; }
+[ "$#" -eq 3 ] || { echo 'usage: test-registry-mirror.sh [fixture-dir registry-tools now]' >&2; exit 1; }
 scratch=$1
-KS_REGISTRY_TOOLS=$2
+REAL_REGISTRY_TOOLS=$2
+MIRROR_TEST_NOW=$3
+KS_REGISTRY_TOOLS="$scratch/tools stub"
 KS_CURL="$scratch/curl stub"
 TMPDIR="$scratch/downloads"
 grep_path=$(command -v grep)
-export KS_REGISTRY_TOOLS KS_CURL TMPDIR
+export KS_REGISTRY_TOOLS KS_CURL TMPDIR REAL_REGISTRY_TOOLS MIRROR_TEST_NOW
 mkdir "$TMPDIR"
 cd "$scratch"
+
+cat > "$KS_REGISTRY_TOOLS" <<'TOOLS'
+#!/bin/sh
+set -eu
+KS_REGISTRY_TOOLS_TEST_CLOCK=1 exec "$REAL_REGISTRY_TOOLS" "$@" --now "$MIRROR_TEST_NOW"
+TOOLS
+chmod +x "$KS_REGISTRY_TOOLS"
 
 cat > "$KS_CURL" <<'STUB'
 #!/bin/sh
@@ -26,6 +35,14 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
         printf 'curl 8.4.0\n'
     fi
     exit 0
+fi
+fetch_mode=cached
+if [ "$#" -eq 20 ]; then
+    [ "$1" = -q ] && [ "$3" = --header ] && [ "$4" = 'Cache-Control: no-cache' ] || exit 2
+    failure_mode=$2
+    shift 4
+    set -- -q "$failure_mode" "$@"
+    fetch_mode=revalidated
 fi
 [ "$#" -eq 18 ] || { printf 'unexpected curl arguments\n' >&2; exit 2; }
 [ "$1" = -q ] && [ "$3" = --silent ] && [ "$4" = --show-error ] || exit 2
@@ -41,6 +58,7 @@ case "$9" in
     https://example.org/v1/*) file=${9##*/} ;;
     *) exit 2 ;;
 esac
+printf '%s %s\n' "$fetch_mode" "$file" >> "$SCENARIO.requests"
 case "$file" in
     snapshot.json) [ "$3" = 16777216 ] ;;
     *) [ "$3" = 65536 ] ;;
@@ -65,6 +83,13 @@ case "$file" in
             unreachable) exit 28 ;;
             bad-signature) jq '.serial = 20' healthy.json > "$output" ;;
             bad-snapshot) cp stale.json "$output" ;;
+            retry)
+                if [ "$fetch_mode" = cached ]; then
+                    cp stale.json "$output"
+                else
+                    cp retry.json "$output"
+                fi
+                ;;
             redirect)
                 cp keys-regressed.json "$output"
                 printf 302
@@ -75,16 +100,20 @@ case "$file" in
         ;;
     keys.json)
         [ "$failure_mode" = --fail ]
-        if [ "$SCENARIO" = keys-regressed ]; then
-            cp older-keys.json "$output"
-        else
-            cp keys.json "$output"
-        fi
+        case "$SCENARIO" in
+            keys-regressed) cp older-keys.json "$output" ;;
+            signer-boundary) cp boundary-keys.json "$output" ;;
+            signer-ending|signer-switched) cp rotating-keys.json "$output" ;;
+            *) cp keys.json "$output" ;;
+        esac
         ;;
     snapshot.json)
         [ "$failure_mode" = --fail ]
-        cp snapshot.json "$output"
-        if [ "$SCENARIO" = bad-snapshot ]; then printf '\n' >> "$output"; fi
+        case "$SCENARIO" in
+            retry) cp retry-snapshot.json "$output" ;;
+            bad-snapshot) cp snapshot.json "$output"; printf '\n' >> "$output" ;;
+            *) cp snapshot.json "$output" ;;
+        esac
         ;;
     *) exit 2 ;;
 esac
@@ -135,8 +164,20 @@ cp -R state before
 
 check regressed 1 'older than previously seen serial'
 check keys-regressed 1 'registry keys serial 1 is older than previously seen serial 2'
+diff -r before state
 check bad-signature 1 'invalid registry metadata signature'
+test "$(wc -l < bad-signature.requests | tr -d ' ')" -eq 4
 check bad-snapshot 1 'snapshot digest'
+cat > expected-requests <<'REQUESTS'
+cached health
+cached meta.json
+cached keys.json
+cached snapshot.json
+revalidated meta.json
+revalidated keys.json
+revalidated snapshot.json
+REQUESTS
+cmp expected-requests bad-snapshot.requests
 check frozen 1 'writer is frozen'
 check unreachable 1 'could not fetch /v1/meta.json'
 diff -r before state
@@ -155,5 +196,19 @@ test ! -e absent.json
 rm state/meta.json
 mv before-meta.json state/meta.json
 diff -r before state
+check retry 0 'Registry serial 10'
+cmp expected-requests retry.requests
+cmp retry.json state/meta.json
+cmp keys.json state/keys.json
+cmp retry-snapshot.json state/snapshot.json
+
+check signer-boundary 0 'Registry serial 11'
+cmp signer-boundary.json state/meta.json
+check signer-ending 3 'the online key that signed meta.json expires in less than 30 days'
+"$grep_path" -F 'The key list includes an online key that expires later' signer-ending.out
+cmp signer-ending.json state/meta.json
+check signer-switched 0 'Registry serial 13'
+cmp signer-switched.json state/meta.json
+cmp rotating-keys.json state/keys.json
 test -z "$(ls -A "$TMPDIR")"
-printf 'Verified 20 mirror checks, including two recorded warnings\n'
+printf 'Verified 24 mirror checks, including three recorded warnings\n'

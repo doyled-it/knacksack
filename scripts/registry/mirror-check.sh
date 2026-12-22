@@ -73,9 +73,17 @@ if [ "$health_failed" = true ] ||
     ! jq -e 'type == "object" and .status == "ok" and .frozen == false' "$scratch/health" >/dev/null 2>&1; then
     fail 'could not fetch a healthy registry response from /v1/health'
 fi
-fetch meta.json 65536 --fail || fail 'could not fetch /v1/meta.json'
-fetch keys.json 65536 --fail || fail 'could not fetch /v1/keys.json'
-fetch snapshot.json 16777216 --fail || fail 'could not fetch /v1/snapshot.json'
+
+fetch_registry_files() {
+    fetch meta.json 65536 --fail "$@" || fail 'could not fetch /v1/meta.json'
+    fetch keys.json 65536 --fail "$@" || fail 'could not fetch /v1/keys.json'
+    fetch snapshot.json 16777216 --fail "$@" || fail 'could not fetch /v1/snapshot.json'
+}
+
+verify_registry_files() {
+    status=0
+    "$tools" verify-meta "$@" 2> "$scratch/verify.err" || status=$?
+}
 
 set -- --meta "$scratch/meta.json" --keys "$scratch/keys.json" --root-keys "$roots" \
     --snapshot "$scratch/snapshot.json"
@@ -85,8 +93,15 @@ fi
 if [ -e "$state/keys.json" ]; then
     set -- "$@" --previous-keys "$state/keys.json"
 fi
-status=0
-"$tools" verify-meta "$@" || status=$?
+fetch_registry_files
+verify_registry_files "$@"
+# A registry write can leave separately cached metadata and snapshot responses out of sync.
+if [ "$status" -eq 1 ] &&
+    grep -Fxq 'error: "snapshot.json": registry snapshot digest does not match metadata' "$scratch/verify.err"; then
+    fetch_registry_files --header 'Cache-Control: no-cache'
+    verify_registry_files "$@"
+fi
+cat "$scratch/verify.err" >&2
 case "$status" in
     0|3) ;;
     1) exit 1 ;;
