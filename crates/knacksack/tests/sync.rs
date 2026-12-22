@@ -3722,6 +3722,36 @@ fn local_info_verbose_adds_details_to_the_review_at_eighty_columns() {
 }
 
 #[test]
+fn local_info_json_reports_when_downloads_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let spec = "img@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let loader = format!(
+        r#"{{
+        "cached": {{"command":"docker","args":["run","{spec}"]}},
+        "always": {{"command":"docker","args":["run","--pull=always","{spec}"]}}
+    }}"#
+    );
+    review_fixture(root, &[(".mcp.json", &loader, "", "")]);
+    command(root).arg("lock").assert().success();
+    let result = command(root)
+        .args(["info", "--local", "demo", "--json"])
+        .assert()
+        .success();
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let parts = document["package"]["executables"].as_array().unwrap();
+    for (id, every_start) in [("cached", false), ("always", true)] {
+        let part = parts.iter().find(|part| part["id"] == id).unwrap();
+        assert_eq!(
+            part["code"]["download"],
+            serde_json::json!({
+                "spec": spec, "source": "Docker Hub", "exact": true, "every_start": every_start,
+            })
+        );
+    }
+}
+
+#[test]
 fn local_info_json_keeps_the_existing_executable_fields() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

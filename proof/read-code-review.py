@@ -18,7 +18,7 @@ END = "\x1b[F"
 EXPECTED = {
     "claude-security": "hooks/hooks.sh:2",
     "nonfiction-superpowers": "`python3`",
-    "fetcher": "It runs a downloaded package",
+    "fetcher": "It downloads `search-mcp@latest` from npm",
     "launchers": "`python3`",
 }
 

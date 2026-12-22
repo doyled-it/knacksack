@@ -343,8 +343,9 @@ for each part.
 
 The `code` object has `hosts`, `programs`, `writes`, `env`, and `reads`
 lists of `{name, file, line}` observations, and `unfollowed` entries of
-`{reason, file, line}`. `download` gives `{spec, source, exact}` for a
-recognized package download, or null. `files` gives `read` paths,
+`{reason, file, line}`. `download` gives `{spec, source, exact, every_start}`
+for a recognized package download, or null. `every_start` indicates whether
+the launch command requests a download on every start. `files` gives `read` paths,
 `skipped` pairs of `[path, reason]`, and `package_limit_reached`.
 `reader_version` identifies the reader's findings format. JSON lists
 include every observation regardless of `-v`.

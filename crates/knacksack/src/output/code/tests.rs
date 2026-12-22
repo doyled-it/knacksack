@@ -61,6 +61,36 @@ fn indents_the_whole_findings_block() {
 }
 
 #[test]
+fn indents_labels_bodies_and_continuations() {
+    let scan = part(
+        CodeFindings {
+            programs: vec![found("git", "hook", 1), found("curl", "hook", 2)],
+            ..CodeFindings::default()
+        },
+        "hooks.json",
+    );
+    let mut bytes = Vec::new();
+    write_prompt(
+        &mut bytes,
+        &Theme::plain(34),
+        [("first", Some(&scan)), ("other", None)],
+        false,
+        "  ",
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        concat!(
+            "  ks cannot verify this code.\n",
+            "  `first`\n",
+            "    starts: `git` hook:1, `curl`\n",
+            "      hook:2\n",
+            "  `other`\n",
+        )
+    );
+}
+
+#[test]
 fn lists_only_found_topics_in_order_with_evidence() {
     let scan = part(
         CodeFindings {
@@ -201,22 +231,26 @@ fn a_download_keeps_the_launch_findings_and_replaces_the_gap_counts() {
         spec: "pkg@version".into(),
         source: "npm".into(),
         exact: false,
+        every_start: true,
     });
-    assert_eq!(
-        render(&[("server", Some(&scan))]),
-        concat!(
-            "ks cannot verify this code.\n",
-            "  contacts: `registry.npmjs.org` .mcp.json:1\n",
-            "  starts: `npx` .mcp.json:1\n",
-            "  It downloads `pkg@version` from npm each time it starts, and ks cannot see its code. The publisher\n",
-            "    can change what it runs without a new release.\n",
-        )
-    );
+    for verbose in [false, true] {
+        assert_eq!(
+            render_with_verbosity(&[("server", Some(&scan))], verbose),
+            concat!(
+                "ks cannot verify this code.\n",
+                "  contacts: `registry.npmjs.org` .mcp.json:1\n",
+                "  starts: `npx` .mcp.json:1\n",
+                "  It downloads `pkg@version` from npm each time it starts, and ks cannot see its code. The publisher\n",
+                "    can change what it runs without a new release.\n",
+            )
+        );
+    }
     let mut other = scan.clone();
     other.downloaded_package = Some(Download {
         spec: "xyz@1.2.3".into(),
         source: "npm".into(),
         exact: true,
+        every_start: true,
     });
     assert_eq!(
         render(&[("server", Some(&scan)), ("other", Some(&other))]),
@@ -239,14 +273,43 @@ fn direct_runners_are_recognized_from_real_launch_findings() {
         executable::{EntryFiles, executable_parts},
     };
 
-    for (command, args, source) in [
-        ("uv", &["x", "ruff"][..], "PyPI"),
-        ("pnpx", &["pkg"][..], "npm"),
-        ("docker", &["run", "--rm", "img"][..], "Docker Hub"),
+    let digest = "img@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let registry_digest = format!("registry.example.org/{digest}");
+    for (command, args, spec, source, timing) in [
+        (
+            "uv",
+            &["x", "ruff==0.4.1"][..],
+            "ruff==0.4.1",
+            "PyPI",
+            "each time it starts",
+        ),
+        (
+            "pnpx",
+            &["pkg@1.2.3"][..],
+            "pkg@1.2.3",
+            "npm",
+            "each time it starts",
+        ),
+        (
+            "docker",
+            &["run", "--rm", digest][..],
+            digest,
+            "Docker Hub",
+            "when it starts",
+        ),
+        (
+            "docker",
+            &["run", "--pull=always", digest][..],
+            digest,
+            "Docker Hub",
+            "each time it starts",
+        ),
         (
             "podman",
-            &["run", "registry.example.org/img"][..],
+            &["run", &registry_digest][..],
+            registry_digest.as_str(),
             "registry.example.org",
+            "when it starts",
         ),
     ] {
         let entries = [Entry {
@@ -262,12 +325,46 @@ fn direct_runners_are_recognized_from_real_launch_findings() {
             panic!("expected a single server");
         };
         let findings = part_findings(part, read_part(&entries, &executable, part));
-        let prompt = render(&[("server", Some(&findings))]);
+        let prompt = render(&[("server", Some(&findings))])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sentence =
+            format!("It downloads `{spec}` from {source} {timing}, and ks cannot see its code.");
         assert!(
-            prompt.contains(&format!("from {source}")),
+            prompt.contains(&sentence),
             "{command}: {findings:?}\n{prompt}"
         );
+        assert!(findings.downloaded_package.unwrap().exact, "{command}");
+        assert!(!prompt.contains("The publisher can change"), "{prompt}");
     }
+}
+
+#[test]
+fn long_download_fields_keep_both_ends_in_default_output() {
+    let spec = format!("pkg{}@1.2.3", "é".repeat(2_010));
+    let source = format!("start.{}.example.org", "z".repeat(2_010));
+    let mut scan = part(CodeFindings::default(), ".mcp.json");
+    scan.downloaded_package = Some(Download {
+        spec: spec.clone(),
+        source: source.clone(),
+        exact: true,
+        every_start: true,
+    });
+    let prompt = render(&[("server", Some(&scan))]);
+    for (leading, trailing) in [("pkg", "@1.2.3"), ("start.", ".example.org")] {
+        let field = prompt
+            .split_whitespace()
+            .find_map(|word| {
+                let word = word.trim_matches('`');
+                (word.starts_with(leading) && word.ends_with(trailing)).then_some(word)
+            })
+            .unwrap();
+        assert_eq!(field.chars().count(), 2_000);
+        assert!(field.contains("..."), "{field}");
+    }
+    let verbose = render_with_verbosity(&[("server", Some(&scan))], true);
+    assert!(verbose.contains(&spec) && verbose.contains(&source));
 }
 
 #[test]
@@ -283,6 +380,7 @@ fn a_digest_pinned_download_keeps_the_full_spec() {
         spec: "img@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
         source: "Docker Hub".into(),
         exact: true,
+        every_start: false,
     });
     assert_eq!(
         render(&[("server", Some(&scan))]),
@@ -290,7 +388,7 @@ fn a_digest_pinned_download_keeps_the_full_spec() {
             "ks cannot verify this code.\n",
             "  starts: `docker` .mcp.json:1\n",
             "  It downloads `img@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef` from\n",
-            "    Docker Hub each time it starts, and ks cannot see its code.\n",
+            "    Docker Hub when it starts, and ks cannot see its code.\n",
         ),
     );
 }
@@ -372,7 +470,7 @@ fn group_equality_ignores_only_part_definition_paths() {
     );
     assert_eq!(
         render(&[("first.sh", Some(&first)), ("second.sh", Some(&second))]),
-        "ks cannot verify this code.\n  starts: `git` a.json:1\n"
+        "ks cannot verify this code.\n  starts: `git` a.json:1, `git` b.json:1\n"
     );
     assert_eq!(
         render(&[
@@ -383,7 +481,7 @@ fn group_equality_ignores_only_part_definition_paths() {
         concat!(
             "ks cannot verify this code.\n",
             "`first.sh`, `second.sh`\n",
-            "  starts: `git` a.json:1\n",
+            "  starts: `git` a.json:1, `git` b.json:1\n",
             "`other.sh`\n",
             "  starts: `git` other.sh:1\n",
         )
@@ -448,7 +546,39 @@ fn hooks_that_differ_only_in_where_their_own_launcher_sits_share_one_block() {
         render(&[("a", Some(&first)), ("b", Some(&second))]),
         concat!(
             "ks cannot verify this code.\n",
-            "  starts: `curl` hooks/hooks.sh:2, `sh` hooks/hooks.json:4\n",
+            "  starts: `curl` hooks/hooks.sh:2, `sh` hooks/hooks.json:4, `sh` hooks/hooks.json:6\n",
         )
+    );
+}
+
+#[test]
+fn grouped_parts_keep_each_definition_location() {
+    let make = |line| {
+        part(
+            CodeFindings {
+                programs: vec![found("node", ".mcp.json", line)],
+                unfollowed: vec![Unfollowed {
+                    reason: Reason::ComputedAccess,
+                    file: ".mcp.json".into(),
+                    line,
+                }],
+                ..CodeFindings::default()
+            },
+            ".mcp.json",
+        )
+    };
+    let (first, second) = (make(3), make(9));
+    let parts = [("first", Some(&first)), ("second", Some(&second))];
+    let default = concat!(
+        "ks cannot verify this code.\n",
+        "  starts: `node` .mcp.json:3, `node` .mcp.json:9\n",
+        "  ks could not follow 2 places: 2 accesses computed at run time\n",
+    );
+    assert_eq!(render(&parts), default);
+    assert_eq!(
+        render_with_verbosity(&parts, true),
+        format!(
+            "{default}    access computed at run time .mcp.json:3\n    access computed at run time .mcp.json:9\n"
+        ),
     );
 }
