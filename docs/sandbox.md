@@ -23,7 +23,9 @@ profile.
 ### macOS
 
 Seatbelt applies limits to files, direct program execution and outbound
-connections. With an empty network declaration it denies outbound connections.
+connections. It restricts executable launches to individually allowed paths,
+including the resolved paths of declared programs. With an empty network
+declaration it denies outbound connections.
 With declared hosts it allows the command to reach a local HTTP proxy that
 checks the destination. A client must honor the proxy settings to reach those
 hosts. The launcher filters the environment before starting the command.
@@ -38,10 +40,9 @@ UDP, raw sockets and pathname Unix sockets remain available. ABI 6 scopes
 abstract Unix sockets and signals. A program started by code within the part
 inherits the sandbox. The launcher filters the environment before execution.
 
-The executable allowlist limits direct starts. An allowed interpreter can
-execute code it can read, including code loaded from a file or memory. The
-same filesystem and network rules continue to apply. This distinction applies
-to both Linux and macOS.
+Landlock restricts direct starts to allowed executable paths. An allowed
+interpreter can execute code it can read, including code loaded from a file or
+memory. The same filesystem and network rules continue to apply.
 
 Linux adds rules only for declared filesystem paths that exist at launch.
 Declare an existing writable parent to create new entries. Rules add grants,
@@ -131,9 +132,12 @@ The `net` limit is unenforced for that connection.
 The limit tokens are `fs`, `exec`, `env`, `net`, `udp`, `unix_sockets`,
 `truncate` and `exec_ceiling`. These refer to file access, direct program
 starts, inherited environment, network access, UDP, pathname Unix sockets,
-file truncation, and indirect code execution respectively. A null reason means the state needs no extra
-explanation. Other reason tokens are `disabled`, `probe_failed`, `no_landlock`, `wrapped_without_landlock`,
-`no_seatbelt`, `unsupported_platform`, `no_table`, `agent_launch`, `agent_does_not_run`,
+file truncation, and indirect program execution, respectively. The
+`exec_ceiling` token appears only on Linux, where Landlock restricts direct
+program starts. A null reason means the state needs no extra explanation.
+Other reason tokens are `disabled`, `probe_failed`, `no_landlock`,
+`wrapped_without_landlock`, `no_seatbelt`, `wrapped_without_seatbelt`,
+`unsupported_platform`, `no_table`, `agent_launch`, `agent_does_not_run`,
 `user_config_in_encoded_command`, `command_form_unavailable`,
 `installed_unwrapped`, `linux_host_allowlist` and `linux_tcp_unavailable`.
 Registry-only info can show a declaration without a local command definition.
