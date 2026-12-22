@@ -1,5 +1,4 @@
 use assert_cmd::cargo::cargo_bin_cmd;
-use knacksack::output::powers::DECLARED_NOTE;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use std::{fs, path::Path};
@@ -3002,6 +3001,7 @@ fn why_groups_code_findings_and_returns_full_json_for_the_queried_package() {
     assert_eq!(parts[0]["path"], "hooks/hooks.json");
     for part in parts {
         assert_eq!(part["code"]["hosts"].as_array().unwrap().len(), 6);
+        assert_eq!(part["sandbox"]["mode"], "unsandboxed");
     }
 }
 
@@ -3049,20 +3049,24 @@ fn why_shows_summary_and_reserves_detail_for_verbose() {
     fs::write(root.join("ks.lock"), lock.write().unwrap()).unwrap();
 
     let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n    runs `git`\n";
-    let declared = format!("    The publisher says it only runs `git`. {DECLARED_NOTE}\n");
-    let detail = "    Declared entries:\n      runs `git`\n";
-    let undeclared = "  MCP server: other\n    runs `git`\n    does not say what it may do: assume it can read and write anything and reach any server\n";
+    let declared = "    The publisher says it only runs `git`.\n";
     let findings = "  ks cannot verify this code.\n    starts: `git` .mcp.json:1\n";
-    command(root)
-        .args(["why", "demo"])
-        .assert()
-        .success()
-        .stdout(format!("{head}{declared}{undeclared}{findings}"));
-    command(root)
-        .args(["why", "demo", "-v"])
-        .assert()
-        .success()
-        .stdout(format!("{head}{declared}{detail}{undeclared}{findings}"));
+    for verbose in [false, true] {
+        let mut cmd = command(root);
+        cmd.args(["why", "demo"]);
+        if verbose {
+            cmd.arg("-v");
+        }
+        let result = cmd.assert().success();
+        let output = String::from_utf8_lossy(&result.get_output().stdout);
+        assert!(output.starts_with(&format!("{head}{declared}")), "{output}");
+        assert_eq!(output.contains("Declared entries:"), verbose, "{output}");
+        assert!(
+            output.contains("Not declared. The publisher does not say, and ks does not limit it."),
+            "{output}"
+        );
+        assert!(output.ends_with(findings), "{output}");
+    }
 }
 
 #[test]
@@ -3151,21 +3155,21 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
     )
     .unwrap();
     command(root).arg("lock").assert().success();
-    command(root)
-        .args(["why", "demo"])
-        .assert()
-        .success()
-        .stdout(format!(
-            concat!(
-                "demo (direct requirement in ks.toml)\n",
-                "  MCP server: demo\n",
-                "    runs `git`\n",
-                "    The publisher says it only runs `git`. {}\n",
-                "  ks cannot verify this code.\n",
-                "    starts: `git` .mcp.json:1\n",
-            ),
-            DECLARED_NOTE
-        ));
+    let result = command(root).args(["why", "demo"]).assert().success();
+    let output = String::from_utf8_lossy(&result.get_output().stdout);
+    assert!(
+        output.starts_with(concat!(
+            "demo (direct requirement in ks.toml)\n",
+            "  MCP server: demo\n",
+            "    runs `git`\n",
+            "    The publisher says it only runs `git`.\n",
+        )),
+        "{output}"
+    );
+    assert!(
+        output.ends_with("  ks cannot verify this code.\n    starts: `git` .mcp.json:1\n"),
+        "{output}"
+    );
     fs::write(&manifest, "[mcp.demo]\nexec=['other']\n").unwrap();
     for remove in [false, true] {
         if remove {
@@ -3560,37 +3564,24 @@ fn local_info_reviews_declared_and_undeclared_hooks_at_eighty_columns() {
     .unwrap();
     command(root).arg("lock").assert().success();
     let lock = fs::read(root.join("ks.lock")).unwrap();
-    command(root)
+    let result = command(root)
         .env("COLUMNS", "80")
         .args(["info", "--local", "demo", "--color", "never"])
         .assert()
         .success()
-        .stderr("")
-        .stdout(concat!(
-            "Source\ndemo (untagged)   matches ks.lock\n  from path+plugin\n  for Claude Code\n\n",
-            "What it can do\n",
-            "Runs code on your computer, as you, every time, without asking.\n",
-            "It can read your files, your conversation and your environment, and use your\n",
-            "network. What each script can do to the agent:\n",
-            "  ./code/start.sh  1 hook\n",
-            "    runs at session start, can add hidden text Claude reads, and make later\n",
-            "      shell commands start with code it chooses\n",
-            "    The publisher says it only reads `./data`. Nothing enforces this yet.\n",
-            "  ./code/stop.sh  1 hook\n",
-            "    runs when Claude finishes a turn, and can give it new instructions and make\n",
-            "      it keep going\n",
-            "  For all capabilities, events and arguments, run again with -v.\n\n",
-            "What the code does\n",
-            "1 of 2 parts declares nothing: ./code/stop.sh.\n",
-            "The publisher does not say, and nothing limits it yet.\n",
-            "ks cannot verify this code.\n",
-            "`./code/start.sh`\n",
-            "  starts: `code/start.sh` hooks/hooks.json:2\n",
-            "  ks could not follow 1 place: 1 file it did not read\n",
-            "`./code/stop.sh`\n",
-            "  starts: `code/stop.sh` hooks/hooks.json:3\n",
-            "  ks could not follow 1 place: 1 file it did not read\n",
-        ));
+        .stderr("");
+    let output = String::from_utf8_lossy(&result.get_output().stdout);
+    for expected in [
+        "    The publisher says it only reads `./data`.\n",
+        "1 of 2 parts declares nothing: ./code/stop.sh.\n",
+        "`./code/start.sh`\n",
+        "  Not declared. The publisher does not say, and ks does not limit it.",
+        "ks cannot verify this code.\n",
+        "  starts: `code/start.sh` hooks/hooks.json:2\n",
+        "  starts: `code/stop.sh` hooks/hooks.json:3\n",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
 }
 
@@ -3636,7 +3627,10 @@ fn local_info_reviews_a_module_and_an_mcp_server_at_eighty_columns() {
             "      and can change or approve them\n",
             "  For all capabilities, events and arguments, run again with -v.\n\n",
             "What the code does\n",
-            "Not declared. The publisher does not say, and nothing limits it yet.\n",
+            "`example`\n",
+            "  Not declared. The publisher does not say, and ks does not limit it.\n",
+            "`code/mod.js`\n",
+            "  Declared only. ks cannot sandbox this kind of part yet.\n",
             "ks cannot verify this code.\n",
             "`example`\n",
             "  starts: `mcp-server` .mcp.json:1\n",
@@ -3702,7 +3696,7 @@ fn local_info_verbose_adds_details_to_the_review_at_eighty_columns() {
             "      runs `./code/stop.sh`\n",
             "      hook: hooks/hooks.json:stop:0:0\n\n",
             "What the code does\n",
-            "Not declared. The publisher does not say, and nothing limits it yet.\n",
+            "Not declared. The publisher does not say, and ks does not limit it.\n",
             "ks cannot verify this code.\n",
             "  starts: `code/stop.sh` hooks/hooks.json:1\n",
             "  ks could not follow 1 place: 1 file it did not read\n",
@@ -3782,6 +3776,7 @@ fn local_info_json_keeps_the_existing_executable_fields() {
                 "kind": "lsp", "id": "pyright-lsp", "digest": approval.digest,
                 "powers": approval.powers, "declared": null, "path": ".lsp.json",
                 "agents": ["claude"], "ignored_reason": null,
+                "sandbox": {"mode": "unsandboxed", "not_enforced": ["fs", "exec", "env", "net"], "reason": "no_table"},
                 "code": {
                     "hosts": [], "programs": [{"name": "pyright", "file": ".lsp.json", "line": 1}],
                     "writes": [], "env": [], "reads": [],

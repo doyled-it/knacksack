@@ -8,8 +8,9 @@ use crate::{
     ExitCode, Globals,
     agents::AgentEnv,
     executable::{approval_parts, runs},
-    lock::Lock,
-    output::{diagnostic::Diagnostic, sanitize, sync},
+    lock::{Approval, Lock, approval_manifest},
+    output::{diagnostic::Diagnostic, sanitize, sync, theme::Theme},
+    sandbox::part::{ScopeStatus, agent_address},
     store::{Store, StoreEnv, cache_dir},
     sync::{
         desired, engine,
@@ -116,7 +117,15 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
             agents.push((agent, adapter.owned(&env, &session.scope)?));
         }
     }
-    let store = (globals.verbose > 0 && !globals.json)
+    let details = globals.verbose > 0 || globals.json;
+    let sandbox = details.then(|| {
+        ScopeStatus::read(
+            &env.state_dir,
+            &session.scope,
+            stamp.as_ref().map(|stamp| stamp.sandbox_mode),
+        )
+    });
+    let store = details
         .then(|| {
             cache_dir(&StoreEnv::from_process())
                 .and_then(Store::open)
@@ -129,21 +138,54 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
         .iter()
         .map(|package| {
             let mut row = sync::package(package);
-            if globals.verbose > 0 && !globals.json {
+            if let Some(sandbox) = &sandbox {
                 let manifest_dir = session.paths.manifest.parent().expect("scope has a parent");
                 let parts = scope::verified_package_entries(store.as_ref(), manifest_dir, package)
-                    .map(|entries| scope::local_parts(&entries, package))
+                    .map(|entries| {
+                        let (kind, parts) = scope::local_parts(&entries, package)
+                            .map_err(|error| error.to_string())?;
+                        let manifest = approval_manifest(&entries)?;
+                        Ok::<_, String>((kind, parts, manifest))
+                    })
                     .transpose();
                 let labels = match parts {
-                    Ok(Some((kind, parts))) => approval_parts(&parts)
-                        .filter(|part| {
+                    Ok(Some((kind, parts, manifest))) => {
+                        let mut labels = Vec::new();
+                        let mut executables = Vec::new();
+                        let theme = Theme::for_stdout(globals);
+                        for part in approval_parts(&parts).filter(|part| {
                             package.agents.is_empty()
                                 || package.agents.iter().any(|&agent| {
                                     runs(agent, part.source) == crate::executable::Runs::Yes
                                 })
-                        })
-                        .map(|part| scope::local_part_label(kind, part, true))
-                        .collect(),
+                        }) {
+                            let (_, declaration) = Approval::for_part(part, &manifest);
+                            let table = declaration.map(crate::manifest::Powers::table);
+                            let states = sandbox.states(package, part, table.as_ref());
+                            if globals.json {
+                                let mut executable =
+                                    json!({"kind": part.kind.as_str(), "id": part.id});
+                                states.add_json_fields(&mut executable);
+                                executables.push(executable);
+                            } else {
+                                labels.push(scope::local_part_label(kind, part, true));
+                                let mut status = Vec::new();
+                                let _ = crate::output::sandbox::write_states(
+                                    &mut status,
+                                    &theme,
+                                    "  ",
+                                    &states,
+                                    agent_address(part),
+                                );
+                                let status = String::from_utf8_lossy(&status);
+                                labels.extend(status.lines().map(str::to_owned));
+                            }
+                        }
+                        if globals.json {
+                            row["executables"] = json!(executables);
+                        }
+                        labels
+                    }
                     fallback => {
                         let mut labels = Vec::new();
                         if let Err(error) = fallback {
@@ -165,7 +207,9 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
                         labels
                     }
                 };
-                row["executable_labels"] = json!(labels);
+                if !globals.json {
+                    row["executable_labels"] = json!(labels);
+                }
             }
             let mut outcomes = Map::new();
             for (agent, owned) in &agents {

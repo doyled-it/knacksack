@@ -66,7 +66,7 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
     }
     if !globals.json && !globals.quiet {
         for package in &code {
-            let note = code::check_note(
+            let mut note = code::check_note(
                 &theme,
                 package.folder.as_deref().unwrap_or(&package.name),
                 package
@@ -74,6 +74,27 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
                     .iter()
                     .map(|part| (part.kind, part.label.as_str(), &part.findings)),
                 globals.verbose > 0,
+            );
+            let mut sandbox_lines = Vec::new();
+            for part in &package.parts {
+                let _ = writeln!(
+                    &mut sandbox_lines,
+                    "  {}",
+                    crate::output::sanitize::entry(&part.label)
+                );
+                let _ = crate::output::sandbox::write_states(
+                    &mut sandbox_lines,
+                    &theme,
+                    "    ",
+                    &part.sandbox,
+                    part.address.as_deref(),
+                );
+            }
+            note.body.splice(
+                0..0,
+                String::from_utf8_lossy(&sandbox_lines)
+                    .lines()
+                    .map(str::to_owned),
             );
             let _ = note.render(&mut stderr, &theme);
         }
@@ -89,11 +110,13 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
             code.iter()
                 .flat_map(|package| {
                     package.parts.iter().map(|part| {
-                        json!({
+                        let mut fields = json!({
                             "plugin": package.name, "plugin_path": package.folder,
                             "kind": part.kind.as_str(), "id": part.id,
                             "path": part.path, "code": CodeView::from(&part.findings),
-                        })
+                        });
+                        part.sandbox.add_json_fields(&mut fields);
+                        fields
                     })
                 })
                 .collect::<Vec<_>>()
