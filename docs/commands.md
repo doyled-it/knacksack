@@ -216,6 +216,13 @@ ks tree
 
 Show every dependency chain that leads to a locked package. If two packages share a name, give the full source to pick one. It works offline.
 
+When the package tree verifies, `ks why` shows findings below the executable
+parts and their declared powers. Parts with matching findings share a block.
+Use `-v` to see every finding and each location the reader could not follow.
+With `--json`, `executables` lists `{kind, id, path, code}` entries for the
+queried package. `code` uses the [local info format](#ks-info). The
+`executables` field is omitted when the command only has the lock.
+
 For a folder marketplace outside the project, the `marketplace folder:` line shows the declared path and its resolved absolute path. With `--json`, the `marketplace_folder` object contains `declared` and `resolved`.
 
 ```sh

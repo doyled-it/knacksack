@@ -5,16 +5,35 @@ use std::{
     path::Path,
 };
 
+use knacksack_index::code::read_parts;
 use serde_json::json;
 
 use crate::{
     ExitCode, Globals,
+    agents::{Agent, PackageKind},
+    executable::ExecPart,
     lock::{Approval, Lock, LockedPackage, approval_manifest},
+    manifest::Manifest,
     marketplace::folder,
-    output::{diagnostic::Diagnostic, powers, sanitize, sync, theme::Theme},
+    output::{
+        code::{self, CodeView, PartFindings},
+        diagnostic::Diagnostic,
+        powers, sanitize, sync,
+        theme::Theme,
+    },
     store::{Store, StoreEnv, cache_dir},
-    sync::graph::{Graph, SelectionError},
+    sync::{
+        desired,
+        graph::{Graph, SelectionError},
+        trust::locked_part_runs_on,
+    },
 };
+
+struct ReadPackage {
+    kind: PackageKind,
+    manifest: Manifest,
+    parts: Vec<(ExecPart, PartFindings)>,
+}
 
 pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
     let result = super::scope::require_paths(globals, "why").and_then(|paths| {
@@ -49,22 +68,24 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
             }),
         })?;
         let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
-        let folder = chains
+        let package = chains
             .first()
             .and_then(|chain| chain.last())
-            .and_then(|package| folder_location(&lock, manifest_dir, package));
+            .expect("a successful query has a chain to the package");
+        let folder = folder_location(&lock, manifest_dir, package);
+        let store = cache_dir(&StoreEnv::from_process())
+            .and_then(Store::open)
+            .ok();
+        let reading = read_package(store.as_ref(), manifest_dir, package);
         if !globals.json {
             let theme = Theme::for_stdout(globals);
-            let store = cache_dir(&StoreEnv::from_process())
-                .and_then(Store::open)
-                .ok();
             let _ = write_explanation(
                 &mut io::stdout().lock(),
                 &theme,
                 &chains,
-                store.as_ref(),
-                manifest_dir,
+                package,
                 folder.as_ref(),
+                &reading,
                 globals.verbose > 0,
             );
         }
@@ -73,12 +94,52 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
         if let Some((declared, resolved)) = folder {
             fields["marketplace_folder"] = json!({"declared": declared, "resolved": resolved});
         }
+        if globals.json && let Ok(Some(reading)) = reading {
+            fields["executables"] = json!(reading.parts.iter().map(|(part, findings)| {
+                json!({"kind": part.kind.as_str(), "id": part.id, "path": part.definition_path, "code": CodeView::from(findings)})
+            }).collect::<Vec<_>>());
+        }
         Ok(fields)
     });
     match result {
         Ok(fields) => sync::data(globals, fields),
         Err(error) => sync::failure(globals, &error, Default::default()),
     }
+}
+
+fn read_package(
+    store: Option<&Store>,
+    manifest_dir: &Path,
+    package: &LockedPackage,
+) -> Result<Option<ReadPackage>, String> {
+    let Some(entries) = super::scope::verified_package_entries(store, manifest_dir, package) else {
+        return Ok(None);
+    };
+    let (kind, selection) =
+        super::scope::local_parts(&entries, package).map_err(|error| error.to_string())?;
+    let manifest = approval_manifest(&entries)?;
+    let runs = |part: &ExecPart| {
+        [Agent::Claude, Agent::Codex]
+            .into_iter()
+            .any(|agent| desired::targets(package, agent) && locked_part_runs_on(part, agent))
+    };
+    let requested: Vec<_> = selection.parts.iter().filter(|part| runs(part)).collect();
+    let readings = read_parts(&entries, &selection, &requested);
+    let parts = selection
+        .parts
+        .into_iter()
+        .filter(runs)
+        .zip(readings)
+        .map(|(part, findings)| {
+            let findings = code::part_findings(&part, findings);
+            (part, findings)
+        })
+        .collect();
+    Ok(Some(ReadPackage {
+        kind,
+        manifest,
+        parts,
+    }))
 }
 
 fn folder_location<'a>(
@@ -101,9 +162,9 @@ fn write_explanation(
     out: &mut impl Write,
     theme: &Theme,
     chains: &[Vec<&LockedPackage>],
-    store: Option<&Store>,
-    manifest_dir: &Path,
+    package: &LockedPackage,
     folder: Option<&(&str, String)>,
+    reading: &Result<Option<ReadPackage>, String>,
     verbose: bool,
 ) -> io::Result<()> {
     for chain in chains {
@@ -114,9 +175,6 @@ fn write_explanation(
             writeln!(out, "{}", names.join(" -> "))?;
         }
     }
-    let Some(package) = chains.first().and_then(|chain| chain.last()) else {
-        return Ok(());
-    };
     if let Some((declared, resolved)) = folder {
         writeln!(
             out,
@@ -132,43 +190,29 @@ fn write_explanation(
             .iter()
             .any(|exclusion| approval.excluded_by(exclusion))
     };
-    let verified = super::scope::verified_package_entries(store, manifest_dir, package)
-        .map(|entries| {
-            let (kind, parts) =
-                super::scope::local_parts(&entries, package).map_err(|error| error.to_string())?;
-            let manifest = approval_manifest(&entries)?;
-            Ok::<_, String>((kind, parts, manifest))
-        })
-        .transpose();
-    let error = match verified {
-        Ok(Some((kind, parts, manifest))) => {
-            for part in crate::executable::approval_parts(&parts).filter(|part| {
-                let id = crate::agents::PartId::from(*part);
-                package.agents.is_empty()
-                    || package.agents.iter().any(|&agent| {
-                        id.runs_on(agent)
-                            && (agent != crate::agents::Agent::Codex
-                                || crate::agents::parts::unsupported_codex_hook_event(part)
-                                    .is_none())
-                    })
-            }) {
-                let (_, declaration) = Approval::for_part(part, &manifest);
-                let label = super::scope::local_part_label(kind, part, verbose);
-                writeln!(out, "  {}", sanitize::entry(&label))?;
-                writeln!(out, "    {}", crate::agents::parts::execution_detail(part))?;
-                let table = declaration.map(crate::manifest::Powers::table);
-                powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
-            }
-            return Ok(());
+    if let Ok(Some(reading)) = reading {
+        let mut labels = Vec::new();
+        for (part, _) in &reading.parts {
+            let (_, declaration) = Approval::for_part(part, &reading.manifest);
+            let label = super::scope::local_part_label(reading.kind, part, verbose);
+            writeln!(out, "  {}", sanitize::entry(&label))?;
+            writeln!(out, "    {}", crate::agents::parts::execution_detail(part))?;
+            let table = declaration.map(crate::manifest::Powers::table);
+            powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
+            labels.push(label);
         }
-        Ok(None) => None,
-        Err(error) => Some(error),
-    };
+        let findings = labels
+            .iter()
+            .zip(&reading.parts)
+            .map(|(label, (_, findings))| (label.as_str(), Some(findings)));
+        return code::write_prompt(out, theme, findings, verbose, "  ");
+    }
+    let error = reading.as_ref().err();
     if error.is_some() || package.approvals.is_empty() {
         let warning = theme.paint(Theme::warning(), super::scope::PARTS_UNREADABLE);
         writeln!(out, "  {warning}")?;
         if let Some(error) = error {
-            writeln!(out, "    {}", sanitize::text(&error))?;
+            writeln!(out, "    {}", sanitize::text(error))?;
         }
     }
     if !package.approvals.is_empty() {

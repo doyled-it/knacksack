@@ -2947,6 +2947,65 @@ fn changing_a_hook_or_mcp_after_cache_eviction_keeps_the_restart_cause() {
 }
 
 #[test]
+fn why_groups_code_findings_and_returns_full_json_for_the_queried_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[(
+            "hooks/hooks.json",
+            r#"{"hooks":{
+            "SessionStart":[{"hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/code/ready.sh\""}]}],
+            "Stop":[{"hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/code/ready.sh\""}]}]
+        }}"#,
+            "",
+            "",
+        )],
+    );
+    let script = (1..=6).fold("#!/bin/sh\n".to_owned(), |mut script, n| {
+        script.push_str(&format!("curl https://h{n}.example.org\n"));
+        script
+    });
+    fs::write(root.join("plugin/code/ready.sh"), script).unwrap();
+    command(root).arg("lock").assert().success();
+    let text = command(root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stderr("");
+    let stdout = String::from_utf8_lossy(&text.get_output().stdout);
+    assert_eq!(stdout.matches("  ks cannot verify this code.\n").count(), 1);
+    assert_eq!(stdout.matches("    contacts:").count(), 1);
+    assert!(
+        stdout
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("1 more, run again with -v"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("h6.example.org"));
+    command(root)
+        .args(["why", "demo", "-v"])
+        .assert()
+        .success()
+        .stdout(contains("`h6.example.org`").and(contains("code/ready.sh:7")));
+    let result = command(root)
+        .args(["why", "demo", "--json"])
+        .assert()
+        .success();
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let parts = document["executables"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["kind"], "hook");
+    assert_eq!(parts[0]["id"], "hooks/hooks.json:session_start:0:0");
+    assert_eq!(parts[0]["path"], "hooks/hooks.json");
+    for part in parts {
+        assert_eq!(part["code"]["hosts"].as_array().unwrap().len(), 6);
+    }
+}
+
+#[test]
 fn why_shows_summary_and_reserves_detail_for_verbose() {
     use knacksack::{
         checksum::{Domain, Entry, EntryKind, checksum},
@@ -2993,16 +3052,17 @@ fn why_shows_summary_and_reserves_detail_for_verbose() {
     let declared = format!("    The publisher says it only runs `git`. {DECLARED_NOTE}\n");
     let detail = "    Declared entries:\n      runs `git`\n";
     let undeclared = "  MCP server: other\n    runs `git`\n    does not say what it may do: assume it can read and write anything and reach any server\n";
+    let findings = "  ks cannot verify this code.\n    starts: `git` .mcp.json:1\n";
     command(root)
         .args(["why", "demo"])
         .assert()
         .success()
-        .stdout(format!("{head}{declared}{undeclared}"));
+        .stdout(format!("{head}{declared}{undeclared}{findings}"));
     command(root)
         .args(["why", "demo", "-v"])
         .assert()
         .success()
-        .stdout(format!("{head}{declared}{detail}{undeclared}"));
+        .stdout(format!("{head}{declared}{detail}{undeclared}{findings}"));
 }
 
 #[test]
@@ -3033,6 +3093,12 @@ fn why_warns_when_an_edited_skill_no_longer_matches_the_lock() {
             "demo (direct requirement in ks.toml)\n",
             "  \x1b[1m\x1b[33mcould not read this package to list the parts that run code\x1b[0m\n",
         ));
+    let result = command(root)
+        .args(["why", "demo", "--json"])
+        .assert()
+        .success();
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert!(document.get("executables").is_none());
 }
 
 #[cfg(unix)]
@@ -3095,6 +3161,8 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
                 "  MCP server: demo\n",
                 "    runs `git`\n",
                 "    The publisher says it only runs `git`. {}\n",
+                "  ks cannot verify this code.\n",
+                "    starts: `git` .mcp.json:1\n",
             ),
             DECLARED_NOTE
         ));
