@@ -456,7 +456,7 @@ fn annotated_tag_peeling_stops_after_eight_lookups() {
 fn jwks_redirect_and_invalid_oauth_client_id_make_no_followup_request() {
     run(async {
         let http = FakeHttp::default();
-        let mut github = github(&http).with_oauth_app("a/../b", "fixture-secret");
+        let github = github(&http).with_oauth_app("a/../b", "fixture-secret");
         assert!(!github.token_app_matches("fixture-token").await);
         assert!(http.requests.borrow().is_empty());
         let reads = http.reply(
@@ -561,7 +561,7 @@ fn oauth_check_uses_basic_auth_and_keeps_credentials_out_of_debug_and_errors() {
 fn status_mapping_and_jwks_cache_preserve_retryability_and_the_last_good_keys() {
     run(async {
         let http = FakeHttp::default();
-        let mut github = github(&http);
+        let github = github(&http);
         assert_eq!(github.jwks().unwrap_err().http_status(), 503);
         http.json(serde_json::json!({"keys": [{"kid": "known", "kty": "RSA"}]}));
         github.refresh_jwks().await.unwrap();
@@ -590,5 +590,62 @@ fn status_mapping_and_jwks_cache_preserve_retryability_and_the_last_good_keys() 
         let requests = http.requests.borrow();
         assert_eq!(requests[0].url, JWKS);
         assert!(!requests[0].headers.contains_key("Authorization"));
+    });
+}
+
+#[test]
+fn cached_jwks_expire_and_a_later_success_restores_them() {
+    use knacksack_index::registry::Timestamp;
+    use std::cell::Cell;
+
+    run(async {
+        let http = FakeHttp::default();
+        let start: Timestamp = "2026-12-21T00:00:00Z".parse().unwrap();
+        let now = std::rc::Rc::new(Cell::new(start));
+        let clock = now.clone();
+        let github = github(&http).with_time_source(move || clock.get());
+        http.json(serde_json::json!({"keys": [{"kid": "first", "kty": "RSA"}]}));
+        github.refresh_jwks().await.unwrap();
+        now.set(start.checked_add_seconds(86_400).unwrap());
+        assert!(github.jwks().is_ok());
+        now.set(start.checked_add_seconds(86_401).unwrap());
+        http.reply(500, &[], &[]);
+        assert!(github.refresh_jwks().await.is_err());
+        assert!(github.jwks().is_err());
+        http.json(serde_json::json!({"keys": [{"kid": "next", "kty": "RSA"}]}));
+        github.refresh_jwks().await.unwrap();
+        assert_eq!(github.jwks().unwrap().keys[0].kid.as_deref(), Some("next"));
+        assert_eq!(github.jwks_age_secs(), Some(0));
+    });
+}
+
+#[test]
+fn invalid_hosted_kill_switch_refuses_hold_release_without_contacting_github() {
+    use registry_service::{
+        handlers::Service, index::IndexWriter, state::MemoryState, store::MemoryStore,
+        traits::Ed25519Signer,
+    };
+    use registry_worker::{clock::FixedClock, config::load_hosted};
+
+    run(async {
+        let config = load_hosted("production", "", Some("invalid")).unwrap();
+        let clock = FixedClock::new("2026-12-21T00:00:00Z".parse().unwrap());
+        let writer = IndexWriter::open(
+            MemoryStore::default(),
+            Ed25519Signer::new("test", &[7; 32]),
+            clock,
+            &config.service,
+        )
+        .await;
+        let http = FakeHttp::default();
+        let service = Service::new(
+            github(&http),
+            writer,
+            MemoryState::new(clock),
+            config.service,
+        );
+        let error = service.release_due_holds().await.unwrap_err();
+        assert_eq!(error.kind, "publish_disabled");
+        assert!(http.requests.borrow().is_empty());
     });
 }
