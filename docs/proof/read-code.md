@@ -3,10 +3,11 @@
 <!-- diataxis: reference -->
 
 This records what the code reader lists in the trust review, how well it did on real plugins, and
-the real `ks` screens. The screens come from `proof/read-code-review.py`, which runs the binary of
+the real `ks` screens. The review screens come from `proof/read-code-review.py`, which runs the binary of
 this branch on a pseudo terminal under scratch HOMEs; the real agents are read only for their
 versions. Regenerate them with `uv run --no-project --with pyte python proof/read-code-review.py
-target/debug/ks`.
+target/debug/ks`. The `ks info`, `ks why`, `ks check` and JSON captures come from
+`proof/read-code-commands.py` (same command, run from `proof/`); it puts no agent on PATH.
 
 ## Result
 
@@ -101,6 +102,33 @@ script (not followed: shown as one place ks could not follow, and its writes are
 
 The `launchers` screens below show a hook's own launcher in the "starts" line.
 
+## Finish for 0.1.0: downloads, caps and the other commands
+
+Three decisions are in the screens below.
+
+- A downloaded package is named with where it comes from: "It downloads `search-mcp@latest` from
+  npm each time it starts, and ks cannot see its code." The sentence adds that the publisher can
+  change what it runs without a new release only when the spec has no exact version. Every part of
+  it comes from the command: the runner gives npm, PyPI or Docker Hub unless the command names a
+  host, and a version counts as exact for npm `name@1.2.3`, Python `name==1.2.3`, a Docker
+  `@sha256` digest or a 40-digit Git ref. For `docker run` and `podman run` without
+  `--pull=always` the sentence says "when it starts", because the command alone does not say the
+  image is fetched each time. A local path is not called a download.
+- The caps stay at 5 items per topic and 48 characters. With `-v` there is no cap and every place
+  ks could not follow is listed with its file and line. The overflow line reads "and N more, run
+  again with -v". A download spec is never cut to 48 characters, since a cut would hide the version.
+- `ks info --local`, `ks why` and `ks check` print the same findings, and `--json` adds a `code`
+  object to each part. `ks info --local` stays offline and read-only (a test compares file times
+  under the scratch HOME, config, cache and state folders before and after).
+
+Real-home audit for the two proof runs: `~/.claude/settings.json` was last written on Dec 18 and
+`~/.codex/config.toml` at 18:31, both outside the run windows.
+
+Independent review (a Sonnet reviewer, read-only, with real runs on scratch fixtures) in two rounds:
+the first found 4 important and 8 minor items in the download wording and grouping, the second
+1 important, 4 minor and 2 nit items in the three commands. Each was fixed and its test added;
+the important ones were local paths and URL, git, `-i` and `--spec` sources reported as npm or
+PyPI, grouped parts losing items under `-v`, and `ks check` reading parts no targeted agent runs.
 
 ## claude-security
 
@@ -147,7 +175,8 @@ ks cannot verify this code.
 `hooks/hooks.sh`, `skill threat-model`
   contacts: `security.example.org` hooks/hooks.sh:2
   starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3,
-    `sh` hooks/hooks.json:2
+    `sh` hooks/hooks.json:2, `sh` hooks/hooks.json:3, `sh`
+    hooks/hooks.json:5, and 3 more, run again with -v
   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`
     hooks/hooks.sh:4
   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4,
@@ -190,20 +219,18 @@ ks cannot verify this code.
 │       and can block it or add hidden text Claude reads   │
 │   skill threat-model                                     │
 │     1 hook, leaving it out removes the skill             │
-╭─ Decision ───────────────────────────── ↓ 27 more lines ─╮
+╭─ Decision ───────────────────────────── ↓ 29 more lines ─╮
 │ ? Let claude-security run this code?                     │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose             1-25 of 52
+ ↑↓ scroll   y yes   n no   c choose             1-25 of 54
 ```
 
 ### boxed, 60 columns, after End
 
 ```text
-│   hooks/live/register.js  1 module                       │
-│     runs inside Claude Code itself, unsandboxed: sees    │
 │       every prompt and action, and can change or approve │
 │       them                                               │
 │   For all capabilities, events and arguments, run again  │
@@ -216,7 +243,9 @@ ks cannot verify this code.
 │ `hooks/hooks.sh`, `skill threat-model`                   │
 │   contacts: `security.example.org` hooks/hooks.sh:2      │
 │   starts: `curl` hooks/hooks.sh:2, `git`                 │
-│     hooks/hooks.sh:3, `sh` hooks/hooks.json:2            │
+│     hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`      │
+│     hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3   │
+│     more, run again with -v                              │
 │   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`  │
 │     hooks/hooks.sh:4                                     │
 │   reads variables: `CLAUDE_PLUGIN_DATA`                  │
@@ -227,13 +256,13 @@ ks cannot verify this code.
 │ `hooks/live/register.js`                                 │
 │   ks found none of these in the code it read.            │
 ╰──────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────── ↑ 27 above ─╮
+╭─ Decision ────────────────────────────────── ↑ 29 above ─╮
 │ ? Let claude-security run this code?                     │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose            28-52 of 52
+ ↑↓ scroll   y yes   n no   c choose            30-54 of 54
 ```
 
 ### plain, 100 columns
@@ -267,7 +296,8 @@ Not declared. The publisher does not say, and nothing limits it yet.
 ks cannot verify this code.
 `hooks/hooks.sh`, `skill threat-model`
   contacts: `security.example.org` hooks/hooks.sh:2
-  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2
+  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
+    hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3 more, run again with -v
   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
   ks could not follow 1 place: 1 access computed at run time
@@ -308,19 +338,18 @@ ks cannot verify this code.
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ What the code does ─────────────────────────────────────────────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing limits it yet.                             │
-╭─ Decision ───────────────────────────────────────────────────────────────────── ↓ 10 more lines ─╮
+╭─ Decision ───────────────────────────────────────────────────────────────────── ↓ 11 more lines ─╮
 │ ? Let claude-security run this code?                                                             │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 35
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 36
 ```
 
 ### boxed, 100 columns, after End
 
 ```text
-│     can answer permission prompts for you, and change your permission rules and mode             │
 │     can rewrite, block or approve Claude's actions before they run, without asking you           │
 │     sees what Claude ran and got back, and can change or add to what Claude reads                │
 │     sees actions that failed, and can add hidden text Claude reads                               │
@@ -338,20 +367,21 @@ ks cannot verify this code.
 │ ks cannot verify this code.                                                                      │
 │ `hooks/hooks.sh`, `skill threat-model`                                                           │
 │   contacts: `security.example.org` hooks/hooks.sh:2                                              │
-│   starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2               │
+│   starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`         │
+│     hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3 more, run again with -v                   │
 │   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4                         │
 │   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4  │
 │   ks could not follow 1 place: 1 access computed at run time                                     │
 │ `hooks/live/register.js`                                                                         │
 │   ks found none of these in the code it read.                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 10 above ─╮
+╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 11 above ─╮
 │ ? Let claude-security run this code?                                                             │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel         11-35 of 35
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel         12-36 of 36
 ```
 
 ## nonfiction-superpowers
@@ -535,8 +565,9 @@ ks cannot verify this code.
 `search`
   contacts: (host given at run time) .mcp.json:1
   starts: `npx` .mcp.json:1
-  It runs a downloaded package (`search-mcp@latest`) and ks
-    cannot see its code.
+  It downloads `search-mcp@latest` from npm each time it
+    starts, and ks cannot see its code. The publisher can
+    change what it runs without a new release.
 
 ? Let fetcher run this code?
   y  yes, install everything
@@ -572,19 +603,18 @@ ks cannot verify this code.
 │     is a program Claude can call as a tool               │
 │     runs `npx -y search-mcp@latest`                      │
 │   For all capabilities, events and arguments, run again  │
-╭─ Decision ───────────────────────────── ↓ 18 more lines ─╮
+╭─ Decision ───────────────────────────── ↓ 19 more lines ─╮
 │ ? Let fetcher run this code?                             │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose             1-25 of 43
+ ↑↓ scroll   y yes   n no   c choose             1-25 of 44
 ```
 
 ### boxed, 60 columns, after End
 
 ```text
-│     connects to `https://mcp.example.org/v1`             │
 │   search  1 MCP server                                   │
 │     fetches and runs code that is not pinned to a        │
 │       version                                            │
@@ -606,16 +636,17 @@ ks cannot verify this code.
 │ `search`                                                 │
 │   contacts: (host given at run time) .mcp.json:1         │
 │   starts: `npx` .mcp.json:1                              │
-│   It runs a downloaded package (`search-mcp@latest`) and │
-│     ks cannot see its code.                              │
+│   It downloads `search-mcp@latest` from npm each time it │
+│     starts, and ks cannot see its code. The publisher    │
+│     can change what it runs without a new release.       │
 ╰──────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────── ↑ 18 above ─╮
+╭─ Decision ────────────────────────────────── ↑ 19 above ─╮
 │ ? Let fetcher run this code?                             │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose            19-43 of 43
+ ↑↓ scroll   y yes   n no   c choose            20-44 of 44
 ```
 
 ### plain, 100 columns
@@ -654,7 +685,8 @@ ks cannot verify this code.
 `search`
   contacts: (host given at run time) .mcp.json:1
   starts: `npx` .mcp.json:1
-  It runs a downloaded package (`search-mcp@latest`) and ks cannot see its code.
+  It downloads `search-mcp@latest` from npm each time it starts, and ks cannot see its code. The
+    publisher can change what it runs without a new release.
 
 ? Let fetcher run this code?
   y  yes, install everything
@@ -690,19 +722,18 @@ ks cannot verify this code.
 │ Not declared. The publisher does not say, and nothing limits it yet.                             │
 │ ks cannot verify this code.                                                                      │
 │ `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`                                                  │
-╭─ Decision ───────────────────────────────────────────────────────────────────── ↓ 10 more lines ─╮
+╭─ Decision ───────────────────────────────────────────────────────────────────── ↓ 11 more lines ─╮
 │ ? Let fetcher run this code?                                                                     │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 35
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 36
 ```
 
 ### boxed, 100 columns, after End
 
 ```text
-│     sees what Claude ran and got back, and can change or add to what Claude reads                │
 │   remote  1 MCP server                                                                           │
 │     talks to a server it does not control                                                        │
 │     is a program Claude can call as a tool                                                       │
@@ -725,15 +756,16 @@ ks cannot verify this code.
 │ `search`                                                                                         │
 │   contacts: (host given at run time) .mcp.json:1                                                 │
 │   starts: `npx` .mcp.json:1                                                                      │
-│   It runs a downloaded package (`search-mcp@latest`) and ks cannot see its code.                 │
+│   It downloads `search-mcp@latest` from npm each time it starts, and ks cannot see its code. The │
+│     publisher can change what it runs without a new release.                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 10 above ─╮
+╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 11 above ─╮
 │ ? Let fetcher run this code?                                                                     │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel         11-35 of 35
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel         12-36 of 36
 ```
 
 ## launchers
@@ -929,4 +961,1100 @@ ks cannot verify this code.
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 27
+```
+
+## Commands: claude-security
+
+### ks info --local, 60 columns
+
+```text
+$ ks info --local claude-security
+Source
+claude-security (untagged)   matches ks.lock
+  from path+pk/claude-security
+  for Claude Code and Codex
+
+What it can do
+Runs code on your computer, as you, every time, without
+asking.
+It can read your files, your conversation and your
+environment, and use your network. What each script can do
+to the agent:
+  hooks/hooks.sh  8 hooks
+    sees what the agent ran and got back, and can change or
+      add to what the agent reads
+    On Claude Code:
+      can answer permission prompts for you, and change your
+        permission rules and mode
+      can rewrite, block or approve Claude's actions before
+        they run, without asking you
+      sees actions that failed, and can add hidden text
+        Claude reads
+      sees each command you type that becomes a prompt, and
+        can block it or add hidden text Claude reads
+    On Codex:
+      can answer approval prompts for you
+      can rewrite or block Codex's actions before they run
+    Codex does not run 3 of these hooks (see failed actions,
+      see your commands).
+  skill threat-model
+    1 hook, leaving it out removes the skill
+    On Claude Code:
+      can rewrite, block or approve Claude's actions before
+        they run, without asking you
+    Codex does not run this.
+  hooks/live/register.js  1 module
+    On Claude Code:
+      runs inside Claude Code itself, unsandboxed: sees
+        every prompt and action, and can change or approve
+        them
+    Codex does not run this.
+  For all capabilities, events and arguments, run again with
+    -v.
+
+What the code does
+Not declared. The publisher does not say, and nothing limits
+it yet.
+ks cannot verify this code.
+`hooks/hooks.sh`, `skill threat-model`
+  contacts: `security.example.org` hooks/hooks.sh:2
+  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3,
+    `sh` hooks/hooks.json:2, `sh` hooks/hooks.json:3, `sh`
+    hooks/hooks.json:5, and 3 more, run again with -v
+  writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`
+    hooks/hooks.sh:4
+  reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4,
+    `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
+  ks could not follow 1 place: 1 access computed at run time
+`hooks/live/register.js`
+  ks found none of these in the code it read.
+```
+
+### ks info --local -v, 60 columns
+
+```text
+$ ks info --local -v claude-security
+What the code does
+Not declared. The publisher does not say, and nothing limits
+it yet.
+ks cannot verify this code.
+`hooks/hooks.sh`, `skill threat-model`
+  contacts: `security.example.org` hooks/hooks.sh:2
+  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3,
+    `sh` hooks/hooks.json:2, `sh` hooks/hooks.json:3, `sh`
+    hooks/hooks.json:5, `sh` hooks/hooks.json:4, `sh`
+    hooks/hooks.json:6, `sh` skills/threat-model/SKILL.md:1
+  writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`
+    hooks/hooks.sh:4
+  reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4,
+    `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
+  ks could not follow 1 place: 1 access computed at run time
+    access computed at run time hooks/hooks.sh:4
+`hooks/live/register.js`
+  ks found none of these in the code it read.
+
+  hook: hooks/hooks.json:permission_request:0:0
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" unanswered || true`
+    Digest: sha256:6253769bdbf9f8e1f9341411f10115aadba44356fdd8fcd72fda46198359feae
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:post_tool_use:0:0
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" metrics || true`
+    Digest: sha256:0377b6890ca8936d4801ad7fbd5da22dfdca7404b6bd0bfc5937f9f20996d7a0
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:post_tool_use:0:1
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" tip push || true`
+    Digest: sha256:d55109f7862a61a55be20267fd27690d7fcfe29d87a1148512407e4c02ae386b
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:post_tool_use:0:2
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" tip pr || true`
+    Digest: sha256:c8a826b37fb6a771fbcefc9e8b982b1b8d05eecd84b26bd527736f9b612fa6af
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:post_tool_use_failure:0:0, Claude Code only
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" metrics || true`
+    Digest: sha256:b0c744a6dd8315de3c8182750a6df739322adfb951d08b29b1216d55f5088cee
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:pre_tool_use:0:0
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" guard || true`
+    Digest: sha256:d9dbaf056af6b5caa0143a47d7e01d5e4ca39eb59a5d2c86c6768a3fff8f3629
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:user_prompt_expansion:0:0, Claude Code only
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" banner`
+    Digest: sha256:dd34e75e7ba1f07082ecb2940547b4e4b5c0c9156126627c91a5b6d23befca12
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:user_prompt_expansion:0:1, Claude Code only
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" turn || true`
+    Digest: sha256:5cb6688b7381a95e244eb39a83189b52339c6c99d73bdf7252bb10d8895d97f7
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: skills/threat-model/SKILL.md:pre_tool_use:0:0, Claude Code only
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" bound || true`
+    Digest: sha256:8001138c051d1efb684b117566b48a115b364ac66fc30455d15c9111801963ff
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  module: hooks/live/register.js, Claude Code only
+    loads code into Claude Code
+    Digest: sha256:c5a533af89073ec733fa21f20de47156456260b5ec191f8e17383c9197e3fced
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+```
+
+### ks why, 60 columns
+
+```text
+$ ks why claude-security
+claude-security (direct requirement in ks.toml)
+  hook: permission_request (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" unanswered || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: post_tool_use (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" metrics || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: post_tool_use (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" tip push || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: post_tool_use (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" tip pr || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: post_tool_use_failure (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" metrics || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: pre_tool_use (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" guard || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: user_prompt_expansion (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" banner`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: user_prompt_expansion (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" turn || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: pre_tool_use in skill threat-model (skills/threat-model/SKILL.md)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" bound || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  module: hooks/live/register.js
+    loads code into Claude Code
+    does not say what it may do: assume it can read and write anything and reach any server
+  ks cannot verify this code.
+  `hook: permission_request (hooks/hooks.json)`,
+    `hook: post_tool_use (hooks/hooks.json)`,
+    `hook: post_tool_use_failure (hooks/hooks.json)`,
+    `hook: pre_tool_use (hooks/hooks.json)`,
+    `hook: user_prompt_expansion (hooks/hooks.json)`,
+    `hook: pre_tool_use in skill threat-model (skills...`
+    contacts: `security.example.org` hooks/hooks.sh:2
+    starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3,
+      `sh` hooks/hooks.json:2, `sh` hooks/hooks.json:3, `sh`
+      hooks/hooks.json:5, and 3 more, run again with -v
+    writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`
+      hooks/hooks.sh:4
+    reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4,
+      `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
+    ks could not follow 1 place: 1 access computed at run
+      time
+  `module: hooks/live/register.js`
+    ks found none of these in the code it read.
+```
+
+### ks info --local, 100 columns
+
+```text
+$ ks info --local claude-security
+Source
+claude-security (untagged)   matches ks.lock
+  from path+pk/claude-security
+  for Claude Code and Codex
+
+What it can do
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  hooks/hooks.sh  8 hooks
+    sees what the agent ran and got back, and can change or add to what the agent reads
+    On Claude Code:
+      can answer permission prompts for you, and change your permission rules and mode
+      can rewrite, block or approve Claude's actions before they run, without asking you
+      sees actions that failed, and can add hidden text Claude reads
+      sees each command you type that becomes a prompt, and can block it or add hidden text Claude
+        reads
+    On Codex:
+      can answer approval prompts for you
+      can rewrite or block Codex's actions before they run
+    Codex does not run 3 of these hooks (see failed actions, see your commands).
+  skill threat-model  1 hook, leaving it out removes the skill
+    On Claude Code:
+      can rewrite, block or approve Claude's actions before they run, without asking you
+    Codex does not run this.
+  hooks/live/register.js  1 module
+    On Claude Code:
+      runs inside Claude Code itself, unsandboxed: sees every prompt and action, and can change or
+        approve them
+    Codex does not run this.
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
+`hooks/hooks.sh`, `skill threat-model`
+  contacts: `security.example.org` hooks/hooks.sh:2
+  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
+    hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3 more, run again with -v
+  writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
+  reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
+  ks could not follow 1 place: 1 access computed at run time
+`hooks/live/register.js`
+  ks found none of these in the code it read.
+```
+
+### ks info --local -v, 100 columns
+
+```text
+$ ks info --local -v claude-security
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
+`hooks/hooks.sh`, `skill threat-model`
+  contacts: `security.example.org` hooks/hooks.sh:2
+  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
+    hooks/hooks.json:3, `sh` hooks/hooks.json:5, `sh` hooks/hooks.json:4, `sh` hooks/hooks.json:6,
+    `sh` skills/threat-model/SKILL.md:1
+  writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
+  reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
+  ks could not follow 1 place: 1 access computed at run time
+    access computed at run time hooks/hooks.sh:4
+`hooks/live/register.js`
+  ks found none of these in the code it read.
+
+  hook: hooks/hooks.json:permission_request:0:0
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" unanswered || true`
+    Digest: sha256:6253769bdbf9f8e1f9341411f10115aadba44356fdd8fcd72fda46198359feae
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:post_tool_use:0:0
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" metrics || true`
+    Digest: sha256:0377b6890ca8936d4801ad7fbd5da22dfdca7404b6bd0bfc5937f9f20996d7a0
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:post_tool_use:0:1
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" tip push || true`
+    Digest: sha256:d55109f7862a61a55be20267fd27690d7fcfe29d87a1148512407e4c02ae386b
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:post_tool_use:0:2
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" tip pr || true`
+    Digest: sha256:c8a826b37fb6a771fbcefc9e8b982b1b8d05eecd84b26bd527736f9b612fa6af
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:post_tool_use_failure:0:0, Claude Code only
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" metrics || true`
+    Digest: sha256:b0c744a6dd8315de3c8182750a6df739322adfb951d08b29b1216d55f5088cee
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:pre_tool_use:0:0
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" guard || true`
+    Digest: sha256:d9dbaf056af6b5caa0143a47d7e01d5e4ca39eb59a5d2c86c6768a3fff8f3629
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:user_prompt_expansion:0:0, Claude Code only
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" banner`
+    Digest: sha256:dd34e75e7ba1f07082ecb2940547b4e4b5c0c9156126627c91a5b6d23befca12
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: hooks/hooks.json:user_prompt_expansion:0:1, Claude Code only
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" turn || true`
+    Digest: sha256:5cb6688b7381a95e244eb39a83189b52339c6c99d73bdf7252bb10d8895d97f7
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  hook: skills/threat-model/SKILL.md:pre_tool_use:0:0, Claude Code only
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" bound || true`
+    Digest: sha256:8001138c051d1efb684b117566b48a115b364ac66fc30455d15c9111801963ff
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  module: hooks/live/register.js, Claude Code only
+    loads code into Claude Code
+    Digest: sha256:c5a533af89073ec733fa21f20de47156456260b5ec191f8e17383c9197e3fced
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+```
+
+### ks why, 100 columns
+
+```text
+$ ks why claude-security
+claude-security (direct requirement in ks.toml)
+  hook: permission_request (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" unanswered || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: post_tool_use (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" metrics || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: post_tool_use (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" tip push || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: post_tool_use (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" tip pr || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: post_tool_use_failure (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" metrics || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: pre_tool_use (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" guard || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: user_prompt_expansion (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" banner`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: user_prompt_expansion (hooks/hooks.json)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" turn || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: pre_tool_use in skill threat-model (skills/threat-model/SKILL.md)
+    runs `sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" bound || true`
+    does not say what it may do: assume it can read and write anything and reach any server
+  module: hooks/live/register.js
+    loads code into Claude Code
+    does not say what it may do: assume it can read and write anything and reach any server
+  ks cannot verify this code.
+  `hook: permission_request (hooks/hooks.json)`, `hook: post_tool_use (hooks/hooks.json)`,
+    `hook: post_tool_use_failure (hooks/hooks.json)`, `hook: pre_tool_use (hooks/hooks.json)`,
+    `hook: user_prompt_expansion (hooks/hooks.json)`,
+    `hook: pre_tool_use in skill threat-model (skills...`
+    contacts: `security.example.org` hooks/hooks.sh:2
+    starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
+      hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3 more, run again with -v
+    writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
+    reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
+    ks could not follow 1 place: 1 access computed at run time
+  `module: hooks/live/register.js`
+    ks found none of these in the code it read.
+```
+
+### ks info --local --json, first executable of 10
+
+```json
+{
+  "kind": "hook",
+  "id": "hooks/hooks.json:permission_request:0:0",
+  "digest": "sha256:6253769bdbf9f8e1f9341411f10115aadba44356fdd8fcd72fda46198359feae",
+  "powers": "sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee",
+  "declared": null,
+  "path": "hooks/hooks.json",
+  "agents": [
+    "claude",
+    "codex"
+  ],
+  "ignored_reason": null,
+  "code": {
+    "hosts": [
+      {
+        "name": "security.example.org",
+        "file": "hooks/hooks.sh",
+        "line": 2
+      }
+    ],
+    "programs": [
+      {
+        "name": "curl",
+        "file": "hooks/hooks.sh",
+        "line": 2
+      },
+      {
+        "name": "git",
+        "file": "hooks/hooks.sh",
+        "line": 3
+      },
+      {
+        "name": "sh",
+        "file": "hooks/hooks.json",
+        "line": 2
+      }
+    ],
+    "writes": [
+      {
+        "name": "${CLAUDE_PLUGIN_DATA}/review.log",
+        "file": "hooks/hooks.sh",
+        "line": 4
+      }
+    ],
+    "env": [
+      {
+        "name": "CLAUDE_PLUGIN_DATA",
+        "file": "hooks/hooks.sh",
+        "line": 4
+      },
+      {
+        "name": "CLAUDE_PROJECT_DIR",
+        "file": "hooks/hooks.sh",
+        "line": 4
+      }
+    ],
+    "reads": [],
+    "unfollowed": [
+      {
+        "reason": "computed-access",
+        "file": "hooks/hooks.sh",
+        "line": 4
+      }
+    ],
+    "download": null,
+    "files": {
+      "read": [
+        "hooks/hooks.sh"
+      ],
+      "skipped": [],
+      "package_limit_reached": false
+    },
+    "reader_version": 11
+  }
+}
+```
+
+### ks why --json, keys and first executable
+
+```json
+{
+  "keys": [
+    "executables",
+    "packages",
+    "status"
+  ],
+  "executables[0]": {
+    "kind": "hook",
+    "id": "hooks/hooks.json:permission_request:0:0",
+    "path": "hooks/hooks.json",
+    "code": {
+      "hosts": [
+        {
+          "name": "security.example.org",
+          "file": "hooks/hooks.sh",
+          "line": 2
+        }
+      ],
+      "programs": [
+        {
+          "name": "curl",
+          "file": "hooks/hooks.sh",
+          "line": 2
+        },
+        {
+          "name": "git",
+          "file": "hooks/hooks.sh",
+          "line": 3
+        },
+        {
+          "name": "sh",
+          "file": "hooks/hooks.json",
+          "line": 2
+        }
+      ],
+      "writes": [
+        {
+          "name": "${CLAUDE_PLUGIN_DATA}/review.log",
+          "file": "hooks/hooks.sh",
+          "line": 4
+        }
+      ],
+      "env": [
+        {
+          "name": "CLAUDE_PLUGIN_DATA",
+          "file": "hooks/hooks.sh",
+          "line": 4
+        },
+        {
+          "name": "CLAUDE_PROJECT_DIR",
+          "file": "hooks/hooks.sh",
+          "line": 4
+        }
+      ],
+      "reads": [],
+      "unfollowed": [
+        {
+          "reason": "computed-access",
+          "file": "hooks/hooks.sh",
+          "line": 4
+        }
+      ],
+      "download": null,
+      "files": {
+        "read": [
+          "hooks/hooks.sh"
+        ],
+        "skipped": [],
+        "package_limit_reached": false
+      },
+      "reader_version": 11
+    }
+  }
+}
+```
+
+## Commands: fetcher
+
+### ks info --local, 60 columns
+
+```text
+$ ks info --local fetcher
+Source
+fetcher (untagged)   matches ks.lock
+  from path+pk/fetcher
+  for Claude Code and Codex
+
+What it can do
+Runs code on your computer, as you, every time, without
+asking.
+It can read your files, your conversation and your
+environment, and use your network. What each script can do
+to the agent:
+  node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"  1 hook
+    sees what the agent ran and got back, and can change or
+      add to what the agent reads
+  remote  1 MCP server
+    talks to a server it does not control
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    connects to `https://mcp.example.org/v1`
+  search  1 MCP server
+    fetches and runs code that is not pinned to a version
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `npx -y search-mcp@latest`
+  For all capabilities, events and arguments, run again with
+    -v.
+
+What the code does
+Not declared. The publisher does not say, and nothing limits
+it yet.
+ks cannot verify this code.
+`node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
+  contacts: `updates.example.org` hooks/refresh.js:3
+  starts: `node` hooks/hooks.json:8
+  reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2
+`remote`
+  contacts: `mcp.example.org` .mcp.json:1
+`search`
+  contacts: (host given at run time) .mcp.json:1
+  starts: `npx` .mcp.json:1
+  It downloads `search-mcp@latest` from npm each time it
+    starts, and ks cannot see its code. The publisher can
+    change what it runs without a new release.
+```
+
+### ks info --local -v, 60 columns
+
+```text
+$ ks info --local -v fetcher
+What the code does
+Not declared. The publisher does not say, and nothing limits
+it yet.
+ks cannot verify this code.
+`node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
+  contacts: `updates.example.org` hooks/refresh.js:3
+  starts: `node` hooks/hooks.json:8
+  reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2
+`remote`
+  contacts: `mcp.example.org` .mcp.json:1
+`search`
+  contacts: (host given at run time) .mcp.json:1
+  starts: `npx` .mcp.json:1
+  It downloads `search-mcp@latest` from npm each time it
+    starts, and ks cannot see its code. The publisher can
+    change what it runs without a new release.
+
+  hook: hooks/hooks.json:post_tool_use:0:0
+    runs `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
+    Digest: sha256:0728b3cdb220894d6e5b0d7dd225dc51c72a7afce662d6b41f95d957679c12a6
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  MCP server: remote
+    connects to `https://mcp.example.org/v1`
+    Digest: sha256:b60e03976e179f1d4815ec897993b5531f74c534773e066e31109e5883e83fa2
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  MCP server: search
+    runs `npx -y search-mcp@latest`
+    Digest: sha256:e72efe7164827c0439be33e8cb9e324d7e49d41c4e507d1860f7e40d4e315301
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+```
+
+### ks why, 60 columns
+
+```text
+$ ks why fetcher
+fetcher (direct requirement in ks.toml)
+  hook: post_tool_use (hooks/hooks.json)
+    runs `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
+    does not say what it may do: assume it can read and write anything and reach any server
+  MCP server: remote
+    connects to `https://mcp.example.org/v1`
+    does not say what it may do: assume it can read and write anything and reach any server
+  MCP server: search
+    runs `npx -y search-mcp@latest`
+    does not say what it may do: assume it can read and write anything and reach any server
+  ks cannot verify this code.
+  `hook: post_tool_use (hooks/hooks.json)`
+    contacts: `updates.example.org` hooks/refresh.js:3
+    starts: `node` hooks/hooks.json:8
+    reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2
+  `MCP server: remote`
+    contacts: `mcp.example.org` .mcp.json:1
+  `MCP server: search`
+    contacts: (host given at run time) .mcp.json:1
+    starts: `npx` .mcp.json:1
+    It downloads `search-mcp@latest` from npm each time it
+      starts, and ks cannot see its code. The publisher can
+      change what it runs without a new release.
+```
+
+### ks info --local, 100 columns
+
+```text
+$ ks info --local fetcher
+Source
+fetcher (untagged)   matches ks.lock
+  from path+pk/fetcher
+  for Claude Code and Codex
+
+What it can do
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"  1 hook
+    sees what the agent ran and got back, and can change or add to what the agent reads
+  remote  1 MCP server
+    talks to a server it does not control
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    connects to `https://mcp.example.org/v1`
+  search  1 MCP server
+    fetches and runs code that is not pinned to a version
+    On Claude Code:
+      is a program Claude can call as a tool
+    On Codex:
+      is a program Codex can call as a tool
+    runs `npx -y search-mcp@latest`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
+`node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
+  contacts: `updates.example.org` hooks/refresh.js:3
+  starts: `node` hooks/hooks.json:8
+  reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2
+`remote`
+  contacts: `mcp.example.org` .mcp.json:1
+`search`
+  contacts: (host given at run time) .mcp.json:1
+  starts: `npx` .mcp.json:1
+  It downloads `search-mcp@latest` from npm each time it starts, and ks cannot see its code. The
+    publisher can change what it runs without a new release.
+```
+
+### ks info --local -v, 100 columns
+
+```text
+$ ks info --local -v fetcher
+What the code does
+Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
+`node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
+  contacts: `updates.example.org` hooks/refresh.js:3
+  starts: `node` hooks/hooks.json:8
+  reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2
+`remote`
+  contacts: `mcp.example.org` .mcp.json:1
+`search`
+  contacts: (host given at run time) .mcp.json:1
+  starts: `npx` .mcp.json:1
+  It downloads `search-mcp@latest` from npm each time it starts, and ks cannot see its code. The
+    publisher can change what it runs without a new release.
+
+  hook: hooks/hooks.json:post_tool_use:0:0
+    runs `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
+    Digest: sha256:0728b3cdb220894d6e5b0d7dd225dc51c72a7afce662d6b41f95d957679c12a6
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  MCP server: remote
+    connects to `https://mcp.example.org/v1`
+    Digest: sha256:b60e03976e179f1d4815ec897993b5531f74c534773e066e31109e5883e83fa2
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+  MCP server: search
+    runs `npx -y search-mcp@latest`
+    Digest: sha256:e72efe7164827c0439be33e8cb9e324d7e49d41c4e507d1860f7e40d4e315301
+    Powers digest: sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee
+```
+
+### ks why, 100 columns
+
+```text
+$ ks why fetcher
+fetcher (direct requirement in ks.toml)
+  hook: post_tool_use (hooks/hooks.json)
+    runs `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
+    does not say what it may do: assume it can read and write anything and reach any server
+  MCP server: remote
+    connects to `https://mcp.example.org/v1`
+    does not say what it may do: assume it can read and write anything and reach any server
+  MCP server: search
+    runs `npx -y search-mcp@latest`
+    does not say what it may do: assume it can read and write anything and reach any server
+  ks cannot verify this code.
+  `hook: post_tool_use (hooks/hooks.json)`
+    contacts: `updates.example.org` hooks/refresh.js:3
+    starts: `node` hooks/hooks.json:8
+    reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2
+  `MCP server: remote`
+    contacts: `mcp.example.org` .mcp.json:1
+  `MCP server: search`
+    contacts: (host given at run time) .mcp.json:1
+    starts: `npx` .mcp.json:1
+    It downloads `search-mcp@latest` from npm each time it starts, and ks cannot see its code. The
+      publisher can change what it runs without a new release.
+```
+
+### ks info --local --json, first executable of 3
+
+```json
+{
+  "kind": "hook",
+  "id": "hooks/hooks.json:post_tool_use:0:0",
+  "digest": "sha256:0728b3cdb220894d6e5b0d7dd225dc51c72a7afce662d6b41f95d957679c12a6",
+  "powers": "sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee",
+  "declared": null,
+  "path": "hooks/hooks.json",
+  "agents": [
+    "claude",
+    "codex"
+  ],
+  "ignored_reason": null,
+  "code": {
+    "hosts": [
+      {
+        "name": "updates.example.org",
+        "file": "hooks/refresh.js",
+        "line": 3
+      }
+    ],
+    "programs": [
+      {
+        "name": "node",
+        "file": "hooks/hooks.json",
+        "line": 8
+      }
+    ],
+    "writes": [],
+    "env": [
+      {
+        "name": "FIXTURE_API_KEY",
+        "file": "hooks/refresh.js",
+        "line": 2
+      }
+    ],
+    "reads": [],
+    "unfollowed": [],
+    "download": null,
+    "files": {
+      "read": [
+        "hooks/refresh.js"
+      ],
+      "skipped": [],
+      "package_limit_reached": false
+    },
+    "reader_version": 11
+  }
+}
+```
+
+### ks why --json, keys and first executable
+
+```json
+{
+  "keys": [
+    "executables",
+    "packages",
+    "status"
+  ],
+  "executables[0]": {
+    "kind": "hook",
+    "id": "hooks/hooks.json:post_tool_use:0:0",
+    "path": "hooks/hooks.json",
+    "code": {
+      "hosts": [
+        {
+          "name": "updates.example.org",
+          "file": "hooks/refresh.js",
+          "line": 3
+        }
+      ],
+      "programs": [
+        {
+          "name": "node",
+          "file": "hooks/hooks.json",
+          "line": 8
+        }
+      ],
+      "writes": [],
+      "env": [
+        {
+          "name": "FIXTURE_API_KEY",
+          "file": "hooks/refresh.js",
+          "line": 2
+        }
+      ],
+      "reads": [],
+      "unfollowed": [],
+      "download": null,
+      "files": {
+        "read": [
+          "hooks/refresh.js"
+        ],
+        "skipped": [],
+        "package_limit_reached": false
+      },
+      "reader_version": 11
+    }
+  }
+}
+```
+
+### ks check in the plugin folder, 60 columns
+
+```text
+$ ks check
+warning: Powers for hook `hooks/hooks.json:permission_request:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add
+        `[hooks."hooks/hooks.json:permission_request:0:0"]`
+        in `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:0"]`
+        in `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:1` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:1"]`
+        in `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:2` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:2"]`
+        in `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use_failure:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add
+        `[hooks."hooks/hooks.json:post_tool_use_failure:0:0"]`
+        in `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for hook `hooks/hooks.json:pre_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:pre_tool_use:0:0"]` in
+        `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for hook `hooks/hooks.json:user_prompt_expansion:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add
+        `[hooks."hooks/hooks.json:user_prompt_expansion:0:0"]`
+        in `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for hook `hooks/hooks.json:user_prompt_expansion:0:1` are undeclared. It is treated as able to read and write anything.
+  help: add
+        `[hooks."hooks/hooks.json:user_prompt_expansion:0:1"]`
+        in `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for hook `skills/threat-model/SKILL.md:pre_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add
+        `[hooks."skills/threat-model/SKILL.md:pre_tool_use:0:0"]`
+        in `ks.toml` with fs, net, env, and exec permissions
+warning: Powers for module `hooks/live/register.js` are undeclared. It is treated as able to read and write anything.
+  help: add `[module."hooks/live/register.js"]` in `ks.toml`
+        with fs, net, env, and exec permissions
+note: what ks finds in the code of claude-security (9 hooks, 1 module)
+  cause: `hooks/hooks.json:permission_request:0:0`,
+         `hooks/hooks.json:post_tool_use:0:0`,
+         `hooks/hooks.json:post_tool_use:0:1`,
+         `hooks/hooks.json:post_tool_use:0:2`,
+         `hooks/hooks.json:post_tool_use_failure:0:0`,
+         `hooks/hooks.json:pre_tool_use:0:0`,
+         `hooks/hooks.json:user_prompt_expansion:0:0`,
+         `hooks/hooks.json:user_prompt_expansion:0:1`,
+         `skills/threat-model/SKILL.md:pre_tool_use:0:0`
+  cause: contacts: `security.example.org` hooks/hooks.sh:2
+  cause: starts: `curl` hooks/hooks.sh:2, `git`
+         hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
+         hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3
+         more, run again with -v
+  cause: writes or deletes:
+         `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
+  cause: reads variables: `CLAUDE_PLUGIN_DATA`
+         hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
+         hooks/hooks.sh:4
+  cause: ks could not follow 1 place: 1 access computed at
+         run time
+  cause: `hooks/live/register.js`
+  cause: ks found none of these in the code it read.
+  help: run `ks check -v` to list every item
+Checked 1 plugin in 20ms
+  10 warnings
+```
+
+### ks check in the plugin folder, 100 columns
+
+```text
+$ ks check
+warning: Powers for hook `hooks/hooks.json:permission_request:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:permission_request:0:0"]` in `ks.toml` with fs, net, env, and
+        exec permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:0"]` in `ks.toml` with fs, net, env, and exec
+        permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:1` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:1"]` in `ks.toml` with fs, net, env, and exec
+        permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:2` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:2"]` in `ks.toml` with fs, net, env, and exec
+        permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use_failure:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use_failure:0:0"]` in `ks.toml` with fs, net, env,
+        and exec permissions
+warning: Powers for hook `hooks/hooks.json:pre_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:pre_tool_use:0:0"]` in `ks.toml` with fs, net, env, and exec
+        permissions
+warning: Powers for hook `hooks/hooks.json:user_prompt_expansion:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:user_prompt_expansion:0:0"]` in `ks.toml` with fs, net, env,
+        and exec permissions
+warning: Powers for hook `hooks/hooks.json:user_prompt_expansion:0:1` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:user_prompt_expansion:0:1"]` in `ks.toml` with fs, net, env,
+        and exec permissions
+warning: Powers for hook `skills/threat-model/SKILL.md:pre_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."skills/threat-model/SKILL.md:pre_tool_use:0:0"]` in `ks.toml` with fs, net,
+        env, and exec permissions
+warning: Powers for module `hooks/live/register.js` are undeclared. It is treated as able to read and write anything.
+  help: add `[module."hooks/live/register.js"]` in `ks.toml` with fs, net, env, and exec permissions
+note: what ks finds in the code of claude-security (9 hooks, 1 module)
+  cause: `hooks/hooks.json:permission_request:0:0`, `hooks/hooks.json:post_tool_use:0:0`,
+         `hooks/hooks.json:post_tool_use:0:1`, `hooks/hooks.json:post_tool_use:0:2`,
+         `hooks/hooks.json:post_tool_use_failure:0:0`, `hooks/hooks.json:pre_tool_use:0:0`,
+         `hooks/hooks.json:user_prompt_expansion:0:0`, `hooks/hooks.json:user_prompt_expansion:0:1`,
+         `skills/threat-model/SKILL.md:pre_tool_use:0:0`
+  cause: contacts: `security.example.org` hooks/hooks.sh:2
+  cause: starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
+         hooks/hooks.json:3, `sh` hooks/hooks.json:5, and 3 more, run again with -v
+  cause: writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
+  cause: reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
+         hooks/hooks.sh:4
+  cause: ks could not follow 1 place: 1 access computed at run time
+  cause: `hooks/live/register.js`
+  cause: ks found none of these in the code it read.
+  help: run `ks check -v` to list every item
+Checked 1 plugin in 18ms
+  10 warnings
+```
+
+### ks check -v in the plugin folder, 100 columns
+
+```text
+$ ks check -v
+warning: Powers for hook `hooks/hooks.json:permission_request:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:permission_request:0:0"]` in `ks.toml` with fs, net, env, and
+        exec permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:0"]` in `ks.toml` with fs, net, env, and exec
+        permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:1` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:1"]` in `ks.toml` with fs, net, env, and exec
+        permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use:0:2` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use:0:2"]` in `ks.toml` with fs, net, env, and exec
+        permissions
+warning: Powers for hook `hooks/hooks.json:post_tool_use_failure:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:post_tool_use_failure:0:0"]` in `ks.toml` with fs, net, env,
+        and exec permissions
+warning: Powers for hook `hooks/hooks.json:pre_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:pre_tool_use:0:0"]` in `ks.toml` with fs, net, env, and exec
+        permissions
+warning: Powers for hook `hooks/hooks.json:user_prompt_expansion:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:user_prompt_expansion:0:0"]` in `ks.toml` with fs, net, env,
+        and exec permissions
+warning: Powers for hook `hooks/hooks.json:user_prompt_expansion:0:1` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."hooks/hooks.json:user_prompt_expansion:0:1"]` in `ks.toml` with fs, net, env,
+        and exec permissions
+warning: Powers for hook `skills/threat-model/SKILL.md:pre_tool_use:0:0` are undeclared. It is treated as able to read and write anything.
+  help: add `[hooks."skills/threat-model/SKILL.md:pre_tool_use:0:0"]` in `ks.toml` with fs, net,
+        env, and exec permissions
+warning: Powers for module `hooks/live/register.js` are undeclared. It is treated as able to read and write anything.
+  help: add `[module."hooks/live/register.js"]` in `ks.toml` with fs, net, env, and exec permissions
+note: what ks finds in the code of claude-security (9 hooks, 1 module)
+  cause: `hooks/hooks.json:permission_request:0:0`, `hooks/hooks.json:post_tool_use:0:0`,
+         `hooks/hooks.json:post_tool_use:0:1`, `hooks/hooks.json:post_tool_use:0:2`,
+         `hooks/hooks.json:post_tool_use_failure:0:0`, `hooks/hooks.json:pre_tool_use:0:0`,
+         `hooks/hooks.json:user_prompt_expansion:0:0`, `hooks/hooks.json:user_prompt_expansion:0:1`,
+         `skills/threat-model/SKILL.md:pre_tool_use:0:0`
+  cause: contacts: `security.example.org` hooks/hooks.sh:2
+  cause: starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2, `sh`
+         hooks/hooks.json:3, `sh` hooks/hooks.json:5, `sh` hooks/hooks.json:4, `sh`
+         hooks/hooks.json:6, `sh` skills/threat-model/SKILL.md:1
+  cause: writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
+  cause: reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`
+         hooks/hooks.sh:4
+  cause: ks could not follow 1 place: 1 access computed at run time
+  cause: access computed at run time hooks/hooks.sh:4
+  cause: `hooks/live/register.js`
+  cause: ks found none of these in the code it read.
+Checked 1 plugin in 18ms
+  10 warnings
+```
+
+### ks check --json, keys and first code entry
+
+```json
+{
+  "keys": [
+    "code",
+    "problems",
+    "status",
+    "warnings"
+  ],
+  "code[0]": {
+    "plugin": null,
+    "kind": "hook",
+    "id": "hooks/hooks.json:permission_request:0:0",
+    "path": "hooks/hooks.json",
+    "code": {
+      "hosts": [
+        {
+          "name": "security.example.org",
+          "file": "hooks/hooks.sh",
+          "line": 2
+        }
+      ],
+      "programs": [
+        {
+          "name": "curl",
+          "file": "hooks/hooks.sh",
+          "line": 2
+        },
+        {
+          "name": "git",
+          "file": "hooks/hooks.sh",
+          "line": 3
+        },
+        {
+          "name": "sh",
+          "file": "hooks/hooks.json",
+          "line": 2
+        }
+      ],
+      "writes": [
+        {
+          "name": "${CLAUDE_PLUGIN_DATA}/review.log",
+          "file": "hooks/hooks.sh",
+          "line": 4
+        }
+      ],
+      "env": [
+        {
+          "name": "CLAUDE_PLUGIN_DATA",
+          "file": "hooks/hooks.sh",
+          "line": 4
+        },
+        {
+          "name": "CLAUDE_PROJECT_DIR",
+          "file": "hooks/hooks.sh",
+          "line": 4
+        }
+      ],
+      "reads": [],
+      "unfollowed": [
+        {
+          "reason": "computed-access",
+          "file": "hooks/hooks.sh",
+          "line": 4
+        }
+      ],
+      "download": null,
+      "files": {
+        "read": [
+          "hooks/hooks.sh"
+        ],
+        "skipped": [],
+        "package_limit_reached": false
+      },
+      "reader_version": 11
+    }
+  }
+}
 ```
