@@ -175,7 +175,26 @@ mod macos {
         argv[0] = original.into_os_string();
         let policy = Policy::resolve(table, &program, &context, &resolver, extra_exec)
             .map_err(policy_error)?;
-        let args = sandbox_exec_args(&profile(&policy, None), &argv);
+        let mut profile = profile(&policy, None);
+        if env::var_os("KS_CI_APPLE_SHIM_DIAGNOSTICS").is_some() {
+            eprintln!(
+                "APPLE_SHIM_DEVELOPER_DIR={}",
+                policy
+                    .developer_dir
+                    .as_deref()
+                    .unwrap_or(Path::new(""))
+                    .display()
+            );
+            eprintln!(
+                "APPLE_SHIM_PROFILE\n{}APPLE_SHIM_PARAMETERS {:?}",
+                profile.text, profile.params
+            );
+            if let Ok(trace) = env::var("KS_CI_APPLE_SHIM_TRACE") {
+                profile.text.push_str("(trace (param \"TRACE\"))\n");
+                profile.params.push(("TRACE".into(), trace));
+            }
+        }
+        let args = sandbox_exec_args(&profile, &argv);
         let error = Command::new(SANDBOX_EXEC)
             .args(args)
             .env_clear()

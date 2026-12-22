@@ -329,6 +329,112 @@ mod macos {
             .stderr("");
     }
 
+    fn check_apple_shim(fixture: &Fixture, mut command: Command, expected: &str) {
+        command.env("KS_CI_APPLE_SHIM_DIAGNOSTICS", "1");
+        let result = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let child_stderr = stderr
+            .split_once("APPLE_SHIM_PARAMETERS ")
+            .and_then(|(_, tail)| tail.split_once('\n'))
+            .map_or(stderr.as_ref(), |(_, stderr)| stderr);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        if result.status.success() && stdout.contains(expected) && child_stderr.is_empty() {
+            return;
+        }
+
+        eprintln!(
+            "Apple shim status: {}\nstdout: {stdout}\nstderr:\n{stderr}",
+            result.status
+        );
+        let probe = |binary: &str, args: &[&std::ffi::OsStr], filter: fn(&str) -> bool, limit| {
+            let output = std::process::Command::new(binary)
+                .args(args)
+                .output()
+                .unwrap();
+            eprintln!("{binary} {args:?}: {}", output.status);
+            for line in String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| filter(line))
+                .take(limit)
+            {
+                eprintln!("{line}");
+            }
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        };
+        let os = std::ffi::OsStr::new;
+        if let Some(root) = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("APPLE_SHIM_DEVELOPER_DIR="))
+            .filter(|path| !path.is_empty())
+        {
+            let root = Path::new(root);
+            for ancestor in root.ancestors() {
+                probe("/bin/ls", &[os("-ldO"), ancestor.as_os_str()], |_| true, 1);
+                probe("/usr/bin/readlink", &[ancestor.as_os_str()], |_| true, 1);
+            }
+            let bin = root.join("usr/bin");
+            let xcrun = bin.join("xcrun");
+            probe(
+                "/usr/bin/stat",
+                &[os("-f"), os("%N %Sp %Su %f"), xcrun.as_os_str()],
+                |_| true,
+                1,
+            );
+            probe("/usr/bin/readlink", &[xcrun.as_os_str()], |_| true, 1);
+            probe("/bin/ls", &[os("-la"), bin.as_os_str()], |_| true, 50);
+        }
+        let selection = Path::new("/var/db/xcode_select_link");
+        eprintln!(
+            "{} symlink: {:?}",
+            selection.display(),
+            fs::read_link(selection)
+        );
+        probe("/usr/bin/xcode-select", &[os("-p")], |_| true, 1);
+        let log_args = [
+            os("show"),
+            os("--last"),
+            os("2m"),
+            os("--style"),
+            os("compact"),
+            os("--predicate"),
+            os("sender == \"Sandbox\" OR eventMessage CONTAINS \"deny\""),
+        ];
+        let relevant = |line: &str| {
+            ["xcrun", "Xcode", "DEVELOPER"]
+                .iter()
+                .any(|term| line.contains(term))
+        };
+        probe("/usr/bin/log", &log_args, relevant, 150);
+        let mut sudo_args = vec![os("-n"), os("/usr/bin/log")];
+        sudo_args.extend(log_args);
+        probe("/usr/bin/sudo", &sudo_args, relevant, 150);
+
+        let trace = fixture.data.join("apple-shim.trace");
+        let replay = command
+            .env("KS_CI_APPLE_SHIM_TRACE", &trace)
+            .output()
+            .unwrap();
+        eprintln!(
+            "Trace replay status: {}\n{}",
+            replay.status,
+            String::from_utf8_lossy(&replay.stderr)
+        );
+        match fs::read(&trace) {
+            Ok(bytes) => eprintln!(
+                "Trace file ({} bytes):\n{}",
+                bytes.len(),
+                String::from_utf8_lossy(&bytes)
+                    .lines()
+                    .filter(|line| relevant(line) || line.contains("deny"))
+                    .take(250)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+            Err(error) => eprintln!("Trace file {}: {error}", trace.display()),
+        }
+        panic!("Apple shim did not produce {expected:?} with success and empty stderr");
+    }
+
     #[test]
     fn apple_git_shim_starts_the_real_git() {
         let Some(fixture) = Fixture::new() else {
@@ -339,24 +445,18 @@ mod macos {
             eprintln!("Skipping Apple git shim test because Command Line Tools git is unavailable");
             return;
         }
-        check_runtime(
-            &fixture,
-            Path::new("/usr/bin/git"),
-            "--version",
-            "git version ",
-        );
+        let mut direct = fixture.exec(&PowerTable::default());
+        direct.args(["--", "/usr/bin/git", "--version"]);
+        check_apple_shim(&fixture, direct, "git version ");
         let table = PowerTable {
             exec: vec!["git".into()],
             ..PowerTable::default()
         };
-        fixture
-            .exec(&table)
+        let mut fallback = fixture.exec(&table);
+        fallback
             .env("DEVELOPER_DIR", fixture.data.join("missing-developer-dir"))
-            .args(["--", "/bin/sh", "-c", "git --version"])
-            .assert()
-            .success()
-            .stdout(contains("git version "))
-            .stderr("");
+            .args(["--", "/bin/sh", "-c", "git --version"]);
+        check_apple_shim(&fixture, fallback, "git version ");
     }
 
     #[test]
@@ -370,12 +470,9 @@ mod macos {
             );
             return;
         }
-        check_runtime(
-            &fixture,
-            Path::new("/usr/bin/python3"),
-            "--version",
-            "Python 3.",
-        );
+        let mut command = fixture.exec(&PowerTable::default());
+        command.args(["--", "/usr/bin/python3", "--version"]);
+        check_apple_shim(&fixture, command, "Python 3.");
     }
 
     #[test]
