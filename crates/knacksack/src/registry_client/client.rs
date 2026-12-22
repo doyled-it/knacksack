@@ -223,7 +223,7 @@ impl<T: Transport> RegistryClient<T> {
             verify::meta(bytes, &keys, &entry.state, now)
         })?;
         let snapshot = self.read_verified("v1/snapshot.json", SNAPSHOT_LIMIT, |bytes| {
-            if format!("sha256:{:x}", Sha256::digest(bytes)) != meta.snapshot_digest.to_string() {
+            if !meta.matches_snapshot(bytes) {
                 return Err(ClientError::DigestMismatch(
                     "registry snapshot digest does not match metadata".into(),
                 ));
