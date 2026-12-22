@@ -63,3 +63,13 @@ registry_scratch() {
     trap 'rm -rf -- "$run"' EXIT
     trap 'exit 1' HUP INT TERM
 }
+
+registry_bucket() {
+    # The tracked JSONC config uses standalone line comments only.
+    # shellcheck disable=SC2016
+    sed '/^[[:space:]]*\/\//d' "$worker_dir/wrangler.jsonc" |
+        "$jq_bin" -er --arg env "$environment" '
+            [.env[$env].r2_buckets[] | select(.binding == "INDEX") | .bucket_name]
+            | select(length == 1) | .[0] | select(test("^[a-z0-9][a-z0-9-]*$"))
+        '
+}

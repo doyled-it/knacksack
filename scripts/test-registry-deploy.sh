@@ -45,6 +45,19 @@ case "$*" in
         echo 'test bundle' > "$2/index.js"
         ;;
     'deploy --env '*) ;;
+    'r2 bucket create '*)
+        case "${BUCKET_RESULT:-created}" in
+            exists) echo 'The bucket already exists. [code: 10004]' >&2; exit 1 ;;
+            denied) echo 'Permission denied. [code: 10003]' >&2; exit 1 ;;
+        esac
+        ;;
+    'secret put GITHUB_API_TOKEN '*|'secret put OAUTH_CLIENT_SECRET '*)
+        IFS= read -r value
+        case "$2:$3:$value" in
+            put:GITHUB_API_TOKEN:fixture-token|put:OAUTH_CLIENT_SECRET:fixture-secret) ;;
+            *) exit 99 ;;
+        esac
+        ;;
     *) exit 99 ;;
 esac
 STUB
@@ -165,3 +178,33 @@ EOF_INPUT
 }
 
 deploy_cases
+
+bootstrap_cases() {
+    bootstrap=$scripts/registry/bootstrap.sh
+    clear_logs
+    sh "$bootstrap" staging > result
+    grep -F 'r2 bucket create knacksack-registry-staging' result
+    grep -F 'custom domain' result
+    grep -F 'ceremony.sh' result
+    grep -F 'publish-keys.sh' result
+    test ! -s "$WRANGLER_LOG"
+
+    printf 'production\n' | reject 'type staging to continue' sh "$bootstrap" staging --yes
+    test ! -s "$WRANGLER_LOG"
+
+    printf 'production\nfixture-token\nfixture-secret\n' |
+        BUCKET_RESULT=exists sh "$bootstrap" production --yes > result
+    grep -F 'already exists' result
+    printf '%s\n'         'r2 bucket create knacksack-registry-production --env production'         'secret put GITHUB_API_TOKEN --env production'         'secret put OAUTH_CLIENT_SECRET --env production' > expected
+    diff -u expected "$WRANGLER_LOG"
+    if grep -q 'fixture-' result; then
+        echo 'A secret reached the output' >&2
+        exit 1
+    fi
+
+    clear_logs
+    printf 'staging\n' | BUCKET_RESULT=denied reject 'Permission denied' sh "$bootstrap" staging --yes
+    test "$(wc -l < "$WRANGLER_LOG" | tr -d ' ')" -eq 1
+}
+
+bootstrap_cases
