@@ -22,7 +22,7 @@ sha2.workspace = true
 worker.workspace = true
 
 [dev-dependencies]
-toml.workspace = true
+toml_edit.workspace = true
 
 [lints]
 workspace = true
