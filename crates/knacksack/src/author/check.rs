@@ -36,7 +36,7 @@ use crate::{
     },
     source::public_url,
     store::{Store, StoreEnv, cache_dir},
-    sync::trust::locked_part_runs_on,
+    sync::trust::{findings_part_name, locked_part_runs_on},
 };
 
 use super::{
@@ -63,6 +63,7 @@ pub(crate) struct PackageCode {
 pub(crate) struct PartCode {
     pub(crate) kind: PartKind,
     pub(crate) id: String,
+    pub(crate) label: String,
     pub(crate) path: String,
     pub(crate) findings: PartFindings,
 }
@@ -548,6 +549,7 @@ fn check_executable_powers(
                 .map(|(part, findings)| PartCode {
                     kind: part.kind,
                     id: part.id.clone(),
+                    label: findings_part_name(part),
                     path: part.definition_path.clone(),
                     findings: part_findings(part, findings),
                 })

@@ -317,15 +317,16 @@ pub(crate) fn write_prompt<'a>(
     parts: impl IntoIterator<Item = (&'a str, Option<&'a PartFindings>)>,
     verbose: bool,
     indent: &str,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let groups = group_parts(parts);
     if groups.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     write_line(out, theme, UNVERIFIED, indent, indent)?;
     let body_indent = format!("{indent}  ");
     let continuation = format!("{indent}    ");
     let label_groups = groups.len() > 1;
+    let mut capped = false;
     for group in groups {
         if label_groups {
             write_line(
@@ -337,6 +338,7 @@ pub(crate) fn write_prompt<'a>(
             )?;
         }
         let text = group_text(theme, group, verbose);
+        capped |= text.capped;
         for line in text.topics {
             write_line(out, theme, &line, &body_indent, &continuation)?;
         }
@@ -344,7 +346,7 @@ pub(crate) fn write_prompt<'a>(
             write_line(out, theme, &line, &continuation, &continuation)?;
         }
     }
-    Ok(())
+    Ok(capped)
 }
 
 pub(crate) fn check_note<'a>(
@@ -354,10 +356,13 @@ pub(crate) fn check_note<'a>(
     verbose: bool,
 ) -> Diagnostic {
     let mut counts = BTreeMap::new();
-    let groups = group_parts(parts.into_iter().map(|(kind, name, findings)| {
+    let parts = parts.into_iter().map(|(kind, name, findings)| {
         *counts.entry(kind).or_insert(0) += 1;
         (name, Some(findings))
-    }));
+    });
+    let mut body = Vec::new();
+    let capped = write_prompt(&mut body, theme, parts, verbose, "  ")
+        .expect("writing to a byte buffer cannot fail");
     let counts = counts
         .into_iter()
         .map(|(kind, count)| {
@@ -376,33 +381,11 @@ pub(crate) fn check_note<'a>(
         .join(", ");
     let folder = sanitize::entry(folder);
     let mut note = Diagnostic::note(format!("what ks finds in the code of {folder} ({counts})"));
-    let mut capped = false;
-    let label_groups = groups.len() > 1;
-    let mut sections = Vec::new();
-    for group in groups {
-        let label = label_groups.then(|| group.names_line(theme, verbose));
-        let text = group_text(theme, group, verbose);
-        capped |= text.capped;
-        let lines = text
-            .topics
-            .into_iter()
-            .map(|line| (0, line))
-            .chain(text.details.into_iter().map(|line| (1, line)))
-            .collect::<Vec<_>>();
-        sections.push((label, lines));
-    }
-    if !sections.is_empty() {
-        // One unverified line leads, as in the review. One group sits under it; several
-        // groups each get a labelled cause with their lines indented beneath.
-        if let [(None, lines)] = sections.as_slice() {
-            note = note.cause_with(UNVERIFIED, lines.clone());
-        } else {
-            note = note.cause(UNVERIFIED);
-            for (label, lines) in sections {
-                note = note.cause_with(label.unwrap_or_default(), lines);
-            }
-        }
-    }
+    note.body = String::from_utf8(body)
+        .expect("the code review writes UTF-8")
+        .lines()
+        .map(str::to_owned)
+        .collect();
     if capped {
         note = note.help("run `ks check -v` to list every item");
     }
@@ -462,17 +445,11 @@ fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
         .iter()
         .filter_map(|part| part.downloaded_package.as_ref())
         .collect();
-    let mut gaps = group.located(|part| {
-        part.findings
-            .unfollowed
-            .iter()
-            .filter(|gap| {
-                part.downloaded_package.is_none() || gap.reason != Reason::DownloadsAndRuns
-            })
-            .map(|gap| (gap, gap.file.as_str()))
-            .collect()
-    });
-    gaps.sort_by(|a, b| (&a.file, a.line, a.reason).cmp(&(&b.file, b.line, b.reason)));
+    let mut gaps = distinct(group.parts.iter().flat_map(|part| {
+        part.findings.unfollowed.iter().filter(|gap| {
+            part.downloaded_package.is_none() || gap.reason != Reason::DownloadsAndRuns
+        })
+    }));
     let unread = no_items
         && findings.files.read.is_empty()
         && (!findings.files.skipped.is_empty() || findings.files.package_limit_reached)
@@ -485,10 +462,27 @@ fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
         text.topics.push(EMPTY.into());
         return text;
     }
-    for (label, items) in topics {
+    let definition_paths: BTreeSet<_> = if verbose {
+        BTreeSet::new()
+    } else {
+        group
+            .parts
+            .iter()
+            .flat_map(|part| &part.definition_paths)
+            .map(String::as_str)
+            .collect()
+    };
+    for (label, mut items) in topics {
         if items.is_empty() {
             continue;
         }
+        // Filter in part order before sorting the visible evidence by location.
+        let mut definition_names = BTreeSet::new();
+        items.retain(|item| {
+            !definition_paths.contains(item.file.as_str())
+                || definition_names.insert(item.name.as_str())
+        });
+        items.sort_unstable_by_key(|item| (&item.file, item.line, &item.name));
         let shown = if verbose {
             items.as_slice()
         } else {
@@ -548,6 +542,7 @@ fn group_text(theme: &Theme, group: Group<'_>, verbose: bool) -> GroupText {
         let line = format!("{UNFOLLOWED_PREFIX} {total} {suffix} {counts}");
         text.topics.push(line);
         if verbose {
+            gaps.sort_unstable_by_key(|gap| (&gap.file, gap.line, gap.reason));
             for gap in gaps {
                 let (reason, _) = reason_label(gap.reason);
                 let file = sanitize::entry(&gap.file);

@@ -13,6 +13,7 @@ use crate::ExitCode;
 pub struct Diagnostic {
     pub headline: String,
     pub causes: Vec<String>,
+    pub(crate) body: Vec<String>,
     pub help: Vec<String>,
     pub code: ExitCode,
     pub(crate) is_note: bool,
@@ -25,6 +26,7 @@ impl Diagnostic {
         Self {
             headline: headline.into(),
             causes: Vec::new(),
+            body: Vec::new(),
             help: Vec::new(),
             code,
             is_note: false,
@@ -109,6 +111,9 @@ impl Diagnostic {
                     writeln!(out, "{line}")?;
                 }
             }
+        }
+        for line in &self.body {
+            writeln!(out, "{line}")?;
         }
         for help in &self.help {
             render_entry(out, theme, "help", Theme::help_label(), help)?;

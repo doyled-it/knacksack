@@ -39,6 +39,7 @@ pub(crate) fn diagnostic(value: &Diagnostic) -> Diagnostic {
             .iter()
             .map(|cause| text(cause).into_owned())
             .collect(),
+        body: value.body.clone(),
         help: value
             .help
             .iter()

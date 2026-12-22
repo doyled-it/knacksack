@@ -531,6 +531,7 @@ fn hooks_that_differ_only_in_where_their_own_launcher_sits_share_one_block() {
             CodeFindings {
                 programs: vec![
                     found("curl", "hooks/hooks.sh", 2),
+                    found("curl", "hooks/hooks.sh", 3),
                     found("sh", "hooks/hooks.json", line),
                 ],
                 ..CodeFindings::default()
@@ -540,13 +541,22 @@ fn hooks_that_differ_only_in_where_their_own_launcher_sits_share_one_block() {
         part.definition_paths = vec!["hooks/hooks.json".into()];
         part
     };
-    let first = make(4);
-    let second = make(6);
+    let first = make(6);
+    let second = make(4);
+    let parts = [("a", Some(&first)), ("b", Some(&second))];
     assert_eq!(
-        render(&[("a", Some(&first)), ("b", Some(&second))]),
+        render(&parts),
         concat!(
             "ks cannot verify this code.\n",
-            "  starts: `sh` hooks/hooks.json:4, `curl` hooks/hooks.sh:2\n",
+            "  starts: `sh` hooks/hooks.json:6, `curl` hooks/hooks.sh:2, `curl` hooks/hooks.sh:3\n",
+        )
+    );
+    assert_eq!(
+        render_with_verbosity(&parts, true),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  starts: `sh` hooks/hooks.json:4, `sh` hooks/hooks.json:6, `curl` hooks/hooks.sh:2, `curl`\n",
+            "    hooks/hooks.sh:3\n",
         )
     );
 }
@@ -572,168 +582,17 @@ fn grouped_parts_show_only_the_first_definition_location() {
     let default = concat!(
         "ks cannot verify this code.\n",
         "  starts: `node` .mcp.json:3\n",
-        "  ks could not follow 1 place: 1 access computed at run time\n",
+        "  ks could not follow 2 places: 2 accesses computed at run time\n",
     );
     assert_eq!(render(&parts), default);
     assert_eq!(
         render_with_verbosity(&parts, true),
-        format!("{default}    access computed at run time .mcp.json:3\n"),
-    );
-}
-
-#[test]
-fn a_later_part_keeps_items_found_outside_its_own_definition() {
-    let make = |line, other| {
-        part(
-            CodeFindings {
-                programs: vec![
-                    found("sh", "hooks.json", line),
-                    found("curl", "run.sh", other),
-                ],
-                ..CodeFindings::default()
-            },
-            "hooks.json",
-        )
-    };
-    let (first, second) = (make(2, 7), make(5, 7));
-    assert_eq!(
-        render(&[("a", Some(&first)), ("b", Some(&second))]),
-        "ks cannot verify this code.\n  starts: `sh` hooks.json:2, `curl` run.sh:7\n"
-    );
-}
-
-#[test]
-fn items_in_a_topic_are_ordered_by_file_then_line() {
-    let findings = CodeFindings {
-        programs: vec![
-            found("zip", "b.sh", 9),
-            found("curl", "b.sh", 2),
-            found("git", "a.sh", 30),
-            found("ssh", "a.sh", 4),
-        ],
-        unfollowed: vec![
-            Unfollowed {
-                reason: Reason::ComputedAccess,
-                file: "b.sh".into(),
-                line: 12,
-            },
-            Unfollowed {
-                reason: Reason::ComputedAccess,
-                file: "a.sh".into(),
-                line: 40,
-            },
-        ],
-        ..CodeFindings::default()
-    };
-    let part = part(findings, "hooks.json");
-    assert_eq!(
-        render_with_verbosity(&[("a", Some(&part))], true),
         concat!(
             "ks cannot verify this code.\n",
-            "  starts: `ssh` a.sh:4, `git` a.sh:30, `curl` b.sh:2, `zip` b.sh:9\n",
+            "  starts: `node` .mcp.json:3, `node` .mcp.json:9\n",
             "  ks could not follow 2 places: 2 accesses computed at run time\n",
-            "    access computed at run time a.sh:40\n",
-            "    access computed at run time b.sh:12\n",
-        )
-    );
-}
-
-fn check_text(parts: &[(PartKind, &str, &PartFindings)], verbose: bool, width: usize) -> String {
-    let theme = Theme::plain(width);
-    let note = check_note(&theme, "demo", parts.iter().copied(), verbose);
-    let mut bytes = Vec::new();
-    note.render(&mut bytes, &theme).unwrap();
-    String::from_utf8(bytes).unwrap()
-}
-
-#[test]
-fn check_note_prints_the_unverified_line_once_and_nests_each_group() {
-    let make = |line| {
-        part(
-            CodeFindings {
-                programs: vec![
-                    found("sh", "hooks.json", line),
-                    found("curl", "hooks.sh", 2),
-                ],
-                ..CodeFindings::default()
-            },
-            "hooks.json",
-        )
-    };
-    let (first, second) = (make(2), make(3));
-    let empty = part(CodeFindings::default(), "register.js");
-    let text = check_text(
-        &[
-            (PartKind::Hook, "hooks.json:a:0:0", &first),
-            (PartKind::Hook, "hooks.json:b:0:0", &second),
-            (PartKind::Module, "register.js", &empty),
-        ],
-        false,
-        100,
-    );
-    assert_eq!(
-        text,
-        concat!(
-            "note: what ks finds in the code of demo (2 hooks, 1 module)\n",
-            "  cause: ks cannot verify this code.\n",
-            "  cause: `hooks.json:a:0:0`, `hooks.json:b:0:0`\n",
-            "           starts: `sh` hooks.json:2, `curl` hooks.sh:2\n",
-            "  cause: `register.js`\n",
-            "           ks found none of these in the code it read.\n",
-        )
-    );
-}
-
-#[test]
-fn check_note_with_one_group_nests_it_under_the_unverified_line() {
-    let findings = part(
-        CodeFindings {
-            programs: vec![found("curl", "hooks.sh", 2)],
-            unfollowed: vec![Unfollowed {
-                reason: Reason::ComputedAccess,
-                file: "hooks.sh".into(),
-                line: 4,
-            }],
-            ..CodeFindings::default()
-        },
-        "hooks.json",
-    );
-    let parts = [(PartKind::Hook, "hooks.json:a:0:0", &findings)];
-    assert_eq!(
-        check_text(&parts, true, 100),
-        concat!(
-            "note: what ks finds in the code of demo (1 hook)\n",
-            "  cause: ks cannot verify this code.\n",
-            "           starts: `curl` hooks.sh:2\n",
-            "           ks could not follow 1 place: 1 access computed at run time\n",
-            "             access computed at run time hooks.sh:4\n",
-        )
-    );
-}
-
-#[test]
-fn check_note_wraps_nested_lines_under_their_cause() {
-    let findings = part(
-        CodeFindings {
-            programs: vec![
-                found("curl", "hooks.sh", 2),
-                found("git", "hooks.sh", 3),
-                found("python3", "hooks.sh", 4),
-            ],
-            ..CodeFindings::default()
-        },
-        "hooks.json",
-    );
-    let parts = [(PartKind::Hook, "hooks.json:a:0:0", &findings)];
-    let text = check_text(&parts, false, 40);
-    assert_eq!(
-        text,
-        concat!(
-            "note: what ks finds in the code of demo (1 hook)\n",
-            "  cause: ks cannot verify this code.\n",
-            "           starts: `curl` hooks.sh:2,\n",
-            "             `git` hooks.sh:3, `python3`\n",
-            "             hooks.sh:4\n",
-        )
+            "    access computed at run time .mcp.json:3\n",
+            "    access computed at run time .mcp.json:9\n",
+        ),
     );
 }

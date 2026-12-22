@@ -1121,11 +1121,9 @@ fn marketplace_check_attributes_code_notes_to_each_package_folder() {
     assert_eq!(value["warnings"].as_array().unwrap().len(), 2);
     let text = ks(&root, &["check", "--color", "never"]).assert().success();
     let text = String::from_utf8_lossy(&text.get_output().stderr);
-    for folder in ["plugins/tools", "plugins/other"] {
-        assert_eq!(
-            parts.iter().filter(|part| part["plugin"] == folder).count(),
-            1
-        );
+    for (name, folder) in [("tools", "plugins/tools"), ("other", "plugins/other")] {
+        let part = parts.iter().find(|part| part["plugin"] == name).unwrap();
+        assert_eq!(part["plugin_path"], folder);
         assert_eq!(
             text.matches(&format!(
                 "note: what ks finds in the code of {folder} (1 MCP server)"
@@ -1173,11 +1171,11 @@ fn check_reports_code_as_advisory_notes_for_runnable_parts() {
         .stderr(contains(
             "note: what ks finds in the code of sample (1 hook)",
         ))
-        .stderr(contains("cause: ks cannot verify this code.\n"))
         .stderr(contains(
-            "\n           contacts: `a.example.org` ready.sh:2",
+            "  ks cannot verify this code.\n    contacts: `a.example.org` ready.sh:2",
         ))
         .stderr(contains("help: run `ks check -v` to list every item"))
+        .stderr(contains("cause:").not())
         .stderr(contains("f.example.org").not())
         .stderr(contains("warning").not());
     ks(&root, &["check", "-v"])
@@ -1197,6 +1195,7 @@ fn check_reports_code_as_advisory_notes_for_runnable_parts() {
     let reports = value["code"].as_array().unwrap();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0]["plugin"], "sample");
+    assert_eq!(reports[0].get("plugin_path"), Some(&Value::Null));
     assert_eq!(reports[0]["kind"], "hook");
     assert_eq!(reports[0]["id"], "hooks/hooks.json:stop:0:0");
     assert_eq!(reports[0]["path"], "hooks/hooks.json");
@@ -1226,24 +1225,25 @@ fn check_omits_code_for_hook_events_the_targeted_agent_does_not_load() {
 }
 
 #[test]
-fn check_labels_finding_groups_with_their_hook_ids() {
+fn check_shows_finding_groups_with_the_review_labels() {
     let (_dir, root) = scaffold("--plugin");
     put(
         &root,
         "hooks/hooks.json",
         r#"{"hooks":{"Stop":[{"hooks":[
-        {"type":"command","command":"git status"},
+        {"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/prepare.sh\""},
         {"type":"command","command":"curl https://example.org"}
     ]}]}}"#,
     );
+    put(&root, "prepare.sh", "#!/bin/sh\ngit status\n");
     ks(&root, &["check", "--color", "never"])
         .assert()
         .success()
         .stderr(contains(
-            "cause: `hooks/hooks.json:stop:0:0`\n           starts: `git`",
+            "  ks cannot verify this code.\n  `prepare.sh`\n    starts: `sh` hooks/hooks.json:2, `git` prepare.sh:2",
         ))
         .stderr(contains(
-            "cause: `hooks/hooks.json:stop:0:1`\n           contacts: `example.org`",
+            "  `curl https://example.org`\n    contacts: `example.org`",
         ));
 }
 
