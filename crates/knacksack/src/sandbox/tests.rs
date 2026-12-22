@@ -594,7 +594,7 @@ fn developer_tools_select_the_first_usable_root() {
 
     impl Resolver for Runtime<'_> {
         fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
-            (path == Path::new(GIT) || self.fixture_path(path).is_file()).then(|| path.to_owned())
+            (path == Path::new(GIT) || self.fixture_path(path).exists()).then(|| path.to_owned())
         }
 
         fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
@@ -661,7 +661,10 @@ fn developer_tools_select_the_first_usable_root() {
     fs::write(xcode.join("usr/bin/xcrun"), "").unwrap();
     let xcrun_only = resolve(None);
     assert_eq!(xcrun_only.developer_dir.as_deref(), Some(xcode.as_path()));
-    assert_eq!(xcrun_only.exec, [PathBuf::from(GIT)]);
+    assert!(
+        xcrun_only.exec.contains(&xcode.join("usr/bin/xcrun")),
+        "the Apple shim must be able to run the selected xcrun"
+    );
     assert!(xcrun_only.read.contains(&xcode.join("usr/bin")));
 
     fs::remove_file(xcode.join("usr/bin/xcrun")).unwrap();
@@ -670,6 +673,70 @@ fn developer_tools_select_the_first_usable_root() {
     assert!(neither.developer_dir.is_none());
     assert_eq!(neither.exec, [PathBuf::from(GIT)]);
     assert!(!neither.read.contains(&xcode.join("usr/bin")));
+}
+
+#[test]
+fn apple_shim_grants_use_canonical_developer_paths() {
+    const ALIAS: &str = "/Applications/Xcode.app/Contents/Developer";
+    const ROOT: &str = "/Applications/Xcode_16.4.app/Contents/Developer";
+    const BIN: &str = "/Applications/Xcode_16.4.app/Contents/Developer/Tools/bin";
+    const TOOLCHAIN: &str = "/Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin";
+
+    struct Runtime;
+    impl Resolver for Runtime {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            let path = path.strip_prefix(ALIAS).map_or_else(
+                |_| path.to_owned(),
+                |relative| Path::new(ROOT).join(relative),
+            );
+            let root_bin = Path::new(ROOT).join("usr/bin");
+            if path == root_bin {
+                return Some(BIN.into());
+            }
+            if path == root_bin.join("git") || path == Path::new(BIN).join("git") {
+                return Some(Path::new(TOOLCHAIN).join("git"));
+            }
+            (path == Path::new(ROOT) || path == Path::new("/usr/bin/git")).then_some(path)
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            path == Path::new(TOOLCHAIN).join("git")
+        }
+
+        fn read_link(&self, path: &Path) -> Option<PathBuf> {
+            assert_eq!(path, Path::new("/var/db/xcode_select_link"));
+            Some(ALIAS.into())
+        }
+    }
+
+    let resolved = Policy::resolve_for_os(
+        &PowerTable::default(),
+        "/usr/bin/git",
+        &context(),
+        &Runtime,
+        vec![],
+        Os::Macos,
+    )
+    .unwrap();
+    assert_eq!(resolved.developer_dir.as_deref(), Some(Path::new(ROOT)));
+    assert!(resolved.exec.contains(&Path::new(TOOLCHAIN).join("git")));
+    let seatbelt = profile(&resolved, None);
+    for path in [BIN, TOOLCHAIN] {
+        let (param, _) = seatbelt
+            .params
+            .iter()
+            .find(|(param, value)| param.starts_with('R') && value == path)
+            .unwrap_or_else(|| panic!("missing read grant for {path}"));
+        assert!(
+            seatbelt
+                .text
+                .contains(&format!("(allow file-read* (subpath (param \"{param}\")))"))
+        );
+    }
 }
 
 #[test]
@@ -686,7 +753,14 @@ fn macos_runtime_helpers_use_exact_exec_and_config_rules() {
         fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
             match path.to_str()? {
                 "/developer/usr/bin/python3" => Some(PYTHON.into()),
-                "/usr/bin/python3" | APP | CONFIG | OVERRIDE_PYTHON => Some(path.to_owned()),
+                "/usr/bin/python3"
+                | "/developer"
+                | "/developer/usr/bin"
+                | "/Applications/Alternate.app/Contents/Developer"
+                | "/Applications/Alternate.app/Contents/Developer/usr/bin"
+                | APP
+                | CONFIG
+                | OVERRIDE_PYTHON => Some(path.to_owned()),
                 _ => None,
             }
         }

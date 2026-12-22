@@ -252,6 +252,7 @@ impl Policy {
                 developer_dir = Some(tools.root);
                 exec.extend(tools.exec);
                 read.extend(tools.read);
+                read_files.extend(tools.read_files);
             }
             if developer_dir
                 .as_deref()
@@ -264,7 +265,7 @@ impl Policy {
                 .flat_map(|path| framework_helpers(path, resolver))
                 .collect::<Vec<_>>();
             exec.extend(helpers);
-            read_files = openssl_configs(resolver);
+            read_files.extend(openssl_configs(resolver));
         } else if os == Os::Linux {
             exec.extend(
                 LINUX_LOADERS
@@ -471,6 +472,7 @@ struct DeveloperTools {
     root: PathBuf,
     exec: Vec<PathBuf>,
     read: Vec<PathBuf>,
+    read_files: Vec<PathBuf>,
 }
 
 fn developer_tools(
@@ -506,35 +508,62 @@ fn developer_tools_at(
     if !valid_rooted_path(&root) || root == Path::new("/") {
         return None;
     }
-    let bin = root.join("usr/bin");
+    let root = resolver.canonicalize(&root)?;
+    if !valid_rooted_path(&root) || root == Path::new("/") {
+        return None;
+    }
+    let shim_bin = root.join("usr/bin");
+    let bin = resolver.canonicalize(&shim_bin)?;
+    if !valid_rooted_path(&bin) || bin == Path::new("/") {
+        return None;
+    }
     let mut exec = Vec::new();
     let mut read = Vec::new();
+    let mut read_files = Vec::new();
     for name in shims {
-        if let Some(tool) = resolver.canonicalize(&bin.join(name))
-            && valid_rooted_path(&tool)
-            && resolver.is_regular_executable(&tool)
-        {
+        if let Some(tool) = canonical_executable(&bin.join(name), resolver) {
             if let Some(version) = framework_version(&tool) {
                 read.push(version.to_owned());
+            } else if !tool.starts_with(&bin) {
+                let parent = tool.parent().expect("an executable has a parent");
+                if parent != root && parent.starts_with(&root) {
+                    read.push(parent.to_owned());
+                } else {
+                    read_files.push(tool.clone());
+                }
             }
             exec.push(tool);
             if *name == OsStr::new("python3") {
                 let app = root.join("Library/Frameworks/Python3.framework/Versions/Current/Resources/Python.app/Contents/MacOS/Python");
-                if let Some(app) = resolver.canonicalize(&app)
-                    && valid_rooted_path(&app)
-                    && resolver.is_regular_executable(&app)
-                {
+                if let Some(app) = canonical_executable(&app, resolver) {
                     exec.push(app);
                 }
             }
         }
     }
     // Command Line Tools can service an Apple shim without a bundled xcrun.
-    if exec.is_empty() && !resolver.is_file(&bin.join("xcrun")) {
+    let xcrun = shim_bin.join("xcrun");
+    if exec.is_empty() && !resolver.is_file(&xcrun) {
         return None;
     }
+    if let Some(resolved_xcrun) = canonical_executable(&xcrun, resolver) {
+        // The Apple shim invokes the usr/bin spelling even when it is a symlink.
+        read_files.extend([xcrun.clone(), resolved_xcrun.clone()]);
+        exec.extend([xcrun, resolved_xcrun]);
+    }
     read.push(bin);
-    Some(DeveloperTools { root, exec, read })
+    Some(DeveloperTools {
+        root,
+        exec,
+        read,
+        read_files,
+    })
+}
+
+fn canonical_executable(path: &Path, resolver: &dyn Resolver) -> Option<PathBuf> {
+    resolver
+        .canonicalize(path)
+        .filter(|path| valid_rooted_path(path) && resolver.is_regular_executable(path))
 }
 
 fn framework_version(program: &Path) -> Option<&Path> {
