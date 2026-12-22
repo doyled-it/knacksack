@@ -220,6 +220,7 @@ async fn status_data(env: &Env) -> StatusData {
     }
     if let Some(writer) = writer_status(env).await {
         data.frozen = Some(writer.frozen);
+        data.writer_started_at = Some(writer.started_at);
         data.last_consistency = Some(writer.last_consistency);
         data.corrupt_records = writer.corrupt_records;
         data.jwks_age_secs = writer.jwks_age_secs;

@@ -5,6 +5,8 @@ use knacksack_index::registry::Timestamp;
 use crate::cron_status::{CronFailure, CronJob};
 
 const DAY: u64 = 86_400;
+const HOUR: i64 = 3_600;
+const RESIGN_OVERDUE: i64 = 26 * HOUR;
 
 pub const PAGE_HEADERS: [(&str, &str); 4] = [
     (
@@ -33,6 +35,7 @@ pub struct StatusData {
     pub key_ids: Option<Vec<String>>,
     pub keys_expiry: Option<Timestamp>,
     pub frozen: Option<bool>,
+    pub writer_started_at: Option<Timestamp>,
     pub last_consistency: Option<String>,
     pub corrupt_records: Option<usize>,
     pub jwks_age_secs: Option<u64>,
@@ -130,7 +133,7 @@ fn status(data: &StatusData, now: Timestamp) -> String {
     });
     let expiry = data.keys_expiry.map(|expiry| {
         let remaining = expiry.unix_seconds() - now.unix_seconds();
-        if remaining < 0 {
+        if remaining <= 0 {
             format!("{expiry} (expired)")
         } else {
             let days = remaining / DAY as i64;
@@ -142,8 +145,9 @@ fn status(data: &StatusData, now: Timestamp) -> String {
         }
     });
     let resign = data.last_resign_ok_at.map(|time| {
-        let age = (now.unix_seconds() - time.unix_seconds()).max(0) / 3600;
-        let overdue = if now.unix_seconds() - time.unix_seconds() > 26 * 3600 {
+        let elapsed = now.unix_seconds() - time.unix_seconds();
+        let age = elapsed.max(0) / HOUR;
+        let overdue = if elapsed > RESIGN_OVERDUE {
             ", overdue"
         } else {
             ""
@@ -165,6 +169,23 @@ fn status(data: &StatusData, now: Timestamp) -> String {
             _ => "Status unknown".into(),
         },
     };
+    let cron_failure = current_cron_failure(data).map_or_else(
+        || {
+            if data.frozen.is_some() {
+                "none"
+            } else {
+                "unknown"
+            }
+            .into()
+        },
+        |failure| {
+            let age_minutes = (now.unix_seconds() - failure.at.unix_seconds()).max(0) / 60;
+            format!(
+                "{}: {} at {} ({age_minutes} min ago)",
+                failure.job, failure.kind, failure.at
+            )
+        },
+    );
     let rows = [
         (
             "Index",
@@ -183,16 +204,7 @@ fn status(data: &StatusData, now: Timestamp) -> String {
             "Last successful hourly run",
             display(data.last_hourly_ok_at),
         ),
-        (
-            "Last cron failure",
-            display(data.last_cron_failure.as_ref().map(|failure| {
-                let age_minutes = (now.unix_seconds() - failure.at.unix_seconds()).max(0) / 60;
-                format!(
-                    "{}: {} at {} ({age_minutes} min ago)",
-                    failure.job, failure.kind, failure.at
-                )
-            })),
-        ),
+        ("Last cron failure", cron_failure),
         ("Serial", display(data.serial)),
         ("Generated at", display(data.generated_at)),
         ("Expires at", display(data.expires_at)),
@@ -226,15 +238,25 @@ fn status(data: &StatusData, now: Timestamp) -> String {
 
 fn attention_reason(data: &StatusData, now: Timestamp) -> Option<&'static str> {
     let seconds_since = |at: Timestamp| now.unix_seconds() - at.unix_seconds();
-    let resign_overdue = data.last_resign_ok_at.map_or(
-        data.generated_at.is_some() || data.index_status == IndexStatus::Available,
-        |at| seconds_since(at) > 26 * 3600,
-    );
-    if resign_overdue {
+    let past_cron_grace = data
+        .generated_at
+        .is_some_and(|at| seconds_since(at) > 2 * HOUR);
+    if data.frozen.is_none() {
+        Some("writer status unavailable")
+    } else if data
+        .last_resign_ok_at
+        .is_some_and(|at| seconds_since(at) > RESIGN_OVERDUE)
+    {
+        Some("resign overdue")
+    } else if past_cron_grace && data.last_hourly_ok_at.is_none() {
+        Some("hourly job has not run")
+    } else if past_cron_grace && data.last_daily_ok_at.is_none() {
+        Some("daily job has not run")
+    } else if past_cron_grace && data.last_resign_ok_at.is_none() {
         Some("resign overdue")
     } else if data
         .last_hourly_ok_at
-        .is_some_and(|at| seconds_since(at) > 2 * 3600)
+        .is_some_and(|at| seconds_since(at) > 2 * HOUR)
     {
         Some("hourly maintenance overdue")
     } else if data.kill_switch == Some(true) {
@@ -245,19 +267,21 @@ fn attention_reason(data: &StatusData, now: Timestamp) -> Option<&'static str> {
         })
     } else if data.jwks_age_secs.is_some_and(|age| age > DAY) {
         Some("OIDC keys stale")
+    } else if data.jwks_age_secs.is_none()
+        && data
+            .writer_started_at
+            .is_some_and(|at| seconds_since(at) > HOUR)
+    {
+        Some("OIDC keys not refreshed")
     } else if data.frozen == Some(true) {
         Some("writer frozen")
     } else if data.corrupt_records.is_some_and(|count| count > 0) {
         Some("corrupt state records")
     } else if data.expires_at.is_some_and(|expiry| now >= expiry) {
         Some("index metadata expired")
-    } else if let Some(failure) = &data.last_cron_failure
-        && !match failure.job {
-            CronJob::Daily => data.last_daily_ok_at,
-            CronJob::Hourly => data.last_hourly_ok_at,
-        }
-        .is_some_and(|at| failure.cleared_by(failure.job, at))
-    {
+    } else if data.keys_expiry.is_some_and(|expiry| now >= expiry) {
+        Some("signing keys expired")
+    } else if let Some(failure) = current_cron_failure(data) {
         Some(match failure.job {
             CronJob::Daily => "daily job failed",
             CronJob::Hourly => "hourly job failed",
@@ -267,6 +291,16 @@ fn attention_reason(data: &StatusData, now: Timestamp) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn current_cron_failure(data: &StatusData) -> Option<&CronFailure> {
+    data.last_cron_failure.as_ref().filter(|failure| {
+        let success = match failure.job {
+            CronJob::Daily => data.last_daily_ok_at,
+            CronJob::Hourly => data.last_hourly_ok_at,
+        };
+        !success.is_some_and(|at| failure.cleared_by(failure.job, at))
+    })
 }
 
 fn display(value: Option<impl std::fmt::Display>) -> String {

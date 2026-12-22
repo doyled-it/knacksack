@@ -140,10 +140,13 @@ fn headline(data: &StatusData) -> String {
 #[test]
 fn status_reports_the_first_current_problem() {
     type Case = (&'static str, fn(&mut StatusData));
-    let cases: [Case; 10] = [
+    let cases: [Case; 11] = [
         ("resign overdue", |data| {
+            data.generated_at = Some(time("2026-12-22T03:59:59Z"));
             data.last_resign_ok_at = None;
-            data.last_hourly_ok_at = None;
+        }),
+        ("resign overdue", |data| {
+            data.last_resign_ok_at = Some(time("2026-12-21T03:00:00Z"))
         }),
         ("resign overdue", |data| {
             data.last_resign_ok_at = Some(time("2026-12-10T06:00:00Z"))
@@ -182,6 +185,69 @@ fn status_reports_the_first_current_problem() {
         ..healthy()
     };
     assert_eq!(headline(&data), "Healthy");
+    assert_eq!(
+        headline(&StatusData {
+            last_resign_ok_at: Some(time("2026-12-21T05:00:00Z")),
+            ..healthy()
+        }),
+        "Healthy"
+    );
+}
+
+#[test]
+fn writer_unavailability_does_not_look_like_overdue_maintenance() {
+    let data = StatusData {
+        index_status: IndexStatus::Available,
+        generated_at: Some(time("2026-12-21T00:00:00Z")),
+        ..Default::default()
+    };
+    assert_eq!(
+        headline(&data),
+        "Needs attention: writer status unavailable"
+    );
+}
+
+#[test]
+fn missing_cron_successes_get_two_hours_of_grace() {
+    let mut data = StatusData {
+        generated_at: Some(time("2026-12-22T04:00:00Z")),
+        last_resign_ok_at: None,
+        last_hourly_ok_at: None,
+        last_daily_ok_at: None,
+        ..healthy()
+    };
+    assert_eq!(headline(&data), "Healthy");
+    data.generated_at = Some(time("2026-12-22T03:59:59Z"));
+    assert_eq!(headline(&data), "Needs attention: hourly job has not run");
+    data.last_resign_ok_at = Some(time("2026-12-22T03:59:59Z"));
+    assert_eq!(headline(&data), "Needs attention: hourly job has not run");
+    data.last_hourly_ok_at = Some(time("2026-12-22T05:17:00Z"));
+    assert_eq!(headline(&data), "Needs attention: daily job has not run");
+    data.last_daily_ok_at = Some(time("2026-12-22T04:00:00Z"));
+    assert_eq!(headline(&data), "Healthy");
+}
+
+#[test]
+fn status_flags_expired_signing_keys_even_while_meta_is_current() {
+    let mut data = healthy();
+    data.keys_expiry = Some(time("2026-12-22T06:00:01Z"));
+    assert_eq!(headline(&data), "Healthy");
+    data.keys_expiry = Some(time("2026-12-22T06:00:00Z"));
+    assert_eq!(headline(&data), "Needs attention: signing keys expired");
+}
+
+#[test]
+fn unknown_oidc_cache_age_gets_one_hour_of_writer_uptime() {
+    let mut data = StatusData {
+        writer_started_at: Some(time("2026-12-22T05:00:00Z")),
+        jwks_age_secs: None,
+        ..healthy()
+    };
+    assert_eq!(headline(&data), "Healthy");
+    data.writer_started_at = Some(time("2026-12-22T04:59:59Z"));
+    assert_eq!(headline(&data), "Needs attention: OIDC keys not refreshed");
+    data.jwks_age_secs = Some(30);
+    assert_eq!(headline(&data), "Healthy");
 }
 
 #[test]
@@ -217,9 +283,11 @@ fn status_distinguishes_current_failures_from_recovered_jobs() {
 #[test]
 fn status_keeps_missing_data_unknown() {
     let mut data = StatusData::default();
-    assert_eq!(headline(&data), "Status unknown");
+    assert_eq!(
+        headline(&data),
+        "Needs attention: writer status unavailable"
+    );
     data.index_status = IndexStatus::Empty;
-    assert_eq!(headline(&data), "Index empty");
     let page = render(
         Page::Status,
         "example.org",
@@ -230,4 +298,14 @@ fn status_keeps_missing_data_unknown() {
         page.body
             .contains("OIDC key cache age</dt><dd>unknown (not yet refreshed)")
     );
+    assert!(page.body.contains("Last cron failure</dt><dd>unknown</dd>"));
+    data.frozen = Some(false);
+    assert_eq!(headline(&data), "Index empty");
+    let page = render(
+        Page::Status,
+        "example.org",
+        time("2026-12-22T06:00:00Z"),
+        &data,
+    );
+    assert!(page.body.contains("Last cron failure</dt><dd>none</dd>"));
 }
