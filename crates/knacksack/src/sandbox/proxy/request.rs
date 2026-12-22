@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     fmt::Write as _,
     io::{self, BufRead, BufReader},
-    net::{Ipv6Addr, SocketAddr, TcpStream},
+    net::{Ipv6Addr, TcpStream},
     time::{Duration, Instant},
 };
 
@@ -118,22 +118,16 @@ impl<'a> Request<'a> {
             == 0
     }
 
-    pub(super) fn forward_head(
-        &self,
-        upstream_target: Option<SocketAddr>,
-        authorization: Option<&str>,
-    ) -> String {
-        let target = match upstream_target {
-            Some(address) if self.tunnel() => address.to_string().into(),
-            Some(address) => format!("http://{address}{}", self.path).into(),
-            None => Cow::Borrowed(self.path.as_ref()),
+    pub(super) fn forward_head(&self, upstream: bool, authorization: Option<&str>) -> String {
+        let target = match (upstream, self.tunnel()) {
+            (true, true) => Cow::Borrowed(self.authority),
+            (true, false) => format!("http://{}{}", self.authority, self.path).into(),
+            (false, _) => Cow::Borrowed(self.path.as_ref()),
         };
-        let authority = if self.tunnel() {
-            target.as_ref()
-        } else {
-            self.authority
-        };
-        let mut head = format!("{} {target} HTTP/1.1\r\nHost: {authority}\r\n", self.method);
+        let mut head = format!(
+            "{} {target} HTTP/1.1\r\nHost: {}\r\n",
+            self.method, self.authority
+        );
         if !self.tunnel() {
             head.push_str("Connection: close\r\n");
             for (name, value) in &self.headers {

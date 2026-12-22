@@ -134,7 +134,7 @@ fn listen(listener: TcpListener, policy: &Arc<ConnectionPolicy>, stop: &AtomicBo
                 let head_deadline = Instant::now() + request::CLIENT_HEAD_TIMEOUT;
                 let _ = thread::Builder::new().spawn(move || {
                     let _slot = slot;
-                    let _ = policy.serve(stream, head_deadline);
+                    let _ = policy.serve(stream, head_deadline, resolve);
                 });
             }
             Ok((mut stream, _)) => {
@@ -173,6 +173,7 @@ impl ConnectionPolicy {
         &self,
         client: TcpStream,
         head_deadline: Instant,
+        resolve_destination: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>>,
     ) -> io::Result<()> {
         set_timeouts(&client)?;
         let mut client = BufReader::new(client);
@@ -201,26 +202,31 @@ impl ConnectionPolicy {
             );
         }
         if !self.allowlist.allows(request.host, request.port) {
-            return self.deny(client.get_mut(), &request);
+            return self.deny(client.get_mut(), &request, Denial::Undeclared);
         }
-        let Ok(addresses) = resolve(request.host, request.port) else {
-            return reply(client.get_mut(), "502 Bad Gateway", "", "");
-        };
-        let addresses: Vec<_> = addresses
-            .filter(|address| {
-                self.allowlist
-                    .allows_resolved(request.host, request.port, address.ip())
-            })
-            .collect();
-        if addresses.is_empty() {
-            return self.deny(client.get_mut(), &request);
-        }
-
         let route = self
             .upstream
             .select(request.host, request.port, request.tunnel());
         let upstream = match route.map(Upstream::parse).transpose() {
             Ok(upstream) => upstream,
+            Err(_) => return reply(client.get_mut(), "502 Bad Gateway", "", ""),
+        };
+        let addresses = match resolve_destination(request.host, request.port) {
+            Ok(mut addresses) => {
+                let original_len = addresses.len();
+                addresses.retain(|address| {
+                    self.allowlist
+                        .allows_resolved(request.host, request.port, address.ip())
+                });
+                if (upstream.is_some() && addresses.len() != original_len)
+                    || (upstream.is_none() && original_len != 0 && addresses.is_empty())
+                {
+                    return self.deny(client.get_mut(), &request, Denial::LocalAddress);
+                }
+                addresses
+            }
+            // Corporate DNS may exist only at the configured upstream.
+            Err(_) if upstream.is_some() => Vec::new(),
             Err(_) => return reply(client.get_mut(), "502 Bad Gateway", "", ""),
         };
         let Ok(remote) = Self::connect(&request, upstream.as_ref(), &addresses) else {
@@ -241,24 +247,21 @@ impl ConnectionPolicy {
         addresses: &[SocketAddr],
     ) -> io::Result<BufReader<TcpStream>> {
         let mut remote = if let Some(upstream) = upstream {
-            connect(resolve(upstream.host, upstream.port)?)?
+            connect(resolve(upstream.host, upstream.port)?.into_iter())?
         } else {
             connect(addresses.iter().copied())?
         };
         let mut remote = if let Some(upstream) = upstream {
-            // Pass the vetted address so the upstream does not resolve the name again.
+            // The configured upstream resolves the original authority.
             remote.write_all(
                 request
-                    .forward_head(
-                        addresses.first().copied(),
-                        upstream.authorization.as_deref(),
-                    )
+                    .forward_head(true, upstream.authorization.as_deref())
                     .as_bytes(),
             )?;
             BufReader::new(remote)
         } else {
             if !request.tunnel() {
-                remote.write_all(request.forward_head(None, None).as_bytes())?;
+                remote.write_all(request.forward_head(false, None).as_bytes())?;
             }
             return Ok(BufReader::new(remote));
         };
@@ -278,28 +281,42 @@ impl ConnectionPolicy {
         Ok(remote)
     }
 
-    fn deny(&self, client: &mut TcpStream, request: &Request<'_>) -> io::Result<()> {
+    fn deny(
+        &self,
+        client: &mut TcpStream,
+        request: &Request<'_>,
+        denial: Denial,
+    ) -> io::Result<()> {
         let _ = record_denial(&self.log_dir, &self.part, request.host, request.port);
         let host = sanitize::text(request.host);
-        let part: String = sanitize::text(&self.part).chars().take(256).collect();
         let port = request.port;
+        let reason = match denial {
+            Denial::Undeclared => {
+                let part: String = sanitize::text(&self.part).chars().take(256).collect();
+                format!("{part} does not declare this host in net.")
+            }
+            Denial::LocalAddress => "the name resolves to a local or private address.".into(),
+        };
         reply(
             client,
             "403 Forbidden",
             "",
-            &format!(
-                "knacksack: blocked connection to {host}:{port}. {part} does not declare this host in net."
-            ),
+            &format!("knacksack: blocked connection to {host}:{port}. {reason}"),
         )
     }
 }
 
-fn resolve(host: &str, port: u16) -> io::Result<impl Iterator<Item = SocketAddr> + use<>> {
+enum Denial {
+    Undeclared,
+    LocalAddress,
+}
+
+fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let host = host
         .strip_prefix('[')
         .and_then(|host| host.strip_suffix(']'))
         .unwrap_or(host);
-    (host, port).to_socket_addrs()
+    Ok((host, port).to_socket_addrs()?.collect())
 }
 
 fn connect(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<TcpStream> {

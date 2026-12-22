@@ -185,7 +185,9 @@ mod macos {
             return Err(format!("cannot run the macOS sandbox launcher: {error}"));
         }
 
-        let upstream = Upstreams::from_vars(|name| env::var(name).ok());
+        let upstream = Upstreams::from_vars(|name| {
+            env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+        });
         let allowlist = Allowlist::new(&table.net)?;
         let proxy = Proxy::start(allowlist, part, &state.join("sandbox"), upstream)
             .map_err(|error| format!("cannot start the network proxy: {error}"))?;

@@ -92,7 +92,7 @@ fn checks_resolved_addresses_and_logs_denials() {
         &format!("GET http://127.1:8080/ HTTP/1.1\r\n{}\r\n", authorization()),
     );
     assert!(reply.starts_with("HTTP/1.1 403 "), "{reply}");
-    assert!(reply.ends_with("knacksack: blocked connection to 127.1:8080. test part does not declare this host in net."), "{reply}");
+    assert!(reply.ends_with("knacksack: blocked connection to 127.1:8080. the name resolves to a local or private address."), "{reply}");
     let log = fs::read_to_string(dir.path().join("denials.jsonl")).unwrap();
     let record: serde_json::Value = serde_json::from_str(&log).unwrap();
     assert_eq!(record["host"], "127.1");
@@ -217,7 +217,7 @@ fn sends_proxy_requests_through_the_selected_upstream() {
         (key == "ALL_PROXY")
             .then(|| format!("http://user:p%40ss@{}", listener.local_addr().unwrap()))
     });
-    let target = "127.0.0.1:4444";
+    let target = "localhost:4444";
     let upstream_server = thread::spawn(move || {
         for expected in [
             format!("GET http://{target}/ HTTP/1.1\r\n"),
@@ -259,23 +259,6 @@ fn sends_proxy_requests_through_the_selected_upstream() {
     );
     assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
     upstream_server.join().unwrap();
-}
-
-#[test]
-fn sends_the_checked_address_to_an_upstream_for_a_name() {
-    let request = Request::parse(b"CONNECT localhost:443 HTTP/1.1\r\n\r\n").unwrap();
-    let address = "127.0.0.1:443".parse().unwrap();
-    let head = request.forward_head(Some(address), None);
-    assert!(
-        head.starts_with("CONNECT 127.0.0.1:443 HTTP/1.1\r\n"),
-        "{head}"
-    );
-    let request = Request::parse(b"GET http://localhost:443/ HTTP/1.1\r\n\r\n").unwrap();
-    let head = request.forward_head(Some(address), None);
-    assert!(
-        head.starts_with("GET http://127.0.0.1:443/ HTTP/1.1\r\nHost: localhost:443\r\n"),
-        "{head}"
-    );
 }
 
 #[test]
@@ -352,6 +335,154 @@ fn denial_log_rejects_symlinks_and_insecure_modes() {
             assert!(!dir.path().join("denials.jsonl").exists());
         }
     }
+}
+
+#[test]
+fn invalid_configured_upstream_returns_bad_gateway() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream =
+        Upstreams::from_vars(|name| (name == "ALL_PROXY").then(|| "socks5://localhost".into()));
+    let proxy = proxy(dir.path(), &["127.0.0.1:443".into()], upstream);
+    let response = request(
+        &proxy,
+        &format!("CONNECT 127.0.0.1:443 HTTP/1.1\r\n{}\r\n", authorization()),
+    );
+    assert!(response.starts_with("HTTP/1.1 502 "), "{response}");
+}
+
+fn proxy_with_resolution(
+    entries: &[String],
+    upstream: Upstreams,
+    log_dir: &Path,
+    resolve: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> (TcpStream, JoinHandle<()>) {
+    let policy = ConnectionPolicy {
+        allowlist: Allowlist::new(entries).unwrap(),
+        part: "fixture".into(),
+        log_dir: log_dir.to_owned(),
+        authorization: STANDARD.encode(format!("ks:{TOKEN}")),
+        upstream,
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let proxy = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        policy
+            .serve(
+                stream,
+                Instant::now() + request::CLIENT_HEAD_TIMEOUT,
+                resolve,
+            )
+            .unwrap();
+    });
+    (client, proxy)
+}
+
+#[test]
+fn upstream_resolves_a_name_when_local_dns_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let upstream = Upstreams::from_vars(|key| {
+        (key == "ALL_PROXY").then(|| format!("http://{}", listener.local_addr().unwrap()))
+    });
+    let (mut client, proxy) = proxy_with_resolution(
+        &["example.org".into()],
+        upstream,
+        dir.path(),
+        |host, port| {
+            assert_eq!((host, port), ("example.org", 443));
+            Err(io::Error::other("fixture DNS unavailable"))
+        },
+    );
+    let upstream = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let head = read_head(&mut BufReader::new(&stream)).unwrap();
+        assert!(head.starts_with(b"CONNECT example.org:443 HTTP/1.1\r\n"));
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+    });
+    write!(
+        client,
+        "CONNECT example.org:443 HTTP/1.1\r\n{}\r\n",
+        authorization()
+    )
+    .unwrap();
+    let head = read_head(&mut BufReader::new(client)).unwrap();
+    assert!(head.starts_with(b"HTTP/1.1 502 "), "{head:?}");
+    upstream.join().unwrap();
+    proxy.join().unwrap();
+}
+
+#[test]
+fn upstream_refuses_a_name_with_any_private_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let upstream = Upstreams::from_vars(|key| {
+        (key == "ALL_PROXY").then(|| format!("http://{}", listener.local_addr().unwrap()))
+    });
+    let (mut client, proxy) =
+        proxy_with_resolution(&["example.org".into()], upstream, dir.path(), |_, _| {
+            Ok([
+                "192.0.2.1:443".parse().unwrap(),
+                "127.0.0.1:443".parse().unwrap(),
+            ]
+            .into())
+        });
+    write!(
+        client,
+        "CONNECT example.org:443 HTTP/1.1\r\n{}\r\n",
+        authorization()
+    )
+    .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+    assert!(response.contains("resolves to a local or private address"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    proxy.join().unwrap();
+}
+
+#[test]
+fn direct_route_uses_the_address_from_the_single_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (mut client, proxy) = proxy_with_resolution(
+        &[format!("localhost:{}", addr.port())],
+        Upstreams::default(),
+        dir.path(),
+        move |host, port| {
+            assert_eq!((host, port), ("localhost", addr.port()));
+            Ok(vec![addr])
+        },
+    );
+    let origin = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let head = read_head(&mut BufReader::new(&stream)).unwrap();
+        assert!(head.starts_with(b"GET / HTTP/1.1\r\n"));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+    });
+    write!(
+        client,
+        "GET http://localhost:{}/ HTTP/1.1\r\n{}\r\n",
+        addr.port(),
+        authorization()
+    )
+    .unwrap();
+    let head = read_head(&mut BufReader::new(client)).unwrap();
+    assert!(head.starts_with(b"HTTP/1.1 200 "), "{head:?}");
+    origin.join().unwrap();
+    proxy.join().unwrap();
 }
 
 #[test]
