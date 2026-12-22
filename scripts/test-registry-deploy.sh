@@ -296,7 +296,6 @@ environment_cases() {
     done
 }
 
-environment_cases
 
 deploy_cases() {
     deploy=$scripts/registry/deploy.sh
@@ -390,7 +389,6 @@ EOF_INPUT
     grep -x 'deploy --env staging' "$WRANGLER_LOG"
 }
 
-deploy_cases
 
 with_tty() {
     python3 -c '
@@ -401,6 +399,10 @@ with subprocess.Popen(sys.argv[2:], stdin=slave, stdout=subprocess.PIPE, stderr=
     os.write(master, sys.argv[1].encode())
     try:
         output, _ = child.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.communicate()
+        raise
     finally:
         os.close(master)
     sys.stdout.buffer.write(output)
@@ -439,7 +441,6 @@ bootstrap_cases() {
     test "$(wc -l < "$WRANGLER_LOG" | tr -d ' ')" -eq 1
 }
 
-bootstrap_cases
 
 publish_keys_cases() {
     publish=$scripts/registry/publish-keys.sh
@@ -483,7 +484,6 @@ publish_keys_cases() {
 
 }
 
-publish_keys_cases
 
 kill_switch_cases() {
     kill_switch=$scripts/registry/kill-switch.sh
@@ -508,7 +508,6 @@ kill_switch_cases() {
     diff -u expected "$WRANGLER_LOG"
 }
 
-kill_switch_cases
 
 backup_cases() {
     backup=$scripts/registry/backup.sh
@@ -588,9 +587,15 @@ backup_cases() {
     reject 'date must be YYYY-MM-DD' sh "$backup" staging "$BACKUP_TEST_DEST" --date '../2026-12-21'
 }
 
-backup_cases
 
-if [ "$#" -eq 2 ]; then
+if [ "$#" -eq 0 ]; then
+    environment_cases
+    deploy_cases
+    bootstrap_cases
+    publish_keys_cases
+    kill_switch_cases
+    backup_cases
+else
     KS_REGISTRY_TOOLS=$1
     KS_REGISTRY_KEYS_DIR=$2
     export KS_REGISTRY_TOOLS KS_REGISTRY_KEYS_DIR
