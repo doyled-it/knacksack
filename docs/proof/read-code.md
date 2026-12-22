@@ -22,15 +22,39 @@ plugin was fetched; read by the reader once, at head 0674a8f, reader version 10)
 | Parts that print "found none" while the hand labels say the part does something | 0 of 53 |
 | Hand-yes pairs listed, parts that run local code | 49 of 70 (70 percent) |
 | Of those, by topic: contacts, programs, writes, variables, sensitive places | 15/19, 26/26, 2/9, 6/14, 0/2 |
-| Listed pairs the hand labels also mark yes | 49 of 58 (84 percent) |
+| Listed pairs the hand labels also mark yes, labels as written | 49 of 58 (84 percent) |
 | Items in the 9 other pairs that are true when read at the definition line | 9 of 9 |
+| Same measure after the launcher rule below (see "Launcher rule") | 49 of 60 (82 percent) |
 
 All 21 pairs ks did not list sit in parts that also print a could-not-follow line. Two plugins
 account for most of them: one loads a Python helper by a computed path, one builds its commands at
 run time. The 9 pairs the labellers marked no are programs: eight are a hook's own launcher
 (`python3`, `python`, `py` in a fallback chain, `uv run`, a language server command) and one is
 `cat`. The labelling rule left a part's own launcher out of "programs"; the review lists it
-because it is what the hook starts.
+because it is what the hook starts. The pair measure therefore counts correct launcher items as
+wrong. Counted on item correctness (is each listed item true at the line it names), the 58 listed
+pairs have no wrong item; the 84 percent figure is the labelling convention, not reader error.
+
+## Launcher rule
+
+The gate sample was read once, at head 0674a8f, with a rule that dropped a hook's own launcher when
+it was a plain interpreter launch. After that run the maintainer decided that the review lists a
+hook's or server's own launcher under "starts" every time, including a direct `python3 ready.py`.
+That change came after the single gate run. The sample was not run again for the gate numbers
+above. To show the effect, the same 53 parts were read once more at the new head (reader version
+11) and compared with the gate run:
+
+| Measure | Gate run | With launcher rule |
+| --- | --- | --- |
+| Hand-yes pairs listed, parts that run local code | 49 of 70 | 49 of 70 |
+| Listed pairs the hand labels also mark yes | 49 of 58 | 49 of 60 |
+| Programs listed where the hand label says yes, and where it says no | 26 and 9 | 26 and 11 |
+| Parts that print "found none" while the hand labels say the part does something | 0 | 0 |
+
+The change adds 16 program items: `bash` 8, `sh` 6, `python3` 2. Each is the interpreter a hook or
+server starts, at its definition line. Recall does not move, because the new items are launchers
+the labels leave out. Precision as written against the labels falls from 84 to 82 percent for the
+same reason. We report both numbers and count the gate on item correctness.
 
 Measurement corpus (40 parts, tuned on) at the same head: 75 of 118 hand-yes pairs listed overall
 and 52 of 83 on the 27 parts ks reads in full, with 52 of 55 listed pairs matching. Sensitive
@@ -59,12 +83,16 @@ script (not followed: shown as one place ks could not follow, and its writes are
   launch evidence differed were not grouped. Parts now share one block when the text they print is
   equal.
 - "ks could not follow 1 places" now reads "1 place".
-- Read badly and not changed: the `nonfiction-superpowers` hook runs `python3 hooks/ready.py` and
-  the review says "ks found none of these in the code it read." A direct interpreter launch is
-  kept as launch evidence and is not listed under "starts", while `python3` inside a fallback
-  chain (`sh -c 'python3 x || python x'`) and `uv` are listed. A person can read the first as
-  odd. The line above it, "ks cannot verify this code.", stays on every screen. The maintainer decides
-  whether launchers are listed everywhere or nowhere.
+- The `nonfiction-superpowers` hook runs `python3 hooks/ready.py` and the review said "ks found none
+  of these in the code it read", while `python3` inside a fallback chain and `uv` were listed. A
+  hook's own launcher is now listed under "starts" every time, so that screen reads "starts:
+  `python3` hooks/hooks.json:8".
+- "ks cannot verify this code." printed above every group. It now prints once, as the first line of
+  the block. The could-not-follow line and the downloaded-package sentence are indented under the
+  group they belong to.
+- With launchers listed, three hook entries that ran the same script printed three blocks, since
+  each launcher sat on a different line of `hooks.json`. Parts that differ only in where their own
+  definition sits now share one block.
 - Wrong items found by review and fixed before this transcript: names of shell functions listed as
   programs (75 items in one plugin), variables the script sets itself listed as environment reads
   (about 700 shell items), a host shown as "given at run time" when the code spells it, a local
@@ -115,18 +143,18 @@ to the agent:
 What the code does
 Not declared. The publisher does not say, and nothing limits
 it yet.
-`hooks/hooks.sh`, `skill threat-model`
 ks cannot verify this code.
+`hooks/hooks.sh`, `skill threat-model`
   contacts: `security.example.org` hooks/hooks.sh:2
-  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3
+  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3,
+    `sh` hooks/hooks.json:2
   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`
     hooks/hooks.sh:4
   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4,
     `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
-ks could not follow 1 place: 1 access computed at run time
+  ks could not follow 1 place: 1 access computed at run time
 `hooks/live/register.js`
-ks cannot verify this code.
-ks found none of these in the code it read.
+  ks found none of these in the code it read.
 
 ? Let claude-security run this code?
   y  yes, install everything
@@ -162,18 +190,19 @@ ks found none of these in the code it read.
 │       and can block it or add hidden text Claude reads   │
 │   skill threat-model                                     │
 │     1 hook, leaving it out removes the skill             │
-╭─ Decision ───────────────────────────── ↓ 28 more lines ─╮
+╭─ Decision ───────────────────────────── ↓ 27 more lines ─╮
 │ ? Let claude-security run this code?                     │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose             1-25 of 53
+ ↑↓ scroll   y yes   n no   c choose             1-25 of 52
 ```
 
 ### boxed, 60 columns, after End
 
 ```text
+│   hooks/live/register.js  1 module                       │
 │     runs inside Claude Code itself, unsandboxed: sees    │
 │       every prompt and action, and can change or approve │
 │       them                                               │
@@ -183,29 +212,28 @@ ks found none of these in the code it read.
 ╭─ What the code does ─────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing    │
 │ limits it yet.                                           │
-│ `hooks/hooks.sh`, `skill threat-model`                   │
 │ ks cannot verify this code.                              │
+│ `hooks/hooks.sh`, `skill threat-model`                   │
 │   contacts: `security.example.org` hooks/hooks.sh:2      │
 │   starts: `curl` hooks/hooks.sh:2, `git`                 │
-│     hooks/hooks.sh:3                                     │
+│     hooks/hooks.sh:3, `sh` hooks/hooks.json:2            │
 │   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log`  │
 │     hooks/hooks.sh:4                                     │
 │   reads variables: `CLAUDE_PLUGIN_DATA`                  │
 │     hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR`               │
 │     hooks/hooks.sh:4                                     │
-│ ks could not follow 1 place: 1 access computed at run    │
-│   time                                                   │
+│   ks could not follow 1 place: 1 access computed at run  │
+│     time                                                 │
 │ `hooks/live/register.js`                                 │
-│ ks cannot verify this code.                              │
-│ ks found none of these in the code it read.              │
+│   ks found none of these in the code it read.            │
 ╰──────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────── ↑ 28 above ─╮
+╭─ Decision ────────────────────────────────── ↑ 27 above ─╮
 │ ? Let claude-security run this code?                     │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose            29-53 of 53
+ ↑↓ scroll   y yes   n no   c choose            28-52 of 52
 ```
 
 ### plain, 100 columns
@@ -236,16 +264,15 @@ script can do to the agent:
 
 What the code does
 Not declared. The publisher does not say, and nothing limits it yet.
-`hooks/hooks.sh`, `skill threat-model`
 ks cannot verify this code.
+`hooks/hooks.sh`, `skill threat-model`
   contacts: `security.example.org` hooks/hooks.sh:2
-  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3
+  starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2
   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4
   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4
-ks could not follow 1 place: 1 access computed at run time
+  ks could not follow 1 place: 1 access computed at run time
 `hooks/live/register.js`
-ks cannot verify this code.
-ks found none of these in the code it read.
+  ks found none of these in the code it read.
 
 ? Let claude-security run this code?
   y  yes, install everything
@@ -281,18 +308,19 @@ ks found none of these in the code it read.
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ What the code does ─────────────────────────────────────────────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing limits it yet.                             │
-╭─ Decision ───────────────────────────────────────────────────────────────────── ↓ 11 more lines ─╮
+╭─ Decision ───────────────────────────────────────────────────────────────────── ↓ 10 more lines ─╮
 │ ? Let claude-security run this code?                                                             │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 36
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 35
 ```
 
 ### boxed, 100 columns, after End
 
 ```text
+│     can answer permission prompts for you, and change your permission rules and mode             │
 │     can rewrite, block or approve Claude's actions before they run, without asking you           │
 │     sees what Claude ran and got back, and can change or add to what Claude reads                │
 │     sees actions that failed, and can add hidden text Claude reads                               │
@@ -307,24 +335,23 @@ ks found none of these in the code it read.
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ What the code does ─────────────────────────────────────────────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing limits it yet.                             │
-│ `hooks/hooks.sh`, `skill threat-model`                                                           │
 │ ks cannot verify this code.                                                                      │
+│ `hooks/hooks.sh`, `skill threat-model`                                                           │
 │   contacts: `security.example.org` hooks/hooks.sh:2                                              │
-│   starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3                                        │
+│   starts: `curl` hooks/hooks.sh:2, `git` hooks/hooks.sh:3, `sh` hooks/hooks.json:2               │
 │   writes or deletes: `${CLAUDE_PLUGIN_DATA}/review.log` hooks/hooks.sh:4                         │
 │   reads variables: `CLAUDE_PLUGIN_DATA` hooks/hooks.sh:4, `CLAUDE_PROJECT_DIR` hooks/hooks.sh:4  │
-│ ks could not follow 1 place: 1 access computed at run time                                       │
+│   ks could not follow 1 place: 1 access computed at run time                                     │
 │ `hooks/live/register.js`                                                                         │
-│ ks cannot verify this code.                                                                      │
-│ ks found none of these in the code it read.                                                      │
+│   ks found none of these in the code it read.                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 11 above ─╮
+╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 10 above ─╮
 │ ? Let claude-security run this code?                                                             │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel         12-36 of 36
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel         11-35 of 35
 ```
 
 ## nonfiction-superpowers
@@ -355,7 +382,7 @@ What the code does
 The publisher says it only reads `/Users` and runs `bash`,
 `dirname` and `where`. Nothing enforces this yet.
 ks cannot verify this code.
-ks found none of these in the code it read.
+  starts: `python3` hooks/hooks.json:8
 
 ? Let nonfiction-superpowers run this code?
   y  yes, install everything
@@ -389,7 +416,7 @@ ks found none of these in the code it read.
 │ `bash`, `dirname` and `where`. Nothing enforces this     │
 │ yet.                                                     │
 │ ks cannot verify this code.                              │
-│ ks found none of these in the code it read.              │
+│   starts: `python3` hooks/hooks.json:8                   │
 ╰──────────────────────────────────────────────────────────╯
 ╭─ Decision ───────────────────────────────────────────────╮
 │ ? Let nonfiction-superpowers run this code?              │
@@ -420,7 +447,7 @@ What the code does
 The publisher says it only reads `/Users` and runs `bash`, `dirname` and `where`. Nothing enforces
 this yet.
 ks cannot verify this code.
-ks found none of these in the code it read.
+  starts: `python3` hooks/hooks.json:8
 
 ? Let nonfiction-superpowers run this code?
   y  yes, install everything
@@ -448,7 +475,7 @@ ks found none of these in the code it read.
 │ The publisher says it only reads `/Users` and runs `bash`, `dirname` and `where`. Nothing        │
 │ enforces this yet.                                                                               │
 │ ks cannot verify this code.                                                                      │
-│ ks found none of these in the code it read.                                                      │
+│   starts: `python3` hooks/hooks.json:8                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -498,19 +525,18 @@ to the agent:
 What the code does
 Not declared. The publisher does not say, and nothing limits
 it yet.
-`node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
 ks cannot verify this code.
+`node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
   contacts: `updates.example.org` hooks/refresh.js:3
+  starts: `node` hooks/hooks.json:8
   reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2
 `remote`
-ks cannot verify this code.
   contacts: `mcp.example.org` .mcp.json:1
 `search`
-ks cannot verify this code.
   contacts: (host given at run time) .mcp.json:1
   starts: `npx` .mcp.json:1
-It runs a downloaded package (`search-mcp@latest`) and ks
-  cannot see its code.
+  It runs a downloaded package (`search-mcp@latest`) and ks
+    cannot see its code.
 
 ? Let fetcher run this code?
   y  yes, install everything
@@ -546,18 +572,19 @@ It runs a downloaded package (`search-mcp@latest`) and ks
 │     is a program Claude can call as a tool               │
 │     runs `npx -y search-mcp@latest`                      │
 │   For all capabilities, events and arguments, run again  │
-╭─ Decision ───────────────────────────── ↓ 19 more lines ─╮
+╭─ Decision ───────────────────────────── ↓ 18 more lines ─╮
 │ ? Let fetcher run this code?                             │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose             1-25 of 44
+ ↑↓ scroll   y yes   n no   c choose             1-25 of 43
 ```
 
 ### boxed, 60 columns, after End
 
 ```text
+│     connects to `https://mcp.example.org/v1`             │
 │   search  1 MCP server                                   │
 │     fetches and runs code that is not pinned to a        │
 │       version                                            │
@@ -569,27 +596,26 @@ It runs a downloaded package (`search-mcp@latest`) and ks
 ╭─ What the code does ─────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing    │
 │ limits it yet.                                           │
-│ `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`          │
 │ ks cannot verify this code.                              │
+│ `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`          │
 │   contacts: `updates.example.org` hooks/refresh.js:3     │
+│   starts: `node` hooks/hooks.json:8                      │
 │   reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2  │
 │ `remote`                                                 │
-│ ks cannot verify this code.                              │
 │   contacts: `mcp.example.org` .mcp.json:1                │
 │ `search`                                                 │
-│ ks cannot verify this code.                              │
 │   contacts: (host given at run time) .mcp.json:1         │
 │   starts: `npx` .mcp.json:1                              │
-│ It runs a downloaded package (`search-mcp@latest`) and   │
-│   ks cannot see its code.                                │
+│   It runs a downloaded package (`search-mcp@latest`) and │
+│     ks cannot see its code.                              │
 ╰──────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────── ↑ 19 above ─╮
+╭─ Decision ────────────────────────────────── ↑ 18 above ─╮
 │ ? Let fetcher run this code?                             │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose            20-44 of 44
+ ↑↓ scroll   y yes   n no   c choose            19-43 of 43
 ```
 
 ### plain, 100 columns
@@ -618,18 +644,17 @@ script can do to the agent:
 
 What the code does
 Not declared. The publisher does not say, and nothing limits it yet.
-`node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
 ks cannot verify this code.
+`node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`
   contacts: `updates.example.org` hooks/refresh.js:3
+  starts: `node` hooks/hooks.json:8
   reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2
 `remote`
-ks cannot verify this code.
   contacts: `mcp.example.org` .mcp.json:1
 `search`
-ks cannot verify this code.
   contacts: (host given at run time) .mcp.json:1
   starts: `npx` .mcp.json:1
-It runs a downloaded package (`search-mcp@latest`) and ks cannot see its code.
+  It runs a downloaded package (`search-mcp@latest`) and ks cannot see its code.
 
 ? Let fetcher run this code?
   y  yes, install everything
@@ -663,20 +688,21 @@ It runs a downloaded package (`search-mcp@latest`) and ks cannot see its code.
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ What the code does ─────────────────────────────────────────────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing limits it yet.                             │
-│ `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`                                                  │
 │ ks cannot verify this code.                                                                      │
-╭─ Decision ───────────────────────────────────────────────────────────────────── ↓ 11 more lines ─╮
+│ `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`                                                  │
+╭─ Decision ───────────────────────────────────────────────────────────────────── ↓ 10 more lines ─╮
 │ ? Let fetcher run this code?                                                                     │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 36
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 35
 ```
 
 ### boxed, 100 columns, after End
 
 ```text
+│     sees what Claude ran and got back, and can change or add to what Claude reads                │
 │   remote  1 MCP server                                                                           │
 │     talks to a server it does not control                                                        │
 │     is a program Claude can call as a tool                                                       │
@@ -689,26 +715,25 @@ It runs a downloaded package (`search-mcp@latest`) and ks cannot see its code.
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ What the code does ─────────────────────────────────────────────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing limits it yet.                             │
-│ `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`                                                  │
 │ ks cannot verify this code.                                                                      │
+│ `node "${CLAUDE_PLUGIN_ROOT}/hooks/refresh.js"`                                                  │
 │   contacts: `updates.example.org` hooks/refresh.js:3                                             │
+│   starts: `node` hooks/hooks.json:8                                                              │
 │   reads variables: `FIXTURE_API_KEY` hooks/refresh.js:2                                          │
 │ `remote`                                                                                         │
-│ ks cannot verify this code.                                                                      │
 │   contacts: `mcp.example.org` .mcp.json:1                                                        │
 │ `search`                                                                                         │
-│ ks cannot verify this code.                                                                      │
 │   contacts: (host given at run time) .mcp.json:1                                                 │
 │   starts: `npx` .mcp.json:1                                                                      │
-│ It runs a downloaded package (`search-mcp@latest`) and ks cannot see its code.                   │
+│   It runs a downloaded package (`search-mcp@latest`) and ks cannot see its code.                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 11 above ─╮
+╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 10 above ─╮
 │ ? Let fetcher run this code?                                                                     │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel         12-36 of 36
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel         11-35 of 35
 ```
 
 ## launchers
@@ -744,15 +769,14 @@ to the agent:
 What the code does
 Not declared. The publisher does not say, and nothing limits
 it yet.
+ks cannot verify this code.
 `sh -c 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/gate...`
-ks cannot verify this code.
   starts: `python` hooks/hooks.json:9, `python3`
-    hooks/hooks.json:9
+    hooks/hooks.json:9, `sh` hooks/hooks.json:9
 `uv run "${CLAUDE_PLUGIN_ROOT}/hooks/report.py" s...`
-ks cannot verify this code.
   contacts: (host given at run time) hooks/hooks.json:19
   starts: `uv` hooks/hooks.json:19
-ks could not follow 1 place: 1 download and run
+  ks could not follow 1 place: 1 download and run
 
 ? Let launchers run this code?
   y  yes, install everything
@@ -788,18 +812,19 @@ ks could not follow 1 place: 1 download and run
 │   For all capabilities, events and arguments, run again  │
 │     with -v.                                             │
 ╰──────────────────────────────────────────────────────────╯
-╭─ Decision ───────────────────────────── ↓ 13 more lines ─╮
+╭─ Decision ───────────────────────────── ↓ 12 more lines ─╮
 │ ? Let launchers run this code?                           │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose             1-25 of 38
+ ↑↓ scroll   y yes   n no   c choose             1-25 of 37
 ```
 
 ### boxed, 60 columns, after End
 
 ```text
+│   sh -c 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/gate.py"   │
 │     2>/dev/null || python                                │
 │     "${CLAUDE_PLUGIN_ROOT}/hooks/gate.py"'               │
 │     1 hook                                               │
@@ -815,23 +840,22 @@ ks could not follow 1 place: 1 download and run
 ╭─ What the code does ─────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing    │
 │ limits it yet.                                           │
+│ ks cannot verify this code.                              │
 │ `sh -c 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/ga...`      │
-│ ks cannot verify this code.                              │
 │   starts: `python` hooks/hooks.json:9, `python3`         │
-│     hooks/hooks.json:9                                   │
+│     hooks/hooks.json:9, `sh` hooks/hooks.json:9          │
 │ `uv run "${CLAUDE_PLUGIN_ROOT}/hooks/report.py"...`      │
-│ ks cannot verify this code.                              │
 │   contacts: (host given at run time) hooks/hooks.json:19 │
 │   starts: `uv` hooks/hooks.json:19                       │
-│ ks could not follow 1 place: 1 download and run          │
+│   ks could not follow 1 place: 1 download and run        │
 ╰──────────────────────────────────────────────────────────╯
-╭─ Decision ────────────────────────────────── ↑ 13 above ─╮
+╭─ Decision ────────────────────────────────── ↑ 12 above ─╮
 │ ? Let launchers run this code?                           │
 │   y  yes, install everything                             │
 │   n  no, install nothing (default, same as Enter)        │
 │   c  choose parts to leave out                           │
 ╰──────────────────────────────────────────────────────────╯
- ↑↓ scroll   y yes   n no   c choose            14-38 of 38
+ ↑↓ scroll   y yes   n no   c choose            13-37 of 37
 ```
 
 ### plain, 100 columns
@@ -856,14 +880,13 @@ script can do to the agent:
 
 What the code does
 Not declared. The publisher does not say, and nothing limits it yet.
+ks cannot verify this code.
 `sh -c 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/gate...`
-ks cannot verify this code.
-  starts: `python` hooks/hooks.json:9, `python3` hooks/hooks.json:9
+  starts: `python` hooks/hooks.json:9, `python3` hooks/hooks.json:9, `sh` hooks/hooks.json:9
 `uv run "${CLAUDE_PLUGIN_ROOT}/hooks/report.py" s...`
-ks cannot verify this code.
   contacts: (host given at run time) hooks/hooks.json:19
   starts: `uv` hooks/hooks.json:19
-ks could not follow 1 place: 1 download and run
+  ks could not follow 1 place: 1 download and run
 
 ? Let launchers run this code?
   y  yes, install everything
@@ -893,17 +916,17 @@ ks could not follow 1 place: 1 download and run
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ What the code does ─────────────────────────────────────────────────────────────────────────────╮
 │ Not declared. The publisher does not say, and nothing limits it yet.                             │
+│ ks cannot verify this code.                                                                      │
 │ `sh -c 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/gate...`                                            │
-│ ks cannot verify this code.                                                                      │
-│   starts: `python` hooks/hooks.json:9, `python3` hooks/hooks.json:9                              │
+│   starts: `python` hooks/hooks.json:9, `python3` hooks/hooks.json:9, `sh` hooks/hooks.json:9     │
 │ `uv run "${CLAUDE_PLUGIN_ROOT}/hooks/report.py" s...`                                            │
-│ ks cannot verify this code.                                                                      │
 │   contacts: (host given at run time) hooks/hooks.json:19                                         │
-╭─ Decision ────────────────────────────────────────────────────────────────────── ↓ 3 more lines ─╮
+│   starts: `uv` hooks/hooks.json:19                                                               │
+╭─ Decision ────────────────────────────────────────────────────────────────────── ↓ 2 more lines ─╮
 │ ? Let launchers run this code?                                                                   │
 │   y  yes, install everything                                                                     │
 │   n  no, install nothing (default, same as Enter)                                                │
 │   c  choose parts to leave out                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 28
+ ↑↓ j k scroll   PgUp PgDn page   y yes   n no   c choose parts   Ctrl-C cancel          1-25 of 27
 ```
