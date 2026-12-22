@@ -1,0 +1,167 @@
+#!/bin/sh
+set -eu
+
+scripts=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo=$(dirname "$scripts")
+scratch_base=$repo/docs/superpowers/registry-live
+mkdir -p "$scratch_base"
+scratch=$(mktemp -d "$scratch_base/test-deploy.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+REAL_GIT=$(command -v git)
+mkdir "$scratch/bin" "$scratch/home"
+KS_WRANGLER=$scratch/bin/wrangler
+KS_CURL=$scratch/bin/curl
+KS_REGISTRY_TOOLS=$scratch/bin/registry-tools
+KS_REGISTRY_HOST=example.org
+WRANGLER_LOG=$scratch/wrangler.log
+CURL_LOG=$scratch/curl.log
+TOOLS_LOG=$scratch/tools.log
+export REAL_GIT KS_WRANGLER KS_CURL KS_REGISTRY_TOOLS KS_REGISTRY_HOST WRANGLER_LOG CURL_LOG TOOLS_LOG
+HOME=$scratch/home
+PATH=$scratch/bin:$PATH
+export HOME PATH
+unset KS_STAGING_PROVEN KS_REGISTRY_ROOT_KEYS KS_JQ
+
+cat > "$scratch/bin/git" <<'STUB'
+#!/bin/sh
+set -eu
+if [ "${1-}" = -C ]; then shift 2; fi
+case "$*" in
+    'status --porcelain') printf '%s' "${DIRTY_TREE:-}" ;;
+    'branch --show-current') printf '%s' "${TEST_BRANCH:-test-branch}" ;;
+    'branch -r --contains HEAD') [ "${UNPUSHED:-0}" = 1 ] || echo origin/test-branch ;;
+    'rev-parse HEAD') echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    *) exec "$REAL_GIT" "$@" ;;
+esac
+STUB
+cat > "$KS_WRANGLER" <<'STUB'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$WRANGLER_LOG"
+case "$*" in
+    'deploy --dry-run '*)
+        while [ "$1" != --outdir ]; do shift; done
+        echo 'test bundle' > "$2/index.js"
+        ;;
+    'deploy --env '*) ;;
+    *) exit 99 ;;
+esac
+STUB
+cat > "$KS_CURL" <<'STUB'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$CURL_LOG"
+out=
+format=
+while [ "$#" -gt 1 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        -w) format=$2; shift ;;
+    esac
+    shift
+done
+case "$1" in
+    https://example.org/v1/health)
+        case "${HEALTH:-healthy}" in
+            unreachable) [ -z "$format" ] || printf '000'; exit 7 ;;
+            http-error) [ -z "$format" ] || printf '503'; exit 22 ;;
+            frozen) body='{"frozen":true,"kill_switch":true,"last_cron_failure_at":null}' ;;
+            recent)
+                now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+                body='{"frozen":false,"kill_switch":false,"last_cron_failure_at":"'"$now"'"}'
+                ;;
+            old) body='{"frozen":false,"kill_switch":false,"last_cron_failure_at":"2000-01-01T00:00:00Z"}' ;;
+            healthy) body='{"frozen":false,"kill_switch":false,"last_cron_failure_at":null}' ;;
+            legacy) body='{"frozen":false,"kill_switch":false}' ;;
+            *) exit 99 ;;
+        esac
+        ;;
+    *) exit 99 ;;
+esac
+if [ -n "$out" ]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
+[ -z "$format" ] || printf '200'
+STUB
+chmod +x "$scratch/bin/git" "$KS_WRANGLER" "$KS_CURL"
+
+cd "$scratch"
+clear_logs() {
+    : > "$WRANGLER_LOG"
+    : > "$CURL_LOG"
+    : > "$TOOLS_LOG"
+}
+
+reject() {
+    expected=$1
+    shift
+    if "$@" > result 2>&1; then
+        echo "Expected refusal: $expected" >&2
+        cat result >&2
+        exit 1
+    fi
+    if ! grep -F "$expected" result; then
+        cat result >&2
+        exit 1
+    fi
+}
+
+no_deploy() {
+    if grep -q '^deploy --env' "$WRANGLER_LOG"; then
+        cat "$WRANGLER_LOG" >&2
+        exit 1
+    fi
+}
+
+deploy_cases() {
+    deploy=$scripts/registry/deploy.sh
+    clear_logs
+    sh "$deploy" staging > result
+    grep -F "wrangler: $KS_WRANGLER" result
+    grep -F "curl: $KS_CURL" result
+    grep -F 'index.js' result
+    grep -F 'deploy --dry-run --env staging --outdir ' "$WRANGLER_LOG"
+    no_deploy
+    test ! -s "$CURL_LOG"
+
+    reject 'type staging to continue' sh "$deploy" staging --yes <<EOF_INPUT
+production
+EOF_INPUT
+    reject 'type staging to continue' sh "$deploy" staging --yes < /dev/null
+    no_deploy
+    test ! -s "$CURL_LOG"
+
+    printf 'staging\n' | HEALTH=frozen reject 'writer is frozen' sh "$deploy" staging --yes
+    printf 'staging\n' | HEALTH=recent reject 'cron failure' sh "$deploy" staging --yes
+    printf 'staging\n' | HEALTH=legacy reject 'health data' sh "$deploy" staging --yes
+    printf 'staging\n' | HEALTH=unreachable reject 'health is unreachable' sh "$deploy" staging --yes
+    printf 'staging\n' | HEALTH=http-error reject 'health responded' sh "$deploy" staging --yes --first
+    printf 'staging\n' | reject 'health responded' sh "$deploy" staging --yes --first
+    no_deploy
+
+    clear_logs
+    DIRTY_TREE='?? changed' reject 'Git tree is dirty' sh "$deploy" staging
+    reject 'production requires main' sh "$deploy" production
+    UNPUSHED=1 reject 'HEAD is not on a remote' sh "$deploy" staging
+    test ! -s "$WRANGLER_LOG"
+
+    printf 'production\n' | TEST_BRANCH=main reject 'KS_STAGING_PROVEN' sh "$deploy" production --yes
+    printf 'production\n' | TEST_BRANCH=main KS_STAGING_PROVEN=wrong \
+        reject 'KS_STAGING_PROVEN' sh "$deploy" production --yes
+    no_deploy
+    printf 'production\n' | TEST_BRANCH=main KS_STAGING_PROVEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+        sh "$deploy" production --yes > result
+    grep -x 'deploy --env production' "$WRANGLER_LOG"
+
+    clear_logs
+    printf 'production\n' | TEST_BRANCH=main HEALTH=old \
+        sh "$deploy" production --yes --skip-staging-gate > result 2>&1
+    grep -F 'warning: skipping the staging gate' result
+    grep -x 'deploy --env production' "$WRANGLER_LOG"
+
+    clear_logs
+    printf 'staging\n' | HEALTH=unreachable sh "$deploy" staging --yes --first > result 2>&1
+    grep -F 'warning: skipping the health check' result
+    grep -x 'deploy --env staging' "$WRANGLER_LOG"
+}
+
+deploy_cases
