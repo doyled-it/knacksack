@@ -51,6 +51,14 @@ GitHub, publish both crates on crates.io, and update the Homebrew tap.
 
 ## Publish
 
+Before tagging 0.1.0, paste the production index URL and the two root public
+keys printed by the [key ceremony](docs/registry-keys.md) between the markers in
+`crates/knacksack/src/registry_client/pinned.rs`. Run
+`scripts/check-pinned-roots.sh` and commit the pins. The Release workflow runs
+the same check on tag builds before building any binaries. To reject staging
+pins, set the optional `KS_FORBIDDEN_KEYS` Actions variable to their key IDs
+and base64 public keys separated by spaces.
+
 1. Fetch `main` and select the exact commit that passed the rehearsal and
    its push CI run. Set `tag` to the Cargo version with a leading `v`.
    Only stable tags of the form `vMAJOR.MINOR.PATCH` trigger publication.

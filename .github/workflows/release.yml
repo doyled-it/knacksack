@@ -57,6 +57,11 @@ jobs:
             fi
           fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Check built-in registry pins
+        if: github.ref_type == 'tag'
+        env:
+          KS_FORBIDDEN_KEYS: ${{ vars.KS_FORBIDDEN_KEYS }}
+        run: scripts/check-pinned-roots.sh
 
   build:
     needs: check
