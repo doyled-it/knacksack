@@ -421,10 +421,19 @@ impl TempScan {
 }
 
 fn temporary_usage(state: &Path, now: SystemTime) -> Option<TempUsage> {
+    temporary_usage_with_limits(state, now, 100_000, Instant::now() + Duration::from_secs(2))
+}
+
+fn temporary_usage_with_limits(
+    state: &Path,
+    now: SystemTime,
+    entries_left: usize,
+    deadline: Instant,
+) -> Option<TempUsage> {
     let mut scan = TempScan {
         usage: TempUsage::default(),
-        deadline: Instant::now() + Duration::from_secs(2),
-        entries_left: 100_000,
+        deadline,
+        entries_left,
     };
     let [sandbox, temp] = crate::sandbox::TEMP_COMPONENTS;
     let sandbox = state.join(sandbox);
@@ -677,6 +686,30 @@ mod tests {
         let usage = temporary_usage(state, now).unwrap();
         assert_eq!(usage.bytes, 256 * 1024 * 1024 + 1);
         assert_eq!(usage.old, 1);
+    }
+
+    #[test]
+    fn temporary_usage_stops_at_the_entry_limit_and_deadline() {
+        let scratch = tempfile::tempdir().unwrap();
+        let state = scratch.path();
+        let part = state.join("sandbox/tmp/0123456789abcdef0123456789abcdef");
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join("first"), b"1234").unwrap();
+        fs::write(part.join("second"), b"5678").unwrap();
+
+        let now = SystemTime::now();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let complete = temporary_usage_with_limits(state, now, 3, deadline).unwrap();
+        assert_eq!(complete.bytes, 8);
+        assert!(!complete.partial);
+
+        let capped = temporary_usage_with_limits(state, now, 2, deadline).unwrap();
+        assert_eq!(capped.bytes, 4);
+        assert!(capped.partial);
+
+        let expired = temporary_usage_with_limits(state, now, 3, Instant::now()).unwrap();
+        assert_eq!(expired.bytes, 0);
+        assert!(expired.partial);
     }
 
     #[test]
