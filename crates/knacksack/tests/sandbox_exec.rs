@@ -427,6 +427,72 @@ mod macos {
         sudo_args.extend(log_args);
         probe("/usr/bin/sudo", &sudo_args, relevant, 150);
 
+        if let Some(root) = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("APPLE_SHIM_DEVELOPER_DIR="))
+            .filter(|path| path.starts_with("/Applications/"))
+        {
+            let shim = if expected.starts_with("Python") {
+                "/usr/bin/python3"
+            } else {
+                "/usr/bin/git"
+            };
+            let sample = std::process::Command::new("/usr/bin/sudo")
+                .args([
+                    "-n",
+                    "/usr/bin/fs_usage",
+                    "-w",
+                    "-f",
+                    "filesys",
+                    "-t",
+                    "5",
+                    "xcodebuild",
+                    "git",
+                    "python3",
+                ])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn();
+            match sample {
+                Ok(sample) => {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    let direct = std::process::Command::new(shim)
+                        .env_clear()
+                        .env("HOME", fixture.scratch.path())
+                        .env("TMPDIR", &fixture.data)
+                        .env("PATH", "/usr/bin:/bin")
+                        .env("DEVELOPER_DIR", root)
+                        .env("xcrun_nocache", "1")
+                        .current_dir(&fixture.plugin)
+                        .arg("--version")
+                        .output();
+                    eprintln!("Unsandboxed reference {shim}: {direct:?}");
+                    let trace = sample.wait_with_output().unwrap();
+                    eprintln!(
+                        "Filesystem trace status: {}\n{}",
+                        trace.status,
+                        String::from_utf8_lossy(&trace.stderr)
+                    );
+                    let trace = String::from_utf8_lossy(&trace.stdout);
+                    let mut paths = std::collections::BTreeSet::new();
+                    for line in trace.lines().filter(|line| {
+                        line.contains("/Applications/")
+                            || line.contains("/Library/Developer/")
+                            || line.contains("/Library/Preferences/")
+                    }) {
+                        if let Some((_, path)) = line.split_once('/') {
+                            let path = path.split_whitespace().next().unwrap_or_default();
+                            paths.insert(path);
+                        }
+                    }
+                    for path in paths.into_iter().take(300) {
+                        eprintln!("Xcode filesystem trace /{path}");
+                    }
+                }
+                Err(error) => eprintln!("Cannot start filesystem trace: {error}"),
+            }
+        }
+
         let trace = fixture.data.join("apple-shim.trace");
         let replay = command
             .env("KS_CI_APPLE_SHIM_TRACE", &trace)

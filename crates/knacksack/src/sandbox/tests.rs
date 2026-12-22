@@ -575,11 +575,13 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     const GIT: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/git";
     const LIB: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/lib/libxcrun.dylib";
     const BUILD: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/xcodebuild";
+    const SHARED: &str = "/Applications/Xcode_26.6.app/Contents/SharedFrameworks";
+    const SYSTEM: &str = "/Applications/Xcode_26.6.app/Contents/SystemFrameworks";
 
     struct Runtime;
     impl Resolver for Runtime {
         fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
-            [ROOT, BIN, GIT, LIB, BUILD, "/usr/bin/git"]
+            [ROOT, BIN, GIT, LIB, BUILD, SHARED, SYSTEM, "/usr/bin/git"]
                 .contains(&path.to_str()?)
                 .then(|| path.to_owned())
         }
@@ -613,6 +615,8 @@ fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
     assert_eq!(resolved.developer_dir.as_deref(), Some(Path::new(ROOT)));
     assert!(resolved.exec.contains(&PathBuf::from(GIT)));
     assert!(resolved.exec.contains(&PathBuf::from(BUILD)));
+    assert!(resolved.read.contains(&PathBuf::from(SHARED)));
+    assert!(resolved.read.contains(&PathBuf::from(SYSTEM)));
     assert!(!resolved.exec.contains(&PathBuf::from(LIB)));
     assert!(
         !resolved

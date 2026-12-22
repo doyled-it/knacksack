@@ -524,14 +524,15 @@ fn developer_tools_at(
         }
         read_files.push(libxcrun);
     }
-    let bundle_info = root
-        .ancestors()
-        .nth(2)
-        .filter(|app| opens_root && app.extension() == Some(OsStr::new("app")))
-        .filter(|app| root == app.join("Contents/Developer"))
-        .map(|app| app.join("Contents/Info.plist"));
+    let bundle_contents = root.parent().filter(|contents| {
+        opens_root
+            && root.ends_with("Contents/Developer")
+            && contents
+                .parent()
+                .is_some_and(|app| app.extension() == Some(OsStr::new("app")))
+    });
     let xcodebuild = shim_bin.join("xcodebuild");
-    if bundle_info.is_some()
+    if let Some(contents) = bundle_contents
         && let Some(resolved_xcodebuild) = canonical_executable(&xcodebuild, resolver)
     {
         // Full Xcode's libxcrun starts its bundled xcodebuild during tool lookup.
@@ -541,8 +542,22 @@ fn developer_tools_at(
         }
         read_files.push(xcodebuild.clone());
         exec.push(xcodebuild);
+        for name in ["SharedFrameworks", "SystemFrameworks"] {
+            let path = contents.join(name);
+            if let Some(resolved) = resolver.canonicalize(&path).filter(|resolved| {
+                valid_rooted_path(resolved)
+                    && resolved != contents
+                    && resolved.starts_with(contents)
+            }) {
+                if resolved != path {
+                    read.push(resolved);
+                }
+                read.push(path);
+            }
+        }
     }
     read.push(bin);
+    let bundle_info = bundle_contents.map(|contents| contents.join("Info.plist"));
     Some(DeveloperTools {
         root,
         exec,
