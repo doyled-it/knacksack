@@ -332,6 +332,46 @@ esac
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
+    fn doctor_flags_a_found_host_when_the_scope_turns_sandboxing_off() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        wrapped_fixture(root);
+        fs::write(
+            root.join("plugin/hooks/hooks.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"curl https://example.org"}]}]}}"#,
+        ).unwrap();
+        command(root)
+            .args(["sync", "--trust", "--no-sandbox"])
+            .assert()
+            .success();
+        let result = command(root)
+            .args(["doctor", "--json", "--offline"])
+            .assert()
+            .code(1);
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "sandbox_off")
+        );
+        let observation = findings
+            .iter()
+            .find(|finding| finding["id"] == "sandbox_observation")
+            .unwrap();
+        assert_eq!(observation["severity"], "problem");
+        assert!(
+            observation["causes"][0]
+                .as_str()
+                .unwrap()
+                .contains("`example.org`")
+        );
+        assert_eq!(report["executables"][0]["sandbox"]["reason"], "disabled");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
     fn sandbox_launcher_accepts_both_binaries_from_one_install() {
         use std::os::unix::fs::MetadataExt;
         let scratch = tempfile::tempdir().unwrap();
@@ -350,7 +390,23 @@ esac
                 .assert()
                 .success()
         };
-        via_long(&["doctor", "--offline", "--json"]).stdout(contains("sandbox_").not());
+        let doctor = via_long(&["doctor", "--offline", "--json"])
+            .stdout(contains("sandbox_launcher").not())
+            .stdout(contains("sandbox_wrapper_mismatch").not());
+        let report: serde_json::Value =
+            serde_json::from_slice(&doctor.get_output().stdout).unwrap();
+        assert_eq!(
+            report["executables"][0]["id"],
+            "hooks/hooks.json:session_start:0:0"
+        );
+        assert_eq!(
+            report["executables"][0]["sandbox"]["mode"],
+            if cfg!(target_os = "macos") {
+                "enforced"
+            } else {
+                "partial"
+            }
+        );
         via_long(&["sync", "--trust"]);
         assert!(generated.is_dir());
         assert!(

@@ -32,12 +32,14 @@ pub(super) fn run(globals: &Globals, fix: bool, offline: bool, yes: bool) -> Exi
             &result.scoped,
             &result.machine,
             result.outside_project,
+            &result.sandbox_status,
         ),
         Err(error) => render::print(
             globals,
             &[Finding::failure("doctor_failed", None, error)],
             &[],
             false,
+            &[],
         ),
     }
 }
@@ -52,6 +54,7 @@ struct ResultSet {
     scoped: Vec<Finding>,
     machine: Vec<Finding>,
     outside_project: bool,
+    sandbox_status: Vec<serde_json::Value>,
 }
 
 #[derive(Default)]
@@ -245,6 +248,7 @@ fn check(
         scoped: scoped.findings,
         machine,
         outside_project: session.is_none(),
+        sandbox_status: scoped.sandbox_status,
     })
 }
 

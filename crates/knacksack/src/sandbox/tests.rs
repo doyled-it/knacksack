@@ -1328,3 +1328,24 @@ fn sandbox_state_reports_limits_for_the_actual_declaration() {
         "declared_only"
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn sandbox_cross_check_uses_only_supported_observations() {
+    use super::observed::outside_write_roots;
+    use std::path::Path;
+
+    let paths = [
+        Path::new("/project/granted"),
+        Path::new("/private/sandbox/tmp"),
+    ];
+    for (observed, outside) in [
+        ("/project/granted/nested/file", false),
+        ("/project/granted-sibling/file", true),
+        ("/private/sandbox/tmp/part/file", false),
+        ("relative-to-an-unknown-cwd", false),
+        ("/dev/null", false),
+    ] {
+        assert_eq!(outside_write_roots(observed, &paths), outside, "{observed}");
+    }
+}

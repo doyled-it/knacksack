@@ -22,10 +22,14 @@ pub(crate) fn print(
     scoped: &[Finding],
     machine: &[Finding],
     outside_project: bool,
+    sandbox_status: &[serde_json::Value],
 ) -> ExitCode {
     let problems = has_problems(scoped, machine);
     if globals.json {
-        let document = json_document(scoped, machine);
+        let mut document = json_document(scoped, machine);
+        if !sandbox_status.is_empty() {
+            document["executables"] = json!(sandbox_status);
+        }
         let _ = writeln!(io::stdout().lock(), "{document}");
     } else {
         let (theme, colour) = Theme::stderr_with_stream_colour(globals);

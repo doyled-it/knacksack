@@ -21,6 +21,11 @@ use crate::{
     sandbox::generation::{
         Generation, LaunchProbe, Launcher, NotProbed, SandboxMode, SandboxProbe, same_install,
     },
+    sandbox::{
+        capability::Os,
+        observed::{outside_write_roots, read_parts},
+        part::{self, Launch, PartMode, Reason, ScopeStatus},
+    },
     sync::{desired, session::Session},
 };
 
@@ -134,15 +139,7 @@ struct Mismatches {
 }
 
 fn wrapper_mismatches(expected: &Commands, actual: &Commands, launcher: &Path) -> Mismatches {
-    let wrapped = |definitions: &Vec<[Value; 4]>| {
-        definitions.iter().any(|fields| {
-            [0, 2, 3].into_iter().any(|index| {
-                fields[index]
-                    .as_str()
-                    .is_some_and(|text| uses_launcher(text, launcher))
-            })
-        })
-    };
+    let wrapped = |definitions: &Vec<[Value; 4]>| wraps(definitions, launcher);
     Mismatches {
         stale: actual
             .iter()
@@ -159,6 +156,16 @@ fn wrapper_mismatches(expected: &Commands, actual: &Commands, launcher: &Path) -
             .map(|(part, _)| part.id.clone())
             .collect(),
     }
+}
+
+fn wraps(definitions: &[[Value; 4]], launcher: &Path) -> bool {
+    definitions.iter().any(|fields| {
+        [0, 2, 3].into_iter().any(|index| {
+            fields[index]
+                .as_str()
+                .is_some_and(|text| uses_launcher(text, launcher))
+        })
+    })
 }
 
 fn expected_commands(
@@ -295,6 +302,314 @@ pub(super) fn check_wrappers(
             result.offer_repair(agent);
         }
     }
+}
+
+pub(super) fn summarize(doctor: &Doctor<'_>, selected: &Selected<'_>, result: &mut Scoped) {
+    use crate::{
+        executable::{EntryFiles, approval_parts, executable_parts},
+        lock::{Approval, approval_manifest},
+        resolve::lockgen::verified_path_entries,
+    };
+
+    let Some(lock) = selected.lock else { return };
+    let scope = &selected.session.scope;
+    let inspector = ScopeStatus::read(
+        &doctor.env.state_dir,
+        scope,
+        selected.stamp.map(|stamp| stamp.sandbox_mode),
+    );
+    let mut hooks = 0;
+    let mut mcp = 0;
+    let mut first_partial = None;
+    let mut probe_failed = result.sandbox_probe == Some(false);
+    for package in &lock.packages {
+        let installed: Vec<_> = [Agent::Claude, Agent::Codex]
+            .into_iter()
+            .filter_map(|agent| Some((agent, inspector.installed(package, agent)?)))
+            .collect();
+        if installed.is_empty() {
+            continue;
+        }
+        let Some(entries) = doctor
+            .store
+            .verified_entries(&package.checksum)
+            .ok()
+            .or_else(|| verified_path_entries(selected.session.manifest_dir(), package))
+        else {
+            continue;
+        };
+        let (Ok(manifest), Ok(executable)) = (
+            approval_manifest(&entries),
+            executable_parts(&entries, &EntryFiles::new(&entries)),
+        ) else {
+            continue;
+        };
+        let parts: Vec<_> = approval_parts(&executable)
+            .filter(|part| {
+                let id = PartId::from(*part);
+                !package
+                    .without
+                    .iter()
+                    .any(|selector| id.excluded_by(selector))
+            })
+            .collect();
+        let observations = read_parts(&entries, &executable, &parts);
+        for (agent, installed) in installed {
+            let owner = inspector
+                .owners
+                .iter()
+                .find(|(target, _)| *target == agent)
+                .and_then(|(_, owner)| owner.as_ref())
+                .expect("installed package has an owner");
+            let tree =
+                state::marketplace_dir(&doctor.env.state_dir, agent, scope, owner.generation)
+                    .join("plugins")
+                    .join(&package.name);
+            let actual = installed
+                .launcher
+                .as_ref()
+                .and_then(|_| commands(&tree).ok());
+            for (part, observed) in parts.iter().zip(&observations) {
+                if !inspector.runs(package, part, agent) {
+                    continue;
+                }
+                let (_, declaration) = Approval::for_part(part, &manifest);
+                let table = declaration.map(crate::manifest::Powers::table);
+                let launch = Launch::for_part(part, agent);
+                let mut run = inspector.run(package, agent);
+                if launch == Launch::Command
+                    && run == part::Run::On
+                    && !installed.launcher.as_ref().is_some_and(|launcher| {
+                        launcher.is_file()
+                            && actual
+                                .as_ref()
+                                .and_then(|actual| actual.get(&PartId::from(*part)))
+                                .is_some_and(|definitions| wraps(definitions, launcher))
+                    })
+                {
+                    run = part::Run::InstalledUnwrapped;
+                }
+                let status = part::state(inspector.capability, run, launch, table.as_ref());
+                let active = matches!(status.mode, PartMode::Enforced | PartMode::Partial);
+                if active {
+                    hooks += usize::from(part.kind == PartKind::Hook);
+                    mcp += usize::from(part.kind == PartKind::Mcp);
+                }
+                let id = sanitize::entry(&part.id);
+                if status.mode == PartMode::Partial && first_partial.is_none() {
+                    first_partial = Some((
+                        format!("{} {} `{id}`", package.name, part.kind.as_str()),
+                        status.clone(),
+                    ));
+                }
+                probe_failed |= status.reason == Some(Reason::ProbeFailed);
+                if doctor.json {
+                    result.sandbox_status.push(serde_json::json!({
+                        "package": package.name, "agent": agent.as_str(),
+                        "kind": part.kind.as_str(), "id": part.id, "sandbox": status,
+                    }));
+                }
+                if let Some(table) = table.as_ref()
+                    && launch == Launch::Command
+                {
+                    observation_findings(
+                        doctor,
+                        scope,
+                        result,
+                        (agent, &id),
+                        (table, observed, &status),
+                    );
+                }
+            }
+        }
+    }
+    if hooks + mcp != 0 {
+        let backend = backend_name(doctor, inspector.capability);
+        result.findings.push(Finding::new(
+            "sandbox_active",
+            Severity::Note,
+            None,
+            Some(scope),
+            Diagnostic::warning(format!(
+                "sandbox: {} and {} run inside {backend}",
+                counted(hooks, "hook"),
+                counted(mcp, "MCP server")
+            )),
+        ));
+    }
+    if let Some((first, status)) = first_partial {
+        let backend = backend_name(doctor, inspector.capability);
+        result.findings.push(Finding::warning(
+            "sandbox_partial",
+            Some(scope),
+            Diagnostic::warning(format!("sandbox: some limits are unavailable on {backend}"))
+                .cause(first)
+                .help(
+                    crate::output::sandbox::wording(&status, None)
+                        .into_iter()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+        ));
+    }
+    if inspector.disabled {
+        result.findings.push(Finding::new(
+            "sandbox_off",
+            Severity::Note,
+            None,
+            Some(scope),
+            Diagnostic::warning("sandbox: turned off for this scope with --no-sandbox").help(
+                format!("run {} to restore the wrappers", ks(scope, "sync", "")),
+            ),
+        ));
+    }
+    if probe_failed {
+        result.findings.push(Finding::warning(
+            "sandbox_probe_failed",
+            Some(scope),
+            Diagnostic::warning("sandbox: the launch probe failed to start a sandboxed command")
+                .help(format!(
+                    "run {} from an environment that can start the sandbox",
+                    ks(scope, "sync", "")
+                )),
+        ));
+    }
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
+fn backend_name(doctor: &Doctor<'_>, capability: crate::sandbox::capability::Capability) -> String {
+    match capability.os {
+        Os::Macos => {
+            let mut spec = doctor
+                .env
+                .spec("/usr/bin/sw_vers", vec!["-productVersion".into()]);
+            spec.timeout = Duration::from_secs(1);
+            let version = doctor
+                .env
+                .runner
+                .run(&spec)
+                .ok()
+                .filter(|result| result.status == 0)
+                .map(|result| result.stdout.trim().to_owned())
+                .filter(|version| {
+                    !version.is_empty()
+                        && version
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                });
+            version.map_or_else(
+                || "Seatbelt (macOS)".into(),
+                |version| format!("Seatbelt (macOS {version})"),
+            )
+        }
+        Os::Linux => {
+            let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+            let release = sanitize::entry(release.trim());
+            let abi = capability.landlock_abi.unwrap_or_default();
+            format!("Landlock (Linux {release}, ABI {abi})")
+        }
+        Os::Windows | Os::Other => "the sandbox".into(),
+    }
+}
+
+fn observation_findings(
+    doctor: &Doctor<'_>,
+    scope: &crate::agents::ScopeId,
+    result: &mut Scoped,
+    (agent, id): (Agent, &str),
+    (table, observed, status): (
+        &crate::powers::PowerTable,
+        &knacksack_index::code::CodeFindings,
+        &part::State,
+    ),
+) {
+    let mut add = |kind, item: &knacksack_index::code::Finding, blocked, activity| {
+        let (severity, effect) = if blocked {
+            (Severity::Note, "the sandbox blocks it")
+        } else {
+            (Severity::Problem, "the sandbox does not enforce this limit")
+        };
+        result.findings.push(Finding::new(
+            "sandbox_observation",
+            severity,
+            Some(agent),
+            Some(scope),
+            Diagnostic::warning(format!(
+                "sandbox: found {activity} outside the publisher's declaration; {effect}"
+            ))
+            .cause(format!(
+                "{kind} `{}` in `{id}`, `{}` line {}",
+                sanitize::entry(&item.name),
+                sanitize::entry(&item.file),
+                item.line
+            ))
+            .help("check with the publisher whether the part needs this access"),
+        ));
+    };
+    if table.net.is_empty()
+        && let Some(host) = observed.hosts.first()
+    {
+        add(
+            "host",
+            host,
+            !status.not_enforced.contains(&"net"),
+            "a host",
+        );
+    }
+    let roots = declared_write_roots(doctor, scope, table);
+    let roots: Vec<_> = roots.iter().map(std::path::PathBuf::as_path).collect();
+    if let Some(write) = observed
+        .writes
+        .iter()
+        .find(|item| outside_write_roots(&item.name, &roots))
+    {
+        add(
+            "path",
+            write,
+            !status.not_enforced.contains(&"fs") && !status.not_enforced.contains(&"truncate"),
+            "a file write",
+        );
+    }
+}
+
+fn declared_write_roots(
+    doctor: &Doctor<'_>,
+    scope: &crate::agents::ScopeId,
+    table: &crate::powers::PowerTable,
+) -> Vec<std::path::PathBuf> {
+    let mut roots = vec![doctor.env.state_dir.join("sandbox/tmp")];
+    let cwd = scope.root().unwrap_or(Path::new("/"));
+    // A global invocation can have any working directory. Its relative grants
+    // may cover a literal observation, so avoid reporting those as blocked.
+    if scope.root().is_none()
+        && table
+            .fs
+            .write
+            .iter()
+            .any(|entry| entry == "." || entry.starts_with("./"))
+    {
+        roots.push(Path::new("/").to_owned());
+        return roots;
+    }
+    for entry in &table.fs.write {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Ok(path) = crate::sandbox::policy::expand_path(entry, &doctor.env.home, cwd) {
+            roots.push(path);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let path = entry
+                .strip_prefix("~/")
+                .map_or_else(|| cwd.join(entry), |tail| doctor.env.home.join(tail));
+            roots.push(path);
+        }
+    }
+    roots
 }
 
 #[derive(Default)]
