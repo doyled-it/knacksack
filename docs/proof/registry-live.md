@@ -2,6 +2,12 @@
 
 Gate G is pending. Replace these placeholders with the live runner transcript.
 
+## Preflight
+
+    $ <command>
+    <output>
+    [exit <status>]
+
 ## health
 
     $ <command>
@@ -33,6 +39,12 @@ Gate G is pending. Replace these placeholders with the live runner transcript.
     [exit <status>]
 
 ## takedown
+
+    $ <command>
+    <output>
+    [exit <status>]
+
+## takedown-check
 
     $ <command>
     <output>

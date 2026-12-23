@@ -1,6 +1,7 @@
 """Run the staging proof and record a sanitized Markdown transcript."""
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -11,8 +12,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import UTC, datetime
 from pathlib import Path
+
+if sys.version_info < (3, 11):  # noqa: UP036
+    sys.exit("The staging proof requires Python 3.11 or newer.")
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -20,6 +23,8 @@ SCRATCH = REPO / "docs/superpowers/registry-live"
 SAMPLE = "knacksack-registry-sample"
 FIRST, DEVICE, TAKEDOWN = "0.1.0", "0.1.1", "0.1.2"
 SLASH_TAG = "release/0.2.0"
+# The client change reviewed in PR 144. The deployed revision must contain it.
+DELIST_SEARCH_FIX = "5741460fc16835bfd9b71b48fc7795fe191d6b82"
 PACKAGE = re.compile(rf"[a-z0-9](?:[a-z0-9-]{{0,38}})/{SAMPLE}")
 GITHUB_ORIGIN = re.compile(
     r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
@@ -32,7 +37,8 @@ DEVICE_PROMPT = re.compile(
 TOKEN = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|"
     r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"
-    r"(?:Bearer[ \t]+|(?:X-GitHub-Token|Authorization):[ \t]+)[^\s\"',]+)\b",
+    r"(?:Authorization:[ \t]*)?(?:Bearer|token)[ \t]+[^\s\"',]+|"
+    r"X-GitHub-Token:[ \t]*[^\s\"',]+)",
     re.IGNORECASE,
 )
 
@@ -59,13 +65,15 @@ class Proof:
         self.dry = args.dry_run
         self.roots = os.environ.get("KS_REGISTRY_ROOT_KEYS", "")
         self.oauth = os.environ.get("KS_STAGING_OAUTH_CLIENT_ID", "")
+        self.staging_ref = os.environ.get("KS_STAGING_REF", "")
+        self.lock_dir = args.outfile.resolve().parent / ".staging-proof-locks"
         keys = os.environ.get("KS_OPERATOR_KEY_DIR")
         self.keys = Path(keys).expanduser().resolve() if keys else None
         self.tools = {
             "curl": self.tool("KS_CURL", "curl"),
             "git": self.tool("KS_GIT", "git"),
             "gh": self.tool("KS_GH", "gh"),
-            "ks": self.tool("KS_KS", "ks"),
+            "ks": self.tool("KS_KS", "<KS_KS>"),
             "registry-tools": self.tool("KS_REGISTRY_TOOLS", "registry-tools"),
             "switch": self.tool("KS_KILL_SWITCH", str(HERE / "kill-switch.sh")),
         }
@@ -83,6 +91,7 @@ class Proof:
             "GH_TOKEN",
             "GITHUB_TOKEN",
             "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID",
             "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
         ):
             value = os.environ.get(name)
@@ -147,8 +156,6 @@ class Proof:
         shell = shlex.join(command)
         if cwd is not None:
             shell = f"cd {shlex.quote(str(cwd))} && {shell}"
-        if confirmation:
-            shell = "printf 'staging\\ny\\n' | " + shell
         self.write("    $ " + shell.replace("\n", "\\n"))
         if self.dry:
             self.write("    [dry run]")
@@ -158,7 +165,7 @@ class Proof:
             process = subprocess.Popen(
                 command,
                 cwd=cwd,
-                stdin=subprocess.PIPE if confirmation else subprocess.DEVNULL,
+                stdin=None if confirmation else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -169,9 +176,6 @@ class Proof:
             self.write("    [command could not start]")
             raise ProofError(f"could not start {Path(command[0]).name}") from error
         with process:
-            if confirmation:
-                process.stdin.write("staging\ny\n")
-                process.stdin.close()
             for raw in process.stdout:
                 line = raw.rstrip("\r\n")
                 prompt = DEVICE_PROMPT.fullmatch(line) if device else None
@@ -190,6 +194,60 @@ class Proof:
                 "expected refusal diagnostic was missing",
             )
         return output, status
+
+    def confirm(self, message, phrase):
+        self.write(f"{message} Type {phrase} to continue.")
+        if not self.dry:
+            print(f"{message} Type {phrase} to continue.", file=sys.stderr, flush=True)
+            with open(sys.stdin.fileno(), "rb", buffering=0, closefd=False) as terminal:
+                answer = terminal.readline().decode(errors="replace").strip()
+            require(answer == phrase, "Confirmation failed.")
+
+    def preflight(self, only):
+        if not self.dry:
+            require(
+                shutil.which(self.tools["ks"]), "set KS_KS to the built staging client"
+            )
+            require(
+                self.roots.strip(),
+                "set KS_REGISTRY_ROOT_KEYS to the staging public roots",
+            )
+            if only in (None, "device", "yank", "slash-tag"):
+                self.check_oauth()
+            if only is None:
+                self.check_operator_files()
+        self.write("## Preflight")
+        self.run("git", "rev-parse", "HEAD", cwd=REPO)
+        self.ks(self.scratch, "--version")
+        if only in (None, "takedown"):
+            revision = self.staging_ref or "<staging-deployment-commit>"
+            require(
+                self.dry or re.fullmatch(r"[0-9a-f]{40}", revision),
+                "set KS_STAGING_REF to the full deployed staging commit",
+            )
+            self.write(f"Staging deployment commit: {revision}")
+            _, status = self.run(
+                "git",
+                "merge-base",
+                "--is-ancestor",
+                DELIST_SEARCH_FIX,
+                revision,
+                cwd=REPO,
+                expected=(0, 1, 128),
+            )
+            require(
+                not status,
+                "deploy PR 144 to staging first and fetch the deployed commit",
+            )
+        self.ready_health()
+        if only is None:
+            self.verify_operator_keys()
+
+    def check_oauth(self):
+        require(
+            self.dry or self.oauth.strip(),
+            "set KS_STAGING_OAUTH_CLIENT_ID to the staging OAuth client ID",
+        )
 
     def select_sample(self):
         directory = Path(self.package)
@@ -242,7 +300,7 @@ class Proof:
         return health, int(status.strip())
 
     def fetch(self, path, *options, fail=True):
-        flags = ("--fail",) if fail else ()
+        flags = ("--fail-with-body",) if fail else ()
         return self.run(
             "curl",
             "-q",
@@ -261,12 +319,14 @@ class Proof:
             f"{self.url}/{path}",
         )
 
-    def health(self):
+    def ready_health(self):
         health, status = self.health_response()
         require(
             self.dry or (status == 200 and not health["paused"]),
             "staging health is not ready",
         )
+
+    def health(self):
         self.fetch("status")
         self.fetch("")
 
@@ -362,17 +422,23 @@ class Proof:
         # any device authorization prompt on stderr.
         return json.loads(data.splitlines()[-1])
 
-    def info(self, version, yank=None, delisted=False):
+    def package_info(self):
         info = self.json_ks(self.scratch, "info", self.package)
+        if self.dry:
+            return {"delisted": False, "versions": []}
+        packages = info["packages"]
+        require(
+            len(packages) == 1 and packages[0]["package"] == self.package,
+            "signed index did not return exactly the requested package",
+        )
+        return packages[0]
+
+    def info(self, version, yank=None, delisted=False):
+        info = self.package_info()
         if not self.dry:
-            packages = info["packages"]
             require(
-                len(packages) == 1, "signed index did not return exactly one package"
-            )
-            info = packages[0]
-            require(
-                info["package"] == self.package and info["delisted"] is delisted,
-                "signed index reported the wrong package or delist state",
+                info["delisted"] is delisted,
+                "signed index reported the wrong delist state",
             )
             require(
                 any(
@@ -447,7 +513,14 @@ class Proof:
                 "workflow run is not visible yet; rerun --only oidc",
             )
             self.run(
-                "gh", "run", "watch", run_id, "--repo", self.package, "--exit-status"
+                "gh",
+                "run",
+                "watch",
+                run_id,
+                "--repo",
+                self.package,
+                "--exit-status",
+                "--compact",
             )
         else:
             self.write("Workflow watch skipped because gh is unavailable.")
@@ -461,7 +534,18 @@ class Proof:
         self.ks(path, "list")
 
     def publish(self, tag, **kwargs):
+        self.confirm(f"Push {tag} to the sample origin now.", tag)
         self.prepare_clone()
+        ref = f"refs/tags/{tag}"
+        self.run(
+            "git",
+            "-c",
+            "credential.helper=",
+            "fetch",
+            "origin",
+            f"{ref}:{ref}",
+            cwd=self.clone,
+        )
         self.run("git", "checkout", "--detach", f"refs/tags/{tag}", cwd=self.clone)
         return self.ks(
             self.clone, "--json", "publish", "--tag", tag, device=True, **kwargs
@@ -500,24 +584,50 @@ class Proof:
             self.project("ordinary-yank-refusal"),
             DEVICE,
             expected=(1,),
-            diagnostic="yanked|no .*version",
+            diagnostic=self.no_version(DEVICE),
         )
         output, _ = self.ks(
             self.project("locked-yank", path), "sync", "--locked", profile="locked-yank"
         )
-        require(self.dry or "yanked" in output, "ordinary locked yank was not reported")
+        require(
+            self.dry or f"locked version {DEVICE} of {SAMPLE} is yanked" in output,
+            "ordinary locked yank was not reported",
+        )
         self.ks(self.scratch, "unyank", self.package, DEVICE, device=True)
         self.info(DEVICE)
 
-    def operator(self, action, body):
-        ids = ("staging-operator-primary", "staging-operator-custodian")
+    def operator_keys(self):
         directory = self.keys or Path("<operator-media>")
+        for custodian in ("primary", "custodian"):
+            key = f"staging-operator-{custodian}"
+            yield key, directory / f"{key}.seed", directory / f"{key}.pub"
+
+    def check_operator_files(self):
+        require(
+            self.keys and outside_git(self.keys),
+            "set KS_OPERATOR_KEY_DIR to the operator media outside Git",
+        )
+        for key, seed, public in self.operator_keys():
+            custodian = key.rsplit("-", 1)[-1]
+            for suffix, path in (("seed", seed), ("pub", public)):
+                require(
+                    path.is_file() and outside_git(path),
+                    f"missing {custodian} {suffix} file on external operator media",
+                )
+
+    def verify_operator_keys(self):
+        for _, seed, public in self.operator_keys():
+            self.run(
+                "registry-tools", "check-key-pair", "--seed", seed, "--public", public
+            )
+
+    def operator(self, action, body):
         body_file = self.scratch / f"{action}.body.json"
         request = self.scratch / f"{action}.request.json"
         if not self.dry:
             body_file.write_text(json.dumps(body), encoding="utf-8")
         issued = (
-            datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             if not self.dry
             else "<UTC>"
         )
@@ -535,8 +645,7 @@ class Proof:
             nonce,
         )
         signers = []
-        for key in ids:
-            seed, public = directory / f"{key}.seed", directory / f"{key}.pub"
+        for key, seed, public in self.operator_keys():
             sig = self.scratch / f"{action}.{key}.sig.json"
             self.run(
                 "registry-tools",
@@ -561,40 +670,75 @@ class Proof:
             f"@{request}",
         )
 
-    def takedown(self):
-        if not self.dry:
-            require(
-                self.keys and outside_git(self.keys),
-                "set KS_OPERATOR_KEY_DIR to the operator media outside Git",
-            )
-            for custodian in ("primary", "custodian"):
-                for suffix in ("pub", "seed"):
-                    key = self.keys / f"staging-operator-{custodian}.{suffix}"
-                    require(
-                        key.is_file() and outside_git(key),
-                        f"missing {custodian} {suffix} file on external operator media",
-                    )
-        self.publish_version(TAKEDOWN)
+    @staticmethod
+    def no_version(version):
+        # The solver folds lines according to terminal width.
+        return rf"has\s+no\s+versions\s+matching\s+`={re.escape(version)}`"
+
+    def saved_lock(self):
+        return self.lock_dir / self.package.replace("/", "-")
+
+    def save_lock(self):
         locked = self.project("before-malware")
         self.add(locked, TAKEDOWN)
+        if not self.dry:
+            saved = self.saved_lock()
+            saved.mkdir(parents=True, exist_ok=True)
+            for name in ("ks.toml", "ks.lock"):
+                shutil.copyfile(locked / name, saved / name)
+
+    def takedown(self):
+        info = self.package_info()
+        version = next(
+            (row for row in info["versions"] if row["version"] == TAKEDOWN), None
+        )
+        if info["delisted"]:
+            require(
+                version is not None and version["yank"] == "malware",
+                "sample is delisted without the expected malware yank",
+            )
+            self.write("Takedown already recorded in the signed index.")
+            return
+        if not self.dry:
+            self.check_operator_files()
+            self.check_oauth()
+            self.verify_operator_keys()
+        self.confirm(
+            f"Malware-yank {self.package} {TAKEDOWN} and delist the sample permanently.",
+            "takedown staging",
+        )
+        if version is None:
+            self.publish_version(TAKEDOWN)
+        elif version["yank"] not in (None, "malware"):
+            raise ProofError("the takedown version is ordinarily yanked")
         body = {"key": self.package, "reason": "Staging proof with an inert sample"}
-        self.operator("malware-yank", {**body, "version": TAKEDOWN})
+        if version is None or version["yank"] != "malware":
+            self.save_lock()
+            self.operator("malware-yank", {**body, "version": TAKEDOWN})
         self.operator("delist", body)
+
+    def takedown_check(self):
         self.info(TAKEDOWN, yank="malware", delisted=True)
         self.add(
             self.project("malware-refusal"),
             TAKEDOWN,
             profile="malware-refusal",
             expected=(1,),
-            diagnostic=r"malware|no versions? matching",
+            diagnostic=self.no_version(TAKEDOWN),
+        )
+        saved = self.saved_lock()
+        require(
+            self.dry
+            or all((saved / name).is_file() for name in ("ks.toml", "ks.lock")),
+            "pre-takedown lock is missing; use a transcript path in the original proof directory",
         )
         self.ks(
-            self.project("locked-malware", locked),
+            self.project("locked-malware", saved),
             "sync",
             "--locked",
             profile="locked-malware",
             expected=(1,),
-            diagnostic="malware",
+            diagnostic=rf"locked version {re.escape(TAKEDOWN)} of\s+{SAMPLE}\s+is flagged as malware",
         )
         self.search(present=False)
         self.ks(
@@ -602,7 +746,7 @@ class Proof:
             "add",
             SAMPLE,
             expected=(1,),
-            diagnostic="candidate is delisted",
+            diagnostic="no registry candidate matched",
         )
 
     def wait_for_pause(self, paused):
@@ -621,8 +765,14 @@ class Proof:
 
     def kill_switch(self):
         self.wait_for_pause(False)
+        if not self.dry:
+            print(
+                "Type staging when kill-switch.sh asks to turn the switch on.",
+                file=sys.stderr,
+                flush=True,
+            )
+        self.run("switch", "on", "staging", confirmation=True)
         try:
-            self.run("switch", "on", "staging", confirmation=True)
             self.wait_for_pause(True)
             output, _ = self.fetch(
                 "v1/publish",
@@ -642,6 +792,12 @@ class Proof:
                     "publish did not return HTTP 503 with publish_disabled",
                 )
         finally:
+            if not self.dry:
+                print(
+                    "Type staging when kill-switch.sh asks to turn the switch off.",
+                    file=sys.stderr,
+                    flush=True,
+                )
             self.run("switch", "off", "staging", confirmation=True)
             self.wait_for_pause(False)
 
@@ -649,7 +805,7 @@ class Proof:
         _, status = self.publish(
             SLASH_TAG,
             expected=(0, 1),
-            diagnostic=r"publish tag does not match|Git tag does not match",
+            diagnostic=r"publish tag does not match the package version|the Git tag does not match the package",
         )
         if not status:
             self.info("0.2.0")
@@ -662,6 +818,7 @@ STEPS = {
     "device": Proof.device,
     "yank": Proof.yank,
     "takedown": Proof.takedown,
+    "takedown-check": Proof.takedown_check,
     "kill-switch": Proof.kill_switch,
     "slash-tag": Proof.slash_tag,
 }
@@ -692,8 +849,13 @@ def main(host):
         proof.write()
         try:
             proof.select_sample()
+            proof.preflight(args.only)
             for name, step in STEPS.items():
-                if args.only and name != args.only:
+                if (
+                    args.only
+                    and name != args.only
+                    and (args.only, name) != ("takedown", "takedown-check")
+                ):
                     continue
                 proof.write(f"## {name}")
                 step(proof)
