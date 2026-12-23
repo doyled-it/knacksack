@@ -142,3 +142,89 @@ curl -fsS -H 'Content-Type: application/json' --data-binary @request.json \
 - `kill-switch.sh` requires the typed environment for `on` and `off`. These actions use the typed name without a `--yes` flag or health preflight so the switch remains usable in emergencies. The `status` command checks the deployment ID and pause state from health.
 - `backup.sh` rejects a destination inside Git, an existing backup folder, an invalid or oversized snapshot, mismatched bytes, or an unavailable state export. On an interrupted run, remove an abandoned `.partial` directory only after confirming no backup is still using it.
 - The scripts reject `KS_REGISTRY_HOST` when it differs from the selected environment’s tracked public host.
+
+## Staging proof
+
+Run the proof after [first deployment](#first-deployment) and owner approval.
+Use a disposable public sample because the takedown changes its staging
+registry record permanently. Start with the unlisted
+[sample repository template](https://github.com/doyled-it/knacksack/tree/main/docs/registry-sample).
+Push the sample commits to the default branch before pushing the matching
+`v0.1.0`, `v0.1.1`, `v0.1.2`, and `release/0.2.0` tags. The first tag
+starts the OIDC workflow. Leave the other versions unpublished for the runner.
+
+From the knacksack checkout at the deployed revision, build both binaries and
+set the staging public pins and OAuth client ID. Set `operator_media` to a
+private directory outside Git with the `staging-operator-primary.seed`,
+`staging-operator-custodian.seed`, and corresponding tagged `.pub` files.
+Run this staging-only drill with both custodians present and their approval.
+Keep the keys on their respective media once the exercise is complete. Use
+Python 3.11 or later, curl, Git and an authenticated Wrangler session.
+
+```sh
+cargo build --locked --bin ks
+cargo build --locked -p registry-tools
+export KS_KS="$PWD/target/debug/ks"
+export KS_REGISTRY_TOOLS="$PWD/target/debug/registry-tools"
+export KS_REGISTRY_ROOT_KEYS="$staging_public_roots"
+export KS_STAGING_OAUTH_CLIENT_ID="$staging_oauth_client_id"
+export KS_OPERATOR_KEY_DIR="$operator_media"
+sample=doyled-it/knacksack-registry-sample
+work=docs/superpowers/registry-live
+mkdir -p "$work"
+scripts/registry/staging-proof.sh --dry-run staging "$sample" "$work/plan.md"
+scripts/registry/staging-proof.sh staging "$sample" "$work/registry-live.md"
+```
+
+Pass a local sample checkout in place of `"$sample"` to read its GitHub
+origin. The proof uses scratch clones and projects, isolates each `ks`
+invocation from the real home, and uses no agent CLI. `gh` is optional.
+When available, it watches the initial tag's workflow and checks its exit
+status. If absent, the runner still checks the version through the signed
+index. If GitHub has yet to list the run, let it appear and retry the OIDC
+step. Open the device verification URL and enter the code printed on the
+terminal for each device-flow prompt. The transcript records a redacted
+prompt and each command's output and exit status.
+
+The ordinary yank blocks new resolutions of the exact version. An existing
+lock can still sync with a warning. The malware yank must block both paths.
+The kill-switch drill verifies that `POST /v1/publish` returns HTTP 503
+with `publish_disabled` and then restores publishing. If the runner is
+terminated during the drill, use `scripts/registry/kill-switch.sh status staging`
+and, if paused, run `scripts/registry/kill-switch.sh off staging`. On the
+current client, `release/0.2.0` is refused by the local tag-to-version check.
+That result leaves the GitHub slash-tag lookup unexercised.
+
+Each invocation requires a fresh output path. Use `--only` with `health`,
+`oidc`, `install`, `device`, `yank`, `takedown`, `kill-switch`, or
+`slash-tag`. Check the signed index before retrying a step that stopped
+after a write. Preserve the first failure and resume at the next applicable
+step once the preceding state is verified. The takedown check stops if search
+still returns the delisted package. Keep that result as a failed gate and
+run the independent kill-switch and slash-tag steps separately.
+
+```sh
+scripts/registry/staging-proof.sh --only oidc staging "$sample" "$work/oidc-retry.md"
+scripts/registry/staging-proof.sh --only kill-switch staging "$sample" "$work/kill-switch.md"
+```
+
+### Gate G evidence
+
+Review the output for private data, then use the verified transcript for
+`docs/proof/registry-live.md`. Attach that transcript, any retry transcripts,
+the deployed commit SHA, and the sample Actions run link to the pull request.
+Mark the gate incomplete if any expected result is missing. Run the frozen
+writer drill manually on staging under the [frozen writer procedure](#frozen-writer).
+Attach the health, repair and recovery results. Keep seed files, device codes
+and signed operator request files out of the evidence.
+
+### Gate S screenshots
+
+Capture each page at 1280 px and 390 px, once in light mode and once in dark
+mode. Attach all 12 screenshots to the pull request. Use
+`docs/proof/registry-live-shots/` for local captures and keep the directory
+out of Git.
+
+- `/`
+- `/status`
+- `/.well-known/security.txt`
