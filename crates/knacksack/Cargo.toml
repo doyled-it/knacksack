@@ -41,6 +41,10 @@ signal-hook.workspace = true
 rustix = { version = "1", features = ["process"] }
 tar.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+
 [target.'cfg(windows)'.dependencies]
 flate2.workspace = true
 zip.workspace = true

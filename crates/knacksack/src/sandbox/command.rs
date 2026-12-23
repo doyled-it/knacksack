@@ -16,15 +16,15 @@ pub(super) fn decode_command(encoded: &str) -> Result<String, &'static str> {
     String::from_utf8(bytes).map_err(|_| "command is not UTF-8")
 }
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
 use std::{
     io,
     path::{Path, PathBuf},
 };
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use std::{iter::Peekable, str::Chars};
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quote {
     None,
@@ -32,7 +32,7 @@ enum Quote {
     Double,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 struct Word {
     value: String,
     started: bool,
@@ -40,7 +40,7 @@ struct Word {
     assignment: bool,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 impl Default for Word {
     fn default() -> Self {
         Self {
@@ -52,7 +52,7 @@ impl Default for Word {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 impl Word {
     fn finish(&mut self, words: &mut Vec<Self>) {
         let word = std::mem::take(self);
@@ -76,7 +76,7 @@ pub(super) fn tokenize(
     )
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn words(input: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Option<Vec<Word>> {
     if input.contains('\0') {
         return None;
@@ -154,13 +154,13 @@ fn words(input: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Option<Vec<Wor
     Some(result)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(name_start) && chars.all(|ch| name_start(ch) || ch.is_ascii_digit())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn expand_variable(
     chars: &mut Peekable<Chars<'_>>,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -187,12 +187,12 @@ fn expand_variable(
     (!value.contains('\0')).then_some(value)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn name_start(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphabetic()
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(super) fn first_program(
     input: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -210,7 +210,7 @@ pub(super) fn first_program(
 }
 
 /// Follow literal shebangs and the common single-program form of /usr/bin/env.
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
 pub(super) fn shebang_chain(
     path: &Path,
     read_line: &dyn Fn(&Path) -> io::Result<Vec<u8>>,

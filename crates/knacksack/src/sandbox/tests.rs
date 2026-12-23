@@ -15,6 +15,57 @@ fn strings(values: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn detected_capability_feeds_enforcement() {
+    use Mode::{Enforced, NotEnforced};
+
+    let capability = Capability::detect();
+    let enforcement = Enforcement::for_capability(&capability);
+    assert_eq!(capability.os, Os::current());
+    assert_eq!(enforcement.fs, enforcement.exec);
+    match capability.os {
+        Os::Macos => {
+            assert_eq!(capability.sandbox_exec, Path::new(SANDBOX_EXEC).is_file());
+            assert_eq!(enforcement.is_full(), capability.sandbox_exec);
+        }
+        Os::Linux => {
+            #[cfg(target_os = "linux")]
+            {
+                use landlock::{ABI, RestrictSelf};
+
+                let abi = ABI::from(
+                    RestrictSelf::default()
+                        .no_new_privs(false)
+                        .apply()
+                        .unwrap()
+                        .landlock,
+                );
+                eprintln!("Landlock ABI {abi}");
+                assert_eq!(
+                    capability.landlock_abi,
+                    (abi != ABI::Unsupported).then_some(abi as u8)
+                );
+                let filesystem = if abi >= ABI::V1 {
+                    Enforced
+                } else {
+                    NotEnforced
+                };
+                let tcp = if abi >= ABI::V4 {
+                    Enforced
+                } else {
+                    NotEnforced
+                };
+                assert_eq!(enforcement.fs, filesystem);
+                assert_eq!(enforcement.net_when_none, tcp);
+            }
+            assert!(!capability.sandbox_exec);
+            assert_eq!(enforcement.env, Enforced);
+            assert_eq!(enforcement.net_when_declared, NotEnforced);
+        }
+        Os::Windows | Os::Other => assert!(enforcement.is_none()),
+    }
+}
+
+#[test]
 fn enforcement_matrix() {
     use Mode::{Enforced as Yes, NotEnforced as No};
 
@@ -94,7 +145,60 @@ fn enforcement_matrix() {
         assert_eq!(result.is_none(), missing.len() == 4);
         assert_eq!(result.udp_open, os == Os::Linux);
         assert_eq!(result.fs_sockets_open, os == Os::Linux);
+        assert_eq!(
+            result.truncate_open,
+            os == Os::Linux && matches!(abi, Some(1 | 2))
+        );
+        assert_eq!(result.exec_by_name_only, os == Os::Linux);
     }
+}
+
+#[test]
+fn elf_interpreter_supports_both_classes_and_byte_orders() {
+    use super::elf::interpreter;
+
+    let loader = b"/example.org/runtime/ld.so\0";
+    for (class, header_size, entry_size, e_phoff, e_phentsize, p_offset, p_filesz) in
+        [(1, 52, 32, 28, 42, 4, 16), (2, 64, 56, 32, 54, 8, 32)]
+    {
+        for little_endian in [true, false] {
+            let data = header_size + entry_size;
+            let mut elf = vec![0; data + loader.len() + 1];
+            elf[..7].copy_from_slice(&[
+                0x7f,
+                b'E',
+                b'L',
+                b'F',
+                class,
+                if little_endian { 1 } else { 2 },
+                1,
+            ]);
+            let mut number = |offset: usize, width: usize, value: u64| {
+                let raw = if little_endian {
+                    value.to_le_bytes()
+                } else {
+                    value.to_be_bytes()
+                };
+                let start = if little_endian { 0 } else { 8 - width };
+                elf[offset..offset + width].copy_from_slice(&raw[start..start + width]);
+            };
+            let word_size = if class == 1 { 4 } else { 8 };
+            number(16, 2, 2);
+            number(20, 4, 1);
+            number(e_phoff, word_size, header_size as u64);
+            number(e_phentsize, 2, entry_size as u64);
+            number(e_phentsize + 2, 2, 1);
+            number(header_size, 4, 3);
+            number(header_size + p_offset, word_size, data as u64);
+            number(header_size + p_filesz, word_size, loader.len() as u64);
+            elf[data..data + loader.len()].copy_from_slice(loader);
+            assert_eq!(interpreter(&elf), Some(&loader[..loader.len() - 1]));
+            assert_eq!(interpreter(&elf[..data]), None);
+            elf[data + loader.len() - 1] = b'x';
+            assert_eq!(interpreter(&elf), None);
+        }
+    }
+    assert_eq!(interpreter(b"#!/bin/sh\n"), None);
 }
 
 #[test]
@@ -984,13 +1088,32 @@ fn policy_resolves_paths_and_limits_implicit_install_reads() {
         result.read,
         [
             "/bin",
-            "/etc",
+            "/dev/null",
+            "/dev/urandom",
+            "/etc/gai.conf",
+            "/etc/gitconfig",
+            "/etc/group",
+            "/etc/host.conf",
+            "/etc/hosts",
+            "/etc/ld.so.cache",
+            "/etc/ld.so.preload",
+            "/etc/localtime",
+            "/etc/nsswitch.conf",
+            "/etc/passwd",
+            "/etc/pki/ca-trust/extracted",
+            "/etc/pki/tls/certs",
+            "/etc/pki/tls/openssl.cnf",
+            "/etc/resolv.conf",
+            "/etc/ssl/certs",
+            "/etc/ssl/openssl.cnf",
             "/lib",
+            "/lib32",
             "/lib64",
-            "/opt",
+            "/libx32",
             "/opt/runner",
             "/outside/read",
             "/packages/example",
+            "/proc/self",
             "/real/data",
             "/real/tools",
             "/sbin",
@@ -1005,7 +1128,7 @@ fn policy_resolves_paths_and_limits_implicit_install_reads() {
     );
     assert_eq!(
         result.write,
-        ["/state/part-tmp", "/work/project/out"].map(PathBuf::from)
+        ["/dev/null", "/state/part-tmp", "/work/project/out"].map(PathBuf::from)
     );
     assert_eq!(
         result.exec,
@@ -1117,7 +1240,15 @@ fn additional_executables_and_shell_variants_are_granted() {
 #[test]
 fn expanded_paths_keep_their_base_with_repeated_separators() {
     let table = PowerTable::canonical(&[], &strings(&[".//out", "~//out"]), &[], &[], &[]);
-    let result = Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![]).unwrap();
+    let result = Policy::resolve_for_os(
+        &table,
+        "runner",
+        &context(),
+        &FakeResolver,
+        vec![],
+        Os::Other,
+    )
+    .unwrap();
     assert_eq!(
         result.write,
         ["/state/part-tmp", "/users/local/out", "/work/project/out"].map(PathBuf::from),
