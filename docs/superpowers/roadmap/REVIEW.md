@@ -113,6 +113,12 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 
 - 2026-12-21, #80 lead replaced (root): the worktree cleanup removed the read-code lead's worktree after PR 128 merged, which closed the lead before it relayed Michael's three answers. A new lead (read-code-finish) took the follow-ups from origin/main. The old lead's local design notes are gone; the merged code and docs/proof/read-code.md carry what matters.
 
+- 2026-12-23, dependency calls (root): zeroize as a direct dependency (already in the lock) and base64 and ed25519-dalek in knacksack-index (PR 138); a direct rustix edge (PR 141); toml_edit as a dev-dependency of the Worker crate (PR 143). #18 added enumflags2 through landlock.
+
+- 2026-12-23, #80 deviations (root): docker and podman without --pull=always say "when it starts"; download specs are never cut; ks check code notes are silent under --quiet and stay out of the JSON warnings array.
+
+- 2026-12-23, merge order (root): the sandbox stack merged before PR 126 because both edit the signal-hook lines; PR 126 then took the stack's lines. PR 127 closed when its base branch was deleted and came back as PR 148. Stacked PRs now merge with the next one retargeted to main before the merged branch is deleted.
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -153,6 +159,10 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-21, #80 follow-ups: downloaded packages name their source ("It downloads `pkg@version` from npm each time it starts, and ks cannot see its code."), and add that the publisher can change what runs only when the version is not exact. No closed-world claim. Keep 5 items per topic and 48 characters, and add the findings to ks info (full list with -v), ks why, --json and ks check before 0.1.0.
 - 2026-12-21, #18 gate D: landlock, rustix and signal-hook approved. Linux limits TCP only on kernel 6.7 and newer; UDP stays open and the review says so. Undeclared parts run unsandboxed with the red line. Undeclared environment variables are dropped.
 - 2026-12-21, #123 gate D: the registry code moves into the index crate; worker, worker-build, wasm-bindgen and getrandom (js) in the Worker crate only. Mirror at the public repo doyled-it/knacksack-registry-mirror. keys.json lasts 180 days. Hosts registry.knacksack.doyled-it.com and registry-staging.knacksack.doyled-it.com. Defaults: 24 h response, 24 h hold, 14-day account age, three operator keys with threshold 2.
+
+- 2026-12-23, #18 final calls: calls 1 to 6 accepted as built (Linux port-only network rules, exact environment name list, user_config placeholder runs unwrapped with a warning, a failed probe leaves wrapped packages as they are, macOS directory names listable with the proxy sending the host upstream, Landlock gaps documented). Call 7 fixed before 0.1.0 (PR 149). Gate G passed on behaviour; macOS launch time is measured again on a quiet machine before the tag.
+- 2026-12-23: gave the gh token the workflow scope.
+- 2026-12-23, #123: go for staging only. Production needs its own go. Michael works only with root; owner steps come from root's steps page.
 
 ## Waiting for Michael's go (outward steps)
 
