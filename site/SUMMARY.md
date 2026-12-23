@@ -13,6 +13,7 @@
 - [Author a skill, plugin or marketplace](authoring.md)
 - [Try your changes before you publish](try-local-changes.md)
 - [Migrate from claude plugin and codex plugin](migrate.md)
+- [Stage and prove the registry](registry-staging-checklist.md)
 
 # Reference
 

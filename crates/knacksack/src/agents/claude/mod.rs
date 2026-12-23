@@ -951,21 +951,26 @@ struct NativeMarketplace {
 impl NativeMarketplace {
     fn source(&self, subdir: Option<&str>) -> NativeSource {
         match self.source.as_str() {
-            "directory" | "file" if let Some(path) = &self.path => {
-                NativeSource::Local { path: path.clone() }
-            }
-            "github" if let Some(repo) = &self.repo => {
+            "directory" | "file" => self
+                .path
+                .as_ref()
+                .map(|path| NativeSource::Local { path: path.clone() }),
+            "github" => self.repo.as_ref().map(|repo| {
                 let address = if repo.contains("://") || repo.contains(':') {
                     repo.clone()
                 } else {
                     format!("https://github.com/{repo}")
                 };
                 NativeSource::git(&address, self.ref_.clone(), subdir)
-            }
-            "git" if let Some(url) = &self.url => NativeSource::git(url, self.ref_.clone(), subdir),
-            "url" if let Some(url) = &self.url => NativeSource::https(url),
-            _ => NativeSource::unknown("the marketplace has an unsupported source"),
+            }),
+            "git" => self
+                .url
+                .as_deref()
+                .map(|url| NativeSource::git(url, self.ref_.clone(), subdir)),
+            "url" => self.url.as_deref().map(NativeSource::https),
+            _ => None,
         }
+        .unwrap_or_else(|| NativeSource::unknown("the marketplace has an unsupported source"))
     }
 }
 

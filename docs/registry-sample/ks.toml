@@ -1,0 +1,4 @@
+[package]
+name = "knacksack-registry-sample"
+version = "0.1.0"
+description = "A sample skill for staging registry checks"
