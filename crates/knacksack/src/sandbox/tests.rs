@@ -240,6 +240,8 @@ fn internal_address_guard_requires_an_explicit_matching_literal() {
 fn environment_keeps_only_base_and_declared_names() {
     let base = [
         "PATH",
+        #[cfg(target_os = "macos")]
+        "DEVELOPER_DIR",
         "HOME",
         "USER",
         "LOGNAME",
@@ -345,6 +347,25 @@ impl Resolver for FakeResolver {
             ("/work/project/home-tool", "/users/local/bin/home-tool"),
             ("/work/project/parent-tool", "/users/bin/parent-tool"),
             ("/work/project/bin-tool", "/bin/bin-tool"),
+            (
+                "/packages/example/hooks/generated-link",
+                "/packages/example/generated/start",
+            ),
+            ("/packages/example/hooks/outside-link", "/outside/start"),
+            (
+                "/work/project/cargo-tool",
+                "/users/local/.cargo/bin/cargo-tool",
+            ),
+            (
+                "/work/project/local-tool",
+                "/users/local/.local/bin/local-tool",
+            ),
+            ("/work/project/brew-tool", "/opt/homebrew/bin/brew-tool"),
+            ("/work/project/opt-tool", "/opt/bin/opt-tool"),
+            (
+                "/work/project/usr-local-tool",
+                "/usr/local/bin/usr-local-tool",
+            ),
         ]
         .into_iter()
         .find_map(|(alias, target)| (path == Path::new(alias)).then(|| target.into()))
@@ -366,9 +387,571 @@ fn context() -> Context {
     Context {
         home: "/users/local".into(),
         cwd: "/work/project".into(),
-        plugin_dir: "/packages/example".into(),
+        plugin_dir: Some("/packages/example".into()),
         state_tmp: "/state/part-tmp".into(),
         path: Some("test-path".into()),
+        developer_dir: None,
+    }
+}
+
+#[test]
+fn broad_install_prefixes_grant_only_the_bin_directory() {
+    let table = PowerTable {
+        exec: strings(&[
+            "./brew-tool",
+            "./cargo-tool",
+            "./local-tool",
+            "./opt-tool",
+            "./usr-local-tool",
+        ]),
+        ..PowerTable::default()
+    };
+    let resolved = Policy::resolve_for_os(
+        &table,
+        "runner",
+        &context(),
+        &FakeResolver,
+        vec![],
+        Os::Other,
+    )
+    .unwrap();
+    for path in [
+        "/users/local/.cargo",
+        "/users/local/.local",
+        "/opt",
+        "/opt/homebrew",
+        "/usr/local",
+    ] {
+        assert!(!resolved.read.contains(&PathBuf::from(path)), "{path}");
+        assert!(
+            resolved.read.contains(&Path::new(path).join("bin")),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn shebang_inference_only_considers_read_only_plugin_files() {
+    use super::policy::can_infer_shebang;
+    let resolver = FakeResolver;
+    let plugin = Path::new("/packages/example");
+    let cwd = plugin.join("working");
+    let writes = [plugin.join("generated")];
+    for (candidate, working_dir, allowed) in [
+        (plugin.join("hooks/start"), cwd.as_path(), true),
+        (plugin.join("generated/start"), cwd.as_path(), false),
+        (plugin.join("hooks/generated-link"), cwd.as_path(), false),
+        (plugin.join("hooks/outside-link"), cwd.as_path(), false),
+        (cwd.join("start"), cwd.as_path(), false),
+        (cwd.join("start"), plugin, true),
+        (plugin.join("hooks/start"), plugin.parent().unwrap(), true),
+        (PathBuf::from("/outside/start"), plugin, false),
+    ] {
+        assert_eq!(
+            can_infer_shebang(&candidate, Some(plugin), working_dir, &writes, &resolver),
+            allowed,
+            "{candidate:?}"
+        );
+    }
+    assert!(!can_infer_shebang(
+        &plugin.join("hooks/start"),
+        None,
+        &cwd,
+        &writes,
+        &resolver
+    ));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn developer_tools_select_the_first_usable_root() {
+    use std::{fs, os::unix::fs::symlink};
+
+    const CLT: &str = "/Library/Developer/CommandLineTools";
+    const XCODE: &str = "/Applications/Xcode.app/Contents/Developer";
+    const GIT: &str = "/usr/bin/git";
+
+    struct Runtime<'a> {
+        selection: &'a Path,
+        clt: &'a Path,
+        xcode: &'a Path,
+    }
+
+    impl Runtime<'_> {
+        fn fixture_path(&self, path: &Path) -> PathBuf {
+            match path.strip_prefix(CLT) {
+                Ok(relative) => self.clt.join(relative),
+                Err(_) => path
+                    .strip_prefix(XCODE)
+                    .map_or_else(|_| path.to_owned(), |relative| self.xcode.join(relative)),
+            }
+        }
+    }
+
+    impl Resolver for Runtime<'_> {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            (path == Path::new(GIT) || self.fixture_path(path).exists()).then(|| path.to_owned())
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            self.fixture_path(path).is_file()
+        }
+
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            path == Path::new(GIT) || self.is_file(path)
+        }
+
+        fn read_link(&self, path: &Path) -> Option<PathBuf> {
+            assert_eq!(path, Path::new("/var/db/xcode_select_link"));
+            fs::read_link(self.selection).ok()
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let selection = temp.path().join("xcode_select_link");
+    let xcode_fixture = temp.path().join("Xcode.app/Contents/Developer");
+    let xcode = PathBuf::from(XCODE);
+    let clt = temp.path().join("CommandLineTools");
+    symlink(&xcode, &selection).unwrap();
+    fs::create_dir_all(clt.join("usr/bin")).unwrap();
+    fs::write(clt.join("usr/bin/git"), "").unwrap();
+    let runtime = Runtime {
+        selection: &selection,
+        clt: &clt,
+        xcode: &xcode_fixture,
+    };
+    let resolve = |developer_dir| {
+        let ctx = Context {
+            developer_dir,
+            ..context()
+        };
+        Policy::resolve_for_os(
+            &PowerTable::default(),
+            GIT,
+            &ctx,
+            &runtime,
+            vec![],
+            Os::Macos,
+        )
+        .unwrap()
+    };
+    let assert_root = |policy: Policy, chosen: &Path, skipped: &Path| {
+        assert_eq!(policy.developer_dir.as_deref(), Some(chosen));
+        assert!(policy.exec.contains(&chosen.join("usr/bin/git")));
+        assert!(!policy.exec.contains(&skipped.join("usr/bin/git")));
+        assert!(policy.read.contains(&chosen.join("usr/bin")));
+        assert!(!policy.read.contains(&skipped.join("usr/bin")));
+    };
+
+    let clt_root = Path::new(CLT);
+    assert_root(resolve(None), clt_root, &xcode);
+
+    fs::create_dir_all(xcode_fixture.join("usr/bin")).unwrap();
+    fs::write(xcode_fixture.join("usr/bin/git"), "").unwrap();
+    assert_root(resolve(None), &xcode, clt_root);
+    assert_root(resolve(Some(temp.path().join("missing"))), &xcode, clt_root);
+
+    fs::remove_file(xcode_fixture.join("usr/bin/git")).unwrap();
+    fs::write(xcode_fixture.join("usr/bin/xcrun"), "").unwrap();
+    let xcrun_only = resolve(None);
+    assert_eq!(xcrun_only.developer_dir.as_deref(), Some(xcode.as_path()));
+    assert!(
+        xcrun_only.exec.contains(&xcode.join("usr/bin/xcrun")),
+        "the Apple shim must be able to run the selected xcrun"
+    );
+    assert!(xcrun_only.read.contains(&xcode.join("usr/bin")));
+
+    fs::remove_file(xcode_fixture.join("usr/bin/xcrun")).unwrap();
+    fs::remove_file(clt.join("usr/bin/git")).unwrap();
+    let neither = resolve(None);
+    assert!(neither.developer_dir.is_none());
+    assert_eq!(neither.exec, [PathBuf::from(GIT)]);
+    assert!(!neither.read.contains(&xcode.join("usr/bin")));
+}
+
+#[test]
+#[cfg(unix)]
+fn developer_grants_require_trusted_roots_and_contained_targets() {
+    const ROOT: &str = "/Applications/Xcode.app/Contents/Developer";
+    const CLT: &str = "/Library/Developer/CommandLineTools";
+    const SCRATCH: &str = "/state/part-tmp/Developer";
+    const OUTSIDE: &str = "/fixtures/standalone-tool";
+
+    struct Runtime {
+        selection: &'static str,
+        redirect: Option<(&'static str, &'static str)>,
+    }
+    impl Resolver for Runtime {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            if let Some((from, to)) = self.redirect
+                && path == Path::new(ROOT).join(from)
+            {
+                return Some(to.into());
+            }
+            Some(path.to_owned())
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            path.ends_with("libxcrun.dylib")
+                || path.ends_with("xcrun")
+                || path == Path::new(OUTSIDE)
+        }
+
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            path != Path::new("/usr/bin/python3")
+        }
+
+        fn read_link(&self, _: &Path) -> Option<PathBuf> {
+            Some(self.selection.into())
+        }
+    }
+
+    let resolve = |program, override_root, selection, redirect, protected| {
+        let table = PowerTable::canonical(&[], &strings(protected), &[], &[], &[]);
+        let ctx = Context {
+            developer_dir: Some(PathBuf::from(override_root)),
+            ..context()
+        };
+        Policy::resolve_for_os(
+            &table,
+            program,
+            &ctx,
+            &Runtime {
+                selection,
+                redirect,
+            },
+            vec![],
+            Os::Macos,
+        )
+        .unwrap()
+    };
+
+    let ignored = resolve("/usr/bin/git", SCRATCH, ROOT, None, &[]);
+    assert_eq!(ignored.developer_dir.as_deref(), Some(Path::new(ROOT)));
+    let ignored = resolve("/usr/bin/git", SCRATCH, SCRATCH, None, &[]);
+    assert_eq!(ignored.developer_dir.as_deref(), Some(Path::new(CLT)));
+
+    for program in ["/usr/bin/env", "/usr/bin/python3"] {
+        let policy = resolve(program, ROOT, ROOT, None, &[]);
+        assert_eq!(policy.exec, [PathBuf::from(program)]);
+        assert!(policy.developer_dir.is_none());
+        assert!(!policy.read.contains(&PathBuf::from(CLT)));
+    }
+
+    for path in [
+        "usr/bin",
+        "usr/bin/git",
+        "usr/bin/xcrun",
+        "usr/bin/xcodebuild",
+        "usr/lib/libxcrun.dylib",
+    ] {
+        let policy = resolve("/usr/bin/git", ROOT, ROOT, Some((path, OUTSIDE)), &[]);
+        for grants in [&policy.exec, &policy.read, &policy.read_files] {
+            assert!(
+                !grants.contains(&PathBuf::from(OUTSIDE)),
+                "resolved {path} outside the developer root"
+            );
+        }
+    }
+
+    let policy = resolve("/usr/bin/git", ROOT, ROOT, None, &[ROOT]);
+    assert_eq!(policy.developer_dir.as_deref(), Some(Path::new(CLT)));
+    let policy = resolve(
+        "/usr/bin/git",
+        ROOT,
+        ROOT,
+        None,
+        &["/Applications/Xcode.app/Contents/Developer/usr/bin/git"],
+    );
+    assert!(!policy.exec.contains(&Path::new(ROOT).join("usr/bin/git")));
+}
+
+#[test]
+#[cfg(unix)]
+fn apple_shims_can_read_bundled_xcrun_library_without_an_xcrun_executable() {
+    const ROOT: &str = "/Applications/Xcode_26.6.app/Contents/Developer";
+    const BIN: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin";
+    const GIT: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/git";
+    const LIB: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/lib/libxcrun.dylib";
+    const BUILD: &str = "/Applications/Xcode_26.6.app/Contents/Developer/usr/bin/xcodebuild";
+    const SHARED: &str = "/Applications/Xcode_26.6.app/Contents/SharedFrameworks";
+    const SYSTEM: &str = "/Applications/Xcode_26.6.app/Contents/SystemFrameworks";
+    const PLUGINS: &str = "/Applications/Xcode_26.6.app/Contents/PlugIns";
+    const PLATFORMS: &str = "/Applications/Xcode_26.6.app/Contents/Developer/Platforms";
+    const TOOLCHAINS: &str = "/Applications/Xcode_26.6.app/Contents/Developer/Toolchains";
+    const INFO: &str = "/Applications/Xcode_26.6.app/Contents/Info.plist";
+    const VERSION: &str = "/Applications/Xcode_26.6.app/Contents/version.plist";
+    const LICENSE: &str = "/Applications/Xcode_26.6.app/Contents/Resources/LicenseInfo.plist";
+    const PREFS: &str = "/Library/Preferences/com.apple.dt.Xcode.plist";
+    const GIT_CONFIG: &str =
+        "/Applications/Xcode_26.6.app/Contents/Developer/usr/share/git-core/gitconfig";
+
+    struct Runtime;
+    impl Resolver for Runtime {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            [
+                ROOT,
+                BIN,
+                GIT,
+                LIB,
+                BUILD,
+                SHARED,
+                SYSTEM,
+                PLUGINS,
+                PLATFORMS,
+                TOOLCHAINS,
+                "/usr/bin/git",
+            ]
+            .contains(&path.to_str()?)
+            .then(|| path.to_owned())
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            path == Path::new(LIB)
+        }
+
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            [Path::new(GIT), Path::new(BUILD), Path::new("/usr/bin/git")].contains(&path)
+        }
+
+        fn read_link(&self, _: &Path) -> Option<PathBuf> {
+            Some(ROOT.into())
+        }
+    }
+
+    let resolved = Policy::resolve_for_os(
+        &PowerTable::default(),
+        "/usr/bin/git",
+        &context(),
+        &Runtime,
+        vec![],
+        Os::Macos,
+    )
+    .unwrap();
+    assert_eq!(resolved.developer_dir.as_deref(), Some(Path::new(ROOT)));
+    assert!(resolved.exec.contains(&PathBuf::from(GIT)));
+    assert!(resolved.exec.contains(&PathBuf::from(BUILD)));
+    assert!(resolved.exec.contains(&PathBuf::from("/bin/sh")));
+    assert!(resolved.exec.contains(&PathBuf::from("/bin/bash")));
+    assert!(resolved.read.contains(&PathBuf::from(SHARED)));
+    assert!(resolved.read.contains(&PathBuf::from(SYSTEM)));
+    assert!(resolved.read.contains(&PathBuf::from(PLUGINS)));
+    assert!(resolved.read.contains(&PathBuf::from(PLATFORMS)));
+    assert!(resolved.read.contains(&PathBuf::from(TOOLCHAINS)));
+    assert!(!resolved.exec.contains(&PathBuf::from(LIB)));
+    assert!(
+        !resolved
+            .read
+            .iter()
+            .any(|dir| Path::new(LIB).starts_with(dir))
+    );
+    let profile = profile(&resolved, None);
+    assert!(
+        profile
+            .params
+            .iter()
+            .any(|(name, path)| name.starts_with('C') && path == ROOT)
+    );
+    for path in [LIB, INFO, VERSION, LICENSE, PREFS, GIT_CONFIG] {
+        let (parameter, _) = profile
+            .params
+            .iter()
+            .find(|(parameter, value)| parameter.starts_with('F') && value == path)
+            .unwrap_or_else(|| panic!("missing literal read for {path}"));
+        assert!(profile.text.contains(&format!(
+            "(allow file-read* (literal (param \"{parameter}\")))"
+        )));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn apple_shim_grants_use_canonical_developer_paths() {
+    const ALIAS: &str = "/Applications/Xcode.app/Contents/Developer";
+    const ROOT: &str = "/Applications/Xcode_16.4.app/Contents/Developer";
+    const BIN: &str = "/Applications/Xcode_16.4.app/Contents/Developer/Tools/bin";
+    const TOOLCHAIN: &str = "/Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin";
+
+    struct Runtime;
+    impl Resolver for Runtime {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            let path = path.strip_prefix(ALIAS).map_or_else(
+                |_| path.to_owned(),
+                |relative| Path::new(ROOT).join(relative),
+            );
+            let root_bin = Path::new(ROOT).join("usr/bin");
+            if path == root_bin {
+                return Some(BIN.into());
+            }
+            if path == root_bin.join("git") || path == Path::new(BIN).join("git") {
+                return Some(Path::new(TOOLCHAIN).join("git"));
+            }
+            (path == Path::new(ROOT) || path == Path::new("/usr/bin/git")).then_some(path)
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            path == Path::new(TOOLCHAIN).join("git") || path == Path::new("/usr/bin/git")
+        }
+
+        fn read_link(&self, path: &Path) -> Option<PathBuf> {
+            assert_eq!(path, Path::new("/var/db/xcode_select_link"));
+            Some(ALIAS.into())
+        }
+    }
+
+    let resolved = Policy::resolve_for_os(
+        &PowerTable::default(),
+        "/usr/bin/git",
+        &context(),
+        &Runtime,
+        vec![],
+        Os::Macos,
+    )
+    .unwrap();
+    assert_eq!(resolved.developer_dir.as_deref(), Some(Path::new(ROOT)));
+    assert!(resolved.exec.contains(&Path::new(TOOLCHAIN).join("git")));
+    let seatbelt = profile(&resolved, None);
+    for path in [BIN, TOOLCHAIN] {
+        let (param, _) = seatbelt
+            .params
+            .iter()
+            .find(|(param, value)| param.starts_with('R') && value == path)
+            .unwrap_or_else(|| panic!("missing read grant for {path}"));
+        assert!(
+            seatbelt
+                .text
+                .contains(&format!("(allow file-read* (subpath (param \"{param}\")))"))
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_runtime_helpers_use_exact_exec_and_config_rules() {
+    const APP: &str = "/Applications/Selected.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3/Resources/Python.app/Contents/MacOS/Python";
+    const RESOURCES: &str = "/Applications/Selected.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3/Resources";
+    const PYTHON: &str = "/Applications/Selected.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3/bin/python3";
+    const CONFIG: &str = "/opt/homebrew/etc/openssl@4/openssl.cnf";
+    const OVERRIDE_PYTHON: &str = "/Applications/Alternate.app/Contents/Developer/usr/bin/python3";
+
+    struct Runtime(std::cell::Cell<usize>);
+    impl Resolver for Runtime {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            match path.to_str()? {
+                "/Applications/Selected.app/Contents/Developer/usr/bin/python3" => {
+                    Some(PYTHON.into())
+                }
+                "/usr/bin/python3"
+                | "/Applications/Selected.app/Contents/Developer"
+                | "/Applications/Selected.app/Contents/Developer/usr/bin"
+                | "/Applications/Alternate.app/Contents/Developer"
+                | "/Applications/Alternate.app/Contents/Developer/usr/bin"
+                | APP
+                | CONFIG
+                | OVERRIDE_PYTHON => Some(path.to_owned()),
+                _ => None,
+            }
+        }
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+        fn children(&self, path: &Path) -> Vec<PathBuf> {
+            if path == Path::new("/opt/homebrew/etc") {
+                vec![
+                    "/opt/homebrew/etc/openssl@4".into(),
+                    "/opt/homebrew/etc/unrelated".into(),
+                ]
+            } else if path == Path::new(RESOURCES) {
+                vec![Path::new(RESOURCES).join("Python.app")]
+            } else if path == Path::new(APP).parent().unwrap() {
+                vec![APP.into(), path.join("data-file")]
+            } else {
+                Vec::new()
+            }
+        }
+        fn is_file(&self, path: &Path) -> bool {
+            path.file_name() == Some(OsStr::new("openssl.cnf"))
+        }
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            [PYTHON, APP, OVERRIDE_PYTHON, "/usr/bin/python3"]
+                .iter()
+                .any(|tool| path == Path::new(tool))
+        }
+        fn read_link(&self, path: &Path) -> Option<PathBuf> {
+            assert_eq!(path, Path::new("/var/db/xcode_select_link"));
+            self.0.set(self.0.get() + 1);
+            Some("/Applications/Selected.app/Contents/Developer".into())
+        }
+    }
+    let runtime = Runtime(std::cell::Cell::new(0));
+    let mut ctx = context();
+    let resolved = Policy::resolve_for_os(
+        &PowerTable::default(),
+        "/usr/bin/python3",
+        &ctx,
+        &runtime,
+        vec![],
+        Os::Macos,
+    )
+    .unwrap();
+    assert_eq!(
+        resolved.exec,
+        [APP, PYTHON, "/usr/bin/python3"].map(PathBuf::from)
+    );
+    assert_eq!(resolved.read_files, [PathBuf::from(CONFIG)]);
+    assert!(
+        !resolved
+            .read
+            .contains(&Path::new(CONFIG).parent().unwrap().to_owned())
+    );
+    let seatbelt = profile(&resolved, None);
+    assert!(
+        seatbelt
+            .text
+            .contains("(allow file-read* (literal (param \"F0\")))")
+    );
+    assert!(seatbelt.params.contains(&("F0".into(), CONFIG.into())));
+    assert_eq!(runtime.0.get(), 1);
+
+    for developer_dir in [
+        "/Applications/Alternate.app",
+        "/Applications/Alternate.app/Contents/Developer",
+    ] {
+        ctx.developer_dir = Some(developer_dir.into());
+        let override_policy = Policy::resolve_for_os(
+            &PowerTable::default(),
+            "/usr/bin/python3",
+            &ctx,
+            &runtime,
+            vec![],
+            Os::Macos,
+        )
+        .unwrap();
+        assert_eq!(
+            override_policy.exec,
+            [OVERRIDE_PYTHON, "/usr/bin/python3"].map(PathBuf::from)
+        );
+        assert_eq!(
+            runtime.0.get(),
+            1,
+            "the override bypasses the selection link"
+        );
     }
 }
 
@@ -413,7 +996,7 @@ fn policy_resolves_paths_and_limits_implicit_install_reads() {
             "/sbin",
             "/state/part-tmp",
             "/users/local/input",
-            "/users/local/runtime",
+            "/users/local/runtime/bin",
             "/usr",
             "/work/project",
             "/work/project/out",
@@ -458,7 +1041,6 @@ fn policy_selects_the_macos_runtime_and_expands_bare_home() {
         result.read,
         [
             "/Library/Apple",
-            "/Library/Developer/CommandLineTools",
             "/Library/Preferences/Logging",
             "/System",
             "/bin",
@@ -481,6 +1063,7 @@ fn policy_selects_the_macos_runtime_and_expands_bare_home() {
         .map(PathBuf::from)
     );
     assert_eq!(result.write, [PathBuf::from("/state/part-tmp")]);
+    assert!(result.developer_dir.is_none());
     assert!(!result.proxy);
 }
 
@@ -631,11 +1214,14 @@ const PROFILE_PREFIX: &str = concat!(
 fn sample_policy(read: &str) -> Policy {
     Policy {
         read: vec![read.into()],
+        read_files: Vec::new(),
+        read_directories: Vec::new(),
         write: vec!["/write/out".into()],
         exec: vec!["/bin/runner".into()],
         hosts: Vec::new(),
         env: Vec::new(),
         proxy: false,
+        developer_dir: None,
     }
 }
 
@@ -769,7 +1355,7 @@ fn context_paths_must_be_rooted() {
     for select in [
         (|ctx: &mut Context| &mut ctx.home) as fn(&mut Context) -> &mut PathBuf,
         |ctx| &mut ctx.cwd,
-        |ctx| &mut ctx.plugin_dir,
+        |ctx| ctx.plugin_dir.as_mut().unwrap(),
         |ctx| &mut ctx.state_tmp,
     ] {
         let mut ctx = context();
@@ -874,9 +1460,10 @@ fn seatbelt_macos_smoke() {
     let ctx = Context {
         home: root.clone(),
         cwd: read.clone(),
-        plugin_dir: read.clone(),
+        plugin_dir: Some(read.clone()),
         state_tmp: temp,
         path: None,
+        developer_dir: None,
     };
     let launch = |program: &str, args: &[&OsStr], programs: &[&str]| {
         let table = PowerTable::canonical(

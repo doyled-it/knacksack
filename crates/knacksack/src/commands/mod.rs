@@ -15,6 +15,7 @@ mod cache;
 mod check;
 mod completions;
 mod doctor;
+mod exec;
 mod init;
 mod list;
 mod lock;
@@ -117,6 +118,7 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::SelfManagement(SelfCommand::Update { check }) => self_update::run(check, globals),
         Command::Cache(CacheCommand::Clean { dry_run }) => cache::run(globals, dry_run),
         Command::Completions { shell } => completions::run(globals, shell),
+        Command::Exec(args) => exec::run(args),
         Command::StyleDemo => style_demo(globals),
     }
 }

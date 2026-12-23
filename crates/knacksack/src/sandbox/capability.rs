@@ -24,6 +24,7 @@ impl Os {
 }
 
 /// Sandbox features available to the launcher.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Capability {
     /// Operating system family.
@@ -35,6 +36,7 @@ pub struct Capability {
 }
 
 /// Whether a kind of power is enforced.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
     /// The launcher can restrict this power.
@@ -46,6 +48,7 @@ pub enum Mode {
 /// Enforcement available for each kind of declared power.
 /// Landlock matches TCP ports, not hosts, so on Linux declared hosts are not enforced and file
 /// access leaves local unix sockets reachable.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Enforcement {
     /// Filesystem read and write enforcement.
@@ -64,6 +67,7 @@ pub struct Enforcement {
     pub fs_sockets_open: bool,
 }
 
+#[allow(dead_code)]
 impl Enforcement {
     /// Compute available enforcement from the platform and sandbox features.
     pub fn for_capability(capability: &Capability) -> Self {

@@ -407,9 +407,29 @@ pub(crate) enum Command {
         #[arg(value_enum, value_name = "SHELL")]
         shell: clap_complete::Shell,
     },
+    /// Start an executable part with its declared powers.
+    #[command(hide = true)]
+    Exec(ExecArgs),
     /// Show sample status and diagnostic output
     #[command(name = "__style-demo", hide = true)]
     StyleDemo,
+}
+
+#[derive(clap::Args)]
+#[command(group(ArgGroup::new("launch").args(["command_b64", "argv"]).required(true)))]
+pub(crate) struct ExecArgs {
+    #[arg(long)]
+    pub powers: String,
+    #[arg(long)]
+    pub part: String,
+    #[arg(long)]
+    pub blocking: bool,
+    #[arg(long)]
+    pub command_b64: Option<String>,
+    #[arg(long)]
+    pub plugin_dir: Option<std::path::PathBuf>,
+    #[arg(last = true, num_args = 1..)]
+    pub argv: Vec<std::ffi::OsString>,
 }
 
 #[derive(clap::Args)]

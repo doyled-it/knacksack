@@ -14,6 +14,8 @@ pub enum ExitCode {
     NotImplemented = 3,
     /// Reserved for a lockfile change that `--locked` would prevent.
     LockedWouldChange = 4,
+    /// The sandbox launcher could not start an executable part.
+    CannotExecute = 126,
 }
 
 impl Termination for ExitCode {
