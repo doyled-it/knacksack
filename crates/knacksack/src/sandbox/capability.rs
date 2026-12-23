@@ -24,6 +24,7 @@ impl Os {
 }
 
 /// Sandbox features available to the launcher.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Capability {
     /// Operating system family.
@@ -34,7 +35,38 @@ pub struct Capability {
     pub sandbox_exec: bool,
 }
 
+impl Capability {
+    /// Detect the sandbox support available to this process.
+    pub fn detect() -> Self {
+        #[cfg(target_os = "linux")]
+        let landlock_abi = {
+            use landlock::{ABI, RestrictSelf};
+
+            // With no flags or no_new_privs request, this only queries support.
+            RestrictSelf::default()
+                .no_new_privs(false)
+                .apply()
+                .ok()
+                .map(|status| ABI::from(status.landlock) as u8)
+                .filter(|&abi| abi > 0)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let landlock_abi = None;
+        #[cfg(target_os = "macos")]
+        let sandbox_exec = std::path::Path::new(super::seatbelt::SANDBOX_EXEC).is_file();
+        #[cfg(not(target_os = "macos"))]
+        let sandbox_exec = false;
+
+        Self {
+            os: Os::current(),
+            landlock_abi,
+            sandbox_exec,
+        }
+    }
+}
+
 /// Whether a kind of power is enforced.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
     /// The launcher can restrict this power.
@@ -46,6 +78,8 @@ pub enum Mode {
 /// Enforcement available for each kind of declared power.
 /// Landlock matches TCP ports, not hosts, so on Linux declared hosts are not enforced and file
 /// access leaves local unix sockets reachable.
+/// Linux limits which programs start directly. A part that can run code can start other programs.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Enforcement {
     /// Filesystem read and write enforcement.
@@ -62,8 +96,13 @@ pub struct Enforcement {
     pub udp_open: bool,
     /// Whether filesystem Unix sockets stay open under the platform's sandbox.
     pub fs_sockets_open: bool,
+    /// Whether the Linux filesystem rules leave truncation unrestricted.
+    pub truncate_open: bool,
+    /// Whether execution grants describe which programs can start directly.
+    pub exec_by_name_only: bool,
 }
 
+#[allow(dead_code)]
 impl Enforcement {
     /// Compute available enforcement from the platform and sandbox features.
     pub fn for_capability(capability: &Capability) -> Self {
@@ -86,6 +125,11 @@ impl Enforcement {
             net_when_none,
             udp_open: capability.os == Os::Linux,
             fs_sockets_open: capability.os == Os::Linux,
+            truncate_open: matches!(
+                (capability.os, capability.landlock_abi),
+                (Os::Linux, Some(1 | 2))
+            ),
+            exec_by_name_only: capability.os == Os::Linux,
         }
     }
 

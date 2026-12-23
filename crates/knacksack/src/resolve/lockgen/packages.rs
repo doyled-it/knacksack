@@ -5,6 +5,7 @@ use std::{
     fs::{self, File, ReadDir},
     io::Read,
     path::Path,
+    time::Instant,
 };
 
 use super::{LockError, LockInput, Mode};
@@ -64,7 +65,7 @@ pub(crate) fn store_path_package(
     let directory = source_directory(manifest_dir, &package.source, package.via.as_deref())
         .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
     let limits = Limits::default();
-    let entries = path_entries(&directory, limits, package.via.is_some())
+    let entries = path_entries(&directory, limits, package.via.is_some(), None)
         .map_err(|diagnostic| path_policy_error(&package.name, diagnostic))?;
     store
         .add_tree(&entries, &package.checksum, NamePolicy::Host, limits)
@@ -616,7 +617,7 @@ fn read_path_entries(
     let relative = path_source(source).expect("path package");
     let directory = source_directory(base, source, via)
         .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
-    path_entries(&directory, Limits::default(), via.is_some())
+    path_entries(&directory, Limits::default(), via.is_some(), None)
         .map_err(|diagnostic| path_policy_error(name, diagnostic))
 }
 
@@ -640,26 +641,48 @@ fn path_policy_error(name: &str, mut diagnostic: Diagnostic) -> LockError {
     LockError::Root(diagnostic)
 }
 
+/// Read a tree within the package limits and a caller's diagnostic deadline.
+pub(crate) fn read_path_entries_until(
+    directory: &Path,
+    deadline: Instant,
+) -> Result<Vec<Entry>, Diagnostic> {
+    path_entries(directory, Limits::default(), false, Some(deadline))
+}
+
 fn path_entries(
     directory: &Path,
     limits: Limits,
     refuse_symlinks: bool,
+    deadline: Option<Instant>,
 ) -> Result<Vec<Entry>, Diagnostic> {
     let io_error = |err: std::io::Error| Diagnostic::new(err.to_string(), ExitCode::Failure);
     let mut directories: Vec<(String, ReadDir)> =
         vec![(String::new(), fs::read_dir(directory).map_err(io_error)?)];
     let mut entries = Vec::new();
+    let mut visited = 0;
     let mut total = 0;
     while let Some((prefix, children)) = directories.last_mut() {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(Diagnostic::problem("the tree read exceeded its time limit"));
+        }
         let Some(child) = children.next() else {
             directories.pop();
             continue;
         };
         let child = child.map_err(io_error)?;
+        if deadline.is_some() {
+            visited += 1;
+            if visited > limits.max_entries {
+                return Err(Diagnostic::problem(format!(
+                    "the tree exceeds the limit of {} entries",
+                    limits.max_entries
+                )));
+            }
+        }
         let name = child.file_name().into_string().map_err(|name| {
             Diagnostic::new(format!("non-UTF-8 name {name:?}"), ExitCode::Failure)
         })?;
-        if name == ".git" || (prefix.is_empty() && name == "ks.lock") {
+        if name == ".git" || (deadline.is_none() && prefix.is_empty() && name == "ks.lock") {
             continue;
         }
         let path = format!("{prefix}{name}");

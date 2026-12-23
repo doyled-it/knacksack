@@ -58,6 +58,36 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
             ),
         ));
     }
+    update_installed(&exe, check, globals)
+}
+
+#[cfg(unix)]
+fn refresh_launcher(exe: &Path, globals: &Globals) {
+    use crate::{
+        agents::{
+            AdapterError,
+            state::{StateEnv, state_dir},
+        },
+        sandbox::generation::{Launcher, launcher_recorded},
+    };
+    let refresh = || -> Result<(), AdapterError> {
+        let state = state_dir(&StateEnv::from_process())?;
+        if launcher_recorded(&state)? {
+            Launcher::inspect(&state, exe)?.refresh()?;
+        }
+        Ok(())
+    };
+    if let Err(error) = refresh() {
+        let warning =
+            Diagnostic::warning("updated knacksack but could not refresh the sandbox launcher")
+                .cause(error.to_string())
+                .help("check the launcher directory and its permissions, then run ks sync");
+        let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+        let _ = warning.render(&mut AutoStream::new(io::stderr().lock(), colour), &theme);
+    }
+}
+
+fn update_installed(exe: &Path, check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
     let dir = exe.parent().ok_or_else(|| {
         failure(
             "could not locate the install directory",
@@ -65,7 +95,7 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
             MANUAL,
         )
     })?;
-    let manager = match install::kind_from_environment(&exe) {
+    let manager = match install::kind_from_environment(exe) {
         InstallKind::Cargo => Some(("Cargo", "cargo install knacksack --force")),
         InstallKind::Homebrew => Some(("Homebrew", "brew upgrade knacksack")),
         InstallKind::Standalone => None,
@@ -93,7 +123,7 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
         .map_err(|err| release_failure("could not check for a knacksack update", err.as_ref()))?;
     if !release::is_newer(&current, &latest) {
         if !check {
-            if Stage::exists(dir) && staging(&exe)?.restored {
+            if Stage::exists(dir) && staging(exe)?.restored {
                 return Ok(Outcome::new(
                     "recovered",
                     Some(&latest),
@@ -102,7 +132,7 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
                 ));
             }
             #[cfg(windows)]
-            install::clean_old_if_idle(&exe);
+            install::clean_old_if_idle(exe);
         }
         return Ok(Outcome::new(
             "up_to_date",
@@ -118,7 +148,9 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
         ));
     }
 
-    install_latest(&exe, &release, &latest)?;
+    install_latest(exe, &release, &latest)?;
+    #[cfg(unix)]
+    refresh_launcher(exe, globals);
     Ok(Outcome::new(
         "updated",
         Some(&latest),

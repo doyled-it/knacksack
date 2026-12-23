@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::{
     agents::{
         AdapterError, Agent, DesiredPackage,
-        build::{self, BuildError, BuildSpec, FinishCtx, NoRewrite},
+        build::{self, BuildError, BuildSpec, CommandRewrite, FinishCtx, NoRewrite},
         parts::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES, View, component_path},
     },
     checksum::{Checksum, Domain, checksum, entries_from_dir},
@@ -22,12 +22,17 @@ pub(super) fn directory_checksum(path: &Path) -> Result<Checksum, AdapterError> 
     checksum(Domain::Tree, &entries).map_err(|error| AdapterError::io(path, error))
 }
 
-pub(super) fn build(package: &DesiredPackage, dest: &Path) -> Result<Checksum, AdapterError> {
+pub(super) fn build(
+    package: &DesiredPackage,
+    dest: &Path,
+    codex_root: Option<&Path>,
+) -> Result<Checksum, AdapterError> {
     if directory_checksum(&package.tree)? != package.checksum {
         return Err(AdapterError::Conflict {
             message: format!("store checksum changed for {:?}", package.name),
         });
     }
+    let rewrite = package.sandbox.rewrite(Agent::Codex, codex_root);
     let built = build::build_plugin(
         &BuildSpec {
             name: &package.name,
@@ -36,7 +41,9 @@ pub(super) fn build(package: &DesiredPackage, dest: &Path) -> Result<Checksum, A
             kind: package.kind,
             tree: &package.tree,
             without: &package.without,
-            rewrite: &NoRewrite,
+            rewrite: rewrite
+                .as_ref()
+                .map_or(&NoRewrite as &dyn CommandRewrite, |rewrite| rewrite),
             finish: &finish,
         },
         dest,
@@ -44,6 +51,30 @@ pub(super) fn build(package: &DesiredPackage, dest: &Path) -> Result<Checksum, A
     .map_err(|error| AdapterError::io(dest, error))?;
     package.check_built_parts(&built.parts, Agent::Codex)?;
     Ok(built.generated_checksum)
+}
+
+pub(super) fn cache_version(package: &DesiredPackage) -> Result<String, AdapterError> {
+    if let Some(version) = &package.version {
+        return Ok(version.to_string());
+    }
+    let version = View::new(&package.tree)
+        .read_json(MANIFESTS[1])
+        .map_err(|error| AdapterError::invalid_package(&package.name, error))?
+        .and_then(|manifest| manifest.get("version")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "local".into());
+    // Codex PluginStore uses the manifest version or "local" as a path segment.
+    if version.is_empty()
+        || matches!(version.as_str(), "." | "..")
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
+    {
+        return Err(AdapterError::invalid_package(
+            &package.name,
+            "invalid Codex cache version",
+        ));
+    }
+    Ok(version)
 }
 
 fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
@@ -255,6 +286,7 @@ mod tests {
                 .unwrap();
             }
             let package = DesiredPackage {
+                sandbox: Default::default(),
                 name: "demo".into(),
                 version: None,
                 source: crate::source::SourceId::path("tree").unwrap(),
@@ -266,7 +298,7 @@ mod tests {
                 approvals: vec![],
             };
             let dest = scratch.path().join("generated");
-            build(&package, &dest).unwrap();
+            build(&package, &dest, None).unwrap();
             let generated = View::new(&dest).read_json(path).unwrap().unwrap();
             assert!(parts::parse(&dest).unwrap().modules.is_empty());
             assert_eq!(
@@ -312,6 +344,7 @@ mod tests {
             fs::write(file, content).unwrap();
         }
         let package = DesiredPackage {
+            sandbox: Default::default(),
             name: "demo".into(),
             version: None,
             source: crate::source::SourceId::path("tree").unwrap(),
@@ -325,7 +358,7 @@ mod tests {
         assert_eq!(package.parts.hooks.len(), 2);
         assert_eq!(package.parts.lsp.len(), 1);
         let dest = scratch.path().join("generated");
-        build(&package, &dest).unwrap();
+        build(&package, &dest, None).unwrap();
         let generated = parts::parse(&dest).unwrap();
         assert_eq!(generated.for_agent(Agent::Codex).count(), 1);
         assert!(dest.join("skills/fixture/SKILL.md").is_file());

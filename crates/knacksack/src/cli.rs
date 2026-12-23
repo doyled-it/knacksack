@@ -21,6 +21,7 @@ pub struct Globals {
     pub verbose: u8,
     pub json: bool,
     pub locked: bool,
+    pub no_sandbox: bool,
     pub global: bool,
     pub color: ColorChoice,
 }
@@ -52,6 +53,10 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) locked: bool,
 
+    /// Generate plugin copies without sandbox wrappers during sync and install.
+    #[arg(long, global = true)]
+    pub(crate) no_sandbox: bool,
+
     /// Control when to use color.
     #[arg(long, global = true, value_enum, default_value = "auto")]
     pub(crate) color: ColorChoice,
@@ -67,6 +72,7 @@ impl Cli {
             verbose: self.verbose,
             json: self.json,
             locked: self.locked,
+            no_sandbox: self.no_sandbox,
             global: self.global,
             color: self.color,
         }
@@ -78,6 +84,22 @@ impl Cli {
             return Err(command.error(
                 ErrorKind::ArgumentConflict,
                 "the argument '--quiet' cannot be used with '--verbose'",
+            ));
+        }
+        if self.no_sandbox
+            && !matches!(
+                self.command,
+                Command::Add(_)
+                    | Command::Adopt(_)
+                    | Command::Remove { .. }
+                    | Command::Sync { .. }
+                    | Command::Update { .. }
+                    | Command::Doctor { fix: true, .. }
+            )
+        {
+            return Err(command.error(
+                ErrorKind::ArgumentConflict,
+                "--no-sandbox is only available on add, adopt, remove, sync, update and doctor --fix",
             ));
         }
         if let Command::Add(args) = &self.command
@@ -407,9 +429,31 @@ pub(crate) enum Command {
         #[arg(value_enum, value_name = "SHELL")]
         shell: clap_complete::Shell,
     },
+    /// Start an executable part with its declared powers.
+    #[command(hide = true)]
+    Exec(ExecArgs),
     /// Show sample status and diagnostic output
     #[command(name = "__style-demo", hide = true)]
     StyleDemo,
+}
+
+#[derive(clap::Args)]
+#[command(group(ArgGroup::new("launch").args(["command_b64", "argv"]).required(true)))]
+pub(crate) struct ExecArgs {
+    #[arg(long)]
+    pub powers: String,
+    #[arg(long)]
+    pub part: String,
+    #[arg(long)]
+    pub blocking: bool,
+    #[arg(long)]
+    pub command_b64: Option<String>,
+    #[arg(long, requires = "command_b64")]
+    pub expand_agent_tokens: bool,
+    #[arg(long)]
+    pub plugin_dir: Option<std::path::PathBuf>,
+    #[arg(last = true, num_args = 1..)]
+    pub argv: Vec<std::ffi::OsString>,
 }
 
 #[derive(clap::Args)]

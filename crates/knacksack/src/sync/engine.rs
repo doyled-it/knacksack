@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     time::{Duration, Instant},
@@ -26,6 +26,7 @@ use crate::{
         recheck::{Phase, Recheck, Target, merge_warnings},
         warning_diagnostic,
     },
+    sandbox::generation::{Generation, LaunchProbe, Launcher, NotProbed, SandboxMode},
     store::Store,
 };
 
@@ -45,6 +46,8 @@ pub type DiffObserver<'a> = &'a dyn Fn(&[String]);
 thread_local! {
     pub(super) static STOP_AFTER_MANIFEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+pub use crate::sandbox::generation::SandboxProbe;
 
 /// Inputs selected by the caller.
 #[derive(Default)]
@@ -73,6 +76,14 @@ pub struct Request<'a> {
     pub verbose: bool,
     /// Include raw hook IDs in structured recovery warnings.
     pub raw_hook_ids: bool,
+    /// Rebuild generated copies with declared commands unwrapped.
+    pub no_sandbox: bool,
+    /// Override the default sandbox launch probe.
+    pub sandbox_probe: Option<&'a dyn SandboxProbe>,
+    #[cfg(test)]
+    pub(crate) launcher_exe: Option<&'a Path>,
+    #[cfg(test)]
+    pub(crate) sandbox_capability: Option<crate::sandbox::capability::Capability>,
 }
 
 /// The result of planning or syncing a single agent.
@@ -109,6 +120,7 @@ pub struct Report {
     pub absent_agents: Vec<&'static str>,
     /// Executable parts that require confirmation on this invocation.
     pub needed: Vec<Needed>,
+    pub(crate) sandbox: Vec<serde_json::Value>,
     /// A trust decision preventing all installation changes.
     pub blocked: Option<Diagnostic>,
     /// Prospective update changes in display order.
@@ -154,7 +166,232 @@ struct ApplyInput<'a> {
     verbose: bool,
 }
 
+struct SandboxSetup<'a> {
+    mode: SandboxMode,
+    state: &'a Path,
+    launcher: Option<Launcher>,
+    probe_failure: Option<Option<String>>,
+    #[cfg(test)]
+    executable: Option<&'a Path>,
+}
+
+impl SandboxSetup<'_> {
+    fn launcher(&mut self) -> Result<Launcher, AdapterError> {
+        if let Some(launcher) = &self.launcher {
+            return Ok(launcher.clone());
+        }
+        #[cfg(test)]
+        let supplied = self.executable;
+        #[cfg(not(test))]
+        let supplied: Option<&Path> = None;
+        let executable = match supplied {
+            Some(path) => path.to_owned(),
+            None => std::env::current_exe().map_err(|error| AdapterError::io(self.state, error))?,
+        };
+        let launcher = Launcher::inspect(self.state, &executable)?;
+        self.launcher = Some(launcher.clone());
+        Ok(launcher)
+    }
+
+    fn refresh(&self, repair_only: bool) -> Result<(), AdapterError> {
+        self.launcher.as_ref().map_or(Ok(()), |launcher| {
+            if repair_only {
+                launcher.repair_missing()
+            } else {
+                launcher.refresh()
+            }
+        })
+    }
+
+    fn probe(&mut self, env: &AgentEnv, supplied: Option<&dyn SandboxProbe>) -> Option<&str> {
+        let failure = self.probe_failure.get_or_insert_with(|| {
+            if let Some(probe) = supplied {
+                return probe.failure();
+            }
+            let launcher = self.launcher.as_ref().expect("configured wrapper");
+            LaunchProbe::staged(launcher, env).failure()
+        });
+        failure.as_deref()
+    }
+
+    fn fall_back(wanted: &mut Desired, owned: &Owned) {
+        for package in &mut wanted.packages {
+            let Some(launcher) = package.sandbox.launcher.as_mut() else {
+                continue;
+            };
+            let mut without = package.without.clone();
+            without.sort();
+            without.dedup();
+            if let Some(previous) =
+                owned
+                    .iter()
+                    .flat_map(|owner| &owner.packages)
+                    .find(|previous| {
+                        previous.name == package.name
+                            && previous.version == package.version
+                            && previous.source == package.source
+                            && previous.store_checksum == package.checksum
+                            && previous.without == without
+                            && previous.launcher.is_some()
+                    })
+            {
+                launcher.link = previous.launcher.clone().expect("wrapped package");
+                package.sandbox.retained_fingerprint = Some(previous.fingerprint.clone());
+            } else {
+                package.sandbox = Generation {
+                    mode: SandboxMode::Off,
+                    ..Generation::default()
+                };
+            }
+        }
+    }
+
+    fn configure(
+        &mut self,
+        desired: &mut Desired,
+        agent: Agent,
+        scope: &ScopeId,
+        light: Option<&Stamp>,
+    ) -> Result<(), AdapterError> {
+        for package in &mut desired.packages {
+            package.sandbox = match self.mode {
+                SandboxMode::None => Generation::default(),
+                SandboxMode::Off | SandboxMode::Enforced => {
+                    let tables = match light {
+                        Some(_) => BTreeMap::new(),
+                        None => desired::sandbox_tables(package, agent, scope.root().is_some())?,
+                    };
+                    let wrap = light.map_or(!tables.is_empty(), |stamp| {
+                        stamp
+                            .sandbox_packages
+                            .get(agent.as_str())
+                            .is_some_and(|names| names.contains(&package.name))
+                    });
+                    if wrap && self.mode == SandboxMode::Enforced {
+                        Generation {
+                            mode: self.mode,
+                            launcher: Some(self.launcher()?),
+                            tables,
+                            ..Generation::default()
+                        }
+                    } else if wrap {
+                        Generation {
+                            mode: SandboxMode::Off,
+                            ..Generation::default()
+                        }
+                    } else {
+                        Generation::default()
+                    }
+                }
+            };
+        }
+        Ok(())
+    }
+
+    fn current_before_wrapping_change(
+        adapter: &dyn Adapter,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+        owned: &Owned,
+    ) -> bool {
+        let Some(owner) = owned else {
+            return false;
+        };
+        let mut previous = desired.clone();
+        let mut changed = false;
+        for package in &mut previous.packages {
+            if let Some(old) = owner
+                .packages
+                .iter()
+                .find(|old| old.changes_wrapping(package))
+            {
+                let mut without = package.without.clone();
+                without.sort();
+                without.dedup();
+                if old.version != package.version || old.without != without {
+                    return false;
+                }
+                package.sandbox.retained_fingerprint = Some(old.fingerprint.clone());
+                changed = true;
+            }
+        }
+        changed
+            && adapter
+                .current_installation(env, scope, &previous)
+                .is_ok_and(|current| current == Current::Yes)
+    }
+}
+
 impl Engine<'_> {
+    fn legacy_sandbox_report(
+        &self,
+        lock: &Lock,
+        store: &Store,
+        stamp: &Stamp,
+        adapters: &[&dyn Adapter],
+        capability: crate::sandbox::capability::Capability,
+    ) -> Vec<serde_json::Value> {
+        use crate::{
+            agents::{PartId, build},
+            executable::{EntryFiles, approval_parts, executable_parts},
+            lock::{Approval, approval_manifest},
+            sandbox::part::{Launch, state},
+        };
+
+        let scope = &self.session.scope;
+        let inspector =
+            crate::sandbox::part::ScopeStatus::read(&self.env.state_dir, scope, Some(stamp));
+        let mut rows = Vec::new();
+        for adapter in adapters {
+            let agent = adapter.agent();
+            for package in lock.packages.iter().filter(|package| {
+                desired::targets(package, agent) && !stamp.is_skipped(agent, &package.name)
+            }) {
+                let Some(entries) = store.verified_entries(&package.checksum).ok().or_else(|| {
+                    lockgen::verified_path_entries(self.session.manifest_dir(), package)
+                }) else {
+                    continue;
+                };
+                let (Ok(parts), Ok(manifest)) = (
+                    executable_parts(&entries, &EntryFiles::new(&entries)),
+                    approval_manifest(&entries),
+                ) else {
+                    continue;
+                };
+                let Some(kind) = stamp
+                    .kinds
+                    .get(package.source.as_str())
+                    .and_then(|revisions| revisions.get(&package.checksum.to_string()))
+                else {
+                    continue;
+                };
+                for part in approval_parts(&parts).filter(|part| {
+                    inspector.runs(package, part, agent)
+                        && build::part_survives_wrapping(*kind, part.source)
+                        && !package
+                            .without
+                            .iter()
+                            .any(|selector| PartId::from(*part).excluded_by(selector))
+                }) {
+                    let (_, powers) = Approval::for_part(part, &manifest);
+                    let table = powers.map(crate::manifest::Powers::table);
+                    let sandbox = state(
+                        capability,
+                        inspector.run(package, agent),
+                        Launch::for_part(part, agent),
+                        table.as_ref(),
+                    );
+                    rows.push(serde_json::json!({
+                        "package": package.name, "agent": agent.as_str(),
+                        "kind": part.kind.as_str(), "id": part.id, "sandbox": sandbox,
+                    }));
+                }
+            }
+        }
+        rows
+    }
+
     /// Audit current installations or resolve and reconcile the selected scope.
     pub fn sync(
         &self,
@@ -237,6 +474,17 @@ impl Engine<'_> {
         crate::progress::phase("Checking agents", None);
         let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
+        let capability = crate::sandbox::capability::Capability::detect();
+        #[cfg(test)]
+        let capability = request.sandbox_capability.unwrap_or(capability);
+        let mut sandbox = SandboxSetup {
+            mode: SandboxMode::select(request.no_sandbox, &NotProbed),
+            state: &self.env.state_dir,
+            launcher: None,
+            probe_failure: None,
+            #[cfg(test)]
+            executable: request.launcher_exe,
+        };
         let stamped = existing
             .as_ref()
             .zip(lock_bytes.as_deref())
@@ -249,12 +497,22 @@ impl Engine<'_> {
             && !edited
             && matches!(request.operation, Operation::Sync)
             && let (Some(lock), Some(stamp)) = (&existing, &stamped)
+            && stamp.sandbox_mode == sandbox.mode
         {
             let packages = desired::prepare(lock, &store, desired::Mode::Light(&stamp.kinds))
                 .map_err(adapter_error)?;
             let mut current = true;
             for adapter in &agents {
-                let desired = desired::for_agent(lock, &packages, adapter.agent(), &stamp.skipped)
+                let mut desired =
+                    desired::for_agent(lock, &packages, adapter.agent(), &stamp.skipped)
+                        .map_err(adapter_error)?;
+                sandbox
+                    .configure(
+                        &mut desired,
+                        adapter.agent(),
+                        &self.session.scope,
+                        Some(stamp),
+                    )
                     .map_err(adapter_error)?;
                 current &= adapter
                     .current(self.env, &self.session.scope, &desired)
@@ -265,8 +523,29 @@ impl Engine<'_> {
                     && self.session.grant_evidence_path().exists())
                 && !(request.trust && self.has_revoked_grants(&agents)?)
             {
+                sandbox.refresh(false).map_err(adapter_error)?;
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
+                report.sandbox = if let Some(inputs) = &stamp.sandbox_inputs
+                    && agents
+                        .iter()
+                        .all(|adapter| stamp.sandbox_agents.contains(adapter.agent().as_str()))
+                {
+                    inputs
+                        .iter()
+                        .filter(|input| {
+                            input.launch != crate::sandbox::part::Launch::NotRun
+                                && agents
+                                    .iter()
+                                    .any(|adapter| adapter.agent().as_str() == input.agent)
+                        })
+                        .map(|input| input.render(capability))
+                        .collect()
+                } else if request.raw_hook_ids {
+                    self.legacy_sandbox_report(lock, &store, stamp, &agents, capability)
+                } else {
+                    Vec::new()
+                };
                 return Ok(report);
             }
         }
@@ -525,7 +804,7 @@ impl Engine<'_> {
         let mut trees = diff::Trees::new(&store, &work_store);
         let mut lock = lock;
         let mut accepted: Option<Vec<Needed>> = None;
-        let (mut report, planned, prepared, skipped, targets) = loop {
+        let (mut report, planned, prepared, skipped, targets, sandbox_inputs) = loop {
             crate::progress::phase("Preparing packages", Some(lock.packages.len()));
             let mode = desired::Mode::Preview;
             let prepared = lock
@@ -547,6 +826,8 @@ impl Engine<'_> {
             report.absent_agents = absent.clone();
             report.warnings.clone_from(&warnings);
             let mut planned = Vec::new();
+            let mut sandbox_status = Vec::new();
+            sandbox.launcher = None;
             let mut trees_to_verify = BTreeSet::new();
             let mut installing = BTreeSet::new();
             let mut installations_current = true;
@@ -556,6 +837,9 @@ impl Engine<'_> {
                 let mut wanted = desired::for_agent(&report.lock, &prepared, agent, &skipped)
                     .map_err(adapter_error)?;
                 wanted.repair = request.repair;
+                sandbox
+                    .configure(&mut wanted, agent, &self.session.scope, None)
+                    .map_err(adapter_error)?;
                 let owned = match adapter.owned(self.env, &self.session.scope) {
                     Ok(owned) => owned,
                     Err(error) => {
@@ -641,12 +925,48 @@ impl Engine<'_> {
                     }
                 }
                 match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
-                    Ok(plan) => {
-                        let current = (plan.is_empty() && !request.dry_run).then(|| {
+                    Ok(mut plan) => {
+                        let mut current = (plan.is_empty() && !request.dry_run).then(|| {
                             adapter.current_installation(self.env, &self.session.scope, &wanted)
                         });
+                        if !request.dry_run
+                            && wanted
+                                .packages
+                                .iter()
+                                .any(|package| package.sandbox.launcher.is_some())
+                            && (wanted.repair
+                                || !plan.is_empty()
+                                || matches!(current, Some(Ok(Current::No(_)))))
+                            && sandbox.probe(self.env, request.sandbox_probe).is_some()
+                        {
+                            SandboxSetup::fall_back(&mut wanted, &owned);
+                            plan = match adapter.plan(
+                                &self.session.scope,
+                                &wanted,
+                                &owned,
+                                &detection,
+                            ) {
+                                Ok(plan) => plan,
+                                Err(error) => {
+                                    report.failed.push(adapter_error(error));
+                                    continue;
+                                }
+                            };
+                            current = plan.is_empty().then(|| {
+                                adapter.current_installation(self.env, &self.session.scope, &wanted)
+                            });
+                        }
                         let repairing = matches!(current, Some(Ok(Current::No(_))));
-                        installations_current &= matches!(current, Some(Ok(Current::Yes)));
+                        installations_current &= matches!(current, Some(Ok(Current::Yes)))
+                            || (!request.dry_run
+                                && !request.repair
+                                && SandboxSetup::current_before_wrapping_change(
+                                    adapter,
+                                    self.env,
+                                    &self.session.scope,
+                                    &wanted,
+                                    &owned,
+                                ));
                         if repairing || !plan.is_empty() {
                             // Building a generation can reuse trees of packages that
                             // do not need another registry check.
@@ -672,13 +992,20 @@ impl Engine<'_> {
                                 materialising.insert(package.name.clone());
                             }
                         }
-                        let missing_grants = trust::reviewable_missing_grants(
+                        let mut missing_grants = trust::reviewable_missing_grants(
                             adapter,
                             self.env,
                             &self.session.scope,
                             &owned,
                             request.trust,
                         )?;
+                        if let (Some(hooks), Some(owner)) = (adapter.hook_trust(), &owned) {
+                            missing_grants.extend(
+                                hooks
+                                    .wrapping_grants(self.env, &self.session.scope, owner, &wanted)
+                                    .map_err(adapter_error)?,
+                            );
+                        }
                         trees_to_verify.extend(
                             missing_grants
                                 .iter()
@@ -690,7 +1017,7 @@ impl Engine<'_> {
                                 })
                                 .map(|(_, checksum)| checksum.clone()),
                         );
-                        trust::prepare(
+                        sandbox_status.extend(trust::prepare(
                             &self.session.scope,
                             &mut wanted,
                             agent,
@@ -702,13 +1029,33 @@ impl Engine<'_> {
                             &local,
                             &evidence,
                             &mut report.needed,
-                        )?;
+                        )?);
                         planned.push((adapter, wanted, owned, plan));
                     }
                     Err(error) => report.failed.push(adapter_error(error)),
                 }
             }
+            if let Some(Some(reason)) = &sandbox.probe_failure {
+                for status in &mut sandbox_status {
+                    status.mark_probe_failed();
+                }
+                for part in &mut report.needed {
+                    part.mark_sandbox_probe_failed();
+                }
+                report.warnings.push(
+                    Diagnostic::warning("sandboxing is off for new or changed commands in this run")
+                        .cause(crate::output::sanitize::text(reason).into_owned())
+                        .help(format!(
+                            "{} from an environment that can start the sandbox. Existing wrapped commands may fail to start in this environment",
+                            retry(&self.session.scope)
+                        )),
+                );
+            }
 
+            report.sandbox = sandbox_status
+                .iter()
+                .map(|status| status.render(capability))
+                .collect();
             let targets: Vec<_> = report
                 .lock
                 .packages
@@ -876,6 +1223,7 @@ impl Engine<'_> {
                                 &report.needed,
                                 self.session.scope.root().is_none(),
                                 request.verbose || request.raw_hook_ids,
+                                request.no_sandbox,
                             ));
                             return Ok(report);
                         }
@@ -976,7 +1324,7 @@ impl Engine<'_> {
                 &installing,
                 request.verbose,
             ));
-            break (report, planned, prepared, skipped, targets);
+            break (report, planned, prepared, skipped, targets, sandbox_status);
         };
         let bytes = if request.dry_run {
             lock_bytes
@@ -985,6 +1333,9 @@ impl Engine<'_> {
                 &mut report.warnings,
                 recheck.check(Phase::BeforeApply, &targets)?,
             );
+            if !matches!(sandbox.probe_failure, Some(Some(_))) {
+                sandbox.refresh(request.repair).map_err(adapter_error)?;
+            }
             let written =
                 self.write_scope(&manifest_bytes, edited, &report.lock, changed, reviewed)?;
             report.manifest_written = edited;
@@ -1009,7 +1360,24 @@ impl Engine<'_> {
         if !request.dry_run && !planned.is_empty() {
             crate::progress::phase("Applying", Some(planned.len()));
         }
+        let mut sandbox_packages = stamped
+            .as_ref()
+            .filter(|stamp| stamp.sandbox_mode == sandbox.mode)
+            .map(|stamp| stamp.sandbox_packages.clone())
+            .unwrap_or_default();
+        if report.lock != *previous {
+            sandbox_packages.clear();
+        }
         for (adapter, wanted, owned, plan) in planned {
+            sandbox_packages.insert(
+                adapter.agent().as_str().to_owned(),
+                wanted
+                    .packages
+                    .iter()
+                    .filter(|package| package.sandbox.mode != SandboxMode::None)
+                    .map(|package| package.name.clone())
+                    .collect(),
+            );
             if !request.dry_run {
                 crate::progress::step(adapter.agent().as_str());
             }
@@ -1076,6 +1444,15 @@ impl Engine<'_> {
                 desired::kinds(&prepared),
             )
             .with_skips(skipped)
+            .with_sandbox(
+                sandbox.mode,
+                sandbox_packages,
+                sandbox_inputs,
+                agents
+                    .iter()
+                    .map(|adapter| adapter.agent().as_str().into())
+                    .collect(),
+            )
             .write(self.stamp)
             .map_err(adapter_error)?;
         }
@@ -1508,6 +1885,7 @@ impl Report {
             notes,
             absent_agents: Vec::new(),
             needed: Vec::new(),
+            sandbox: Vec::new(),
             blocked: None,
             diff: Vec::new(),
             updated: 0,
@@ -1567,8 +1945,7 @@ fn same_tree(package: &LockedPackage, target: &Target) -> bool {
 fn owned_matches(owned: &Owned, package: &LockedPackage) -> bool {
     owned.as_ref().is_some_and(|owner| {
         owner.pending.is_none()
-            && owner.ks_version == env!("CARGO_PKG_VERSION")
-            && owner.generator_version == crate::agents::marker::GENERATOR_VERSION
+            && owner.uses_current_generator()
             && !owner
                 .failures
                 .iter()

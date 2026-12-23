@@ -57,6 +57,9 @@ mod sandbox;
 pub mod scope;
 pub mod store;
 pub mod sync;
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod test_support;
 
 /// List the visible leaf commands as space-separated paths.
 pub fn command_paths() -> Vec<String> {

@@ -245,6 +245,7 @@ fn admission_requires_a_terminal_and_regular_human_output() {
         json: false,
         locked: false,
         global: false,
+        no_sandbox: false,
         color: crate::output::colour::ColorChoice::Auto,
     };
     let env = EnvView::default();
@@ -269,6 +270,7 @@ fn dumb_terminal_and_no_color_select_append_mode() {
         json: false,
         locked: false,
         global: false,
+        no_sandbox: false,
         color: crate::output::colour::ColorChoice::Auto,
     };
     let dumb = EnvView {

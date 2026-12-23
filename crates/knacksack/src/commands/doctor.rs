@@ -32,12 +32,14 @@ pub(super) fn run(globals: &Globals, fix: bool, offline: bool, yes: bool) -> Exi
             &result.scoped,
             &result.machine,
             result.outside_project,
+            &result.sandbox_status,
         ),
         Err(error) => render::print(
             globals,
             &[Finding::failure("doctor_failed", None, error)],
             &[],
             false,
+            &[],
         ),
     }
 }
@@ -52,6 +54,7 @@ struct ResultSet {
     scoped: Vec<Finding>,
     machine: Vec<Finding>,
     outside_project: bool,
+    sandbox_status: Vec<serde_json::Value>,
 }
 
 #[derive(Default)]
@@ -164,9 +167,19 @@ fn check(
     scoped.findings.extend(input_failure);
     if fix
         && let Some(session) = &session
-        && !scoped.repair.is_empty()
+        && (scoped.repair_launcher || !scoped.repair.is_empty())
     {
-        if !globals.quiet && !globals.json {
+        let mut failures = Vec::new();
+        if scoped.repair_launcher
+            && let Err(error) = crate::doctor::repair_launcher(doctor, session)
+        {
+            failures.push(Finding::failure(
+                "sandbox_launcher_repair_failed",
+                Some(&session.scope),
+                error,
+            ));
+        }
+        if !scoped.repair.is_empty() && !globals.quiet && !globals.json {
             crate::progress::end();
             render::repair(&format!(
                 "Repairing managed installations in {}",
@@ -176,7 +189,23 @@ fn check(
                 )
             ));
         }
-        let failures = repair(globals, env, cache, session, &scoped.repair, offline);
+        if !scoped.repair.is_empty() {
+            let no_sandbox = globals.no_sandbox
+                || inputs.stamp.as_ref().is_some_and(|stamp| {
+                    stamp.sandbox_mode == crate::sandbox::generation::SandboxMode::Off
+                });
+            failures.extend(repair(
+                &Globals {
+                    no_sandbox,
+                    ..*globals
+                },
+                env,
+                cache,
+                session,
+                &scoped.repair,
+                offline,
+            ));
+        }
         inputs = Inputs::read(session)?;
         selected = Some(inputs.selected(session));
         scoped = doctor.scoped(
@@ -219,6 +248,7 @@ fn check(
         scoped: scoped.findings,
         machine,
         outside_project: session.is_none(),
+        sandbox_status: scoped.sandbox_status,
     })
 }
 
@@ -294,6 +324,7 @@ fn repair(
         &Request {
             agents,
             repair: true,
+            no_sandbox: globals.no_sandbox,
             repair_offline: offline,
             verbose: globals.verbose > 0,
             recheck: if offline { None } else { Some(&recheck) },
@@ -464,6 +495,7 @@ mod tests {
             json: true,
             verbose: 0,
             locked: false,
+            no_sandbox: false,
             color: ColorChoice::Never,
         };
         let run = |offline| {

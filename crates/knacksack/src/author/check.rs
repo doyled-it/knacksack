@@ -66,6 +66,8 @@ pub(crate) struct PartCode {
     pub(crate) label: String,
     pub(crate) path: String,
     pub(crate) findings: PartFindings,
+    pub(crate) sandbox: crate::sandbox::part::States,
+    pub(crate) address: Option<String>,
 }
 
 pub(crate) struct Finding {
@@ -546,12 +548,43 @@ fn check_executable_powers(
             let parts = requested
                 .iter()
                 .zip(read_parts(&entries, &selection, &requested))
-                .map(|(part, findings)| PartCode {
-                    kind: part.kind,
-                    id: part.id.clone(),
-                    label: findings_part_name(part),
-                    path: part.definition_path.clone(),
-                    findings: part_findings(part, findings),
+                .map(|(part, findings)| {
+                    use crate::sandbox::{
+                        capability::Capability,
+                        part::{self, Launch, Run, States},
+                    };
+                    let capability = Capability::detect();
+                    let table = manifest
+                        .powers_table(part.kind.into())
+                        .get(&part.id)
+                        .map(crate::manifest::Powers::table);
+                    let sandbox = States(
+                        targets
+                            .iter()
+                            .copied()
+                            .filter(|&agent| locked_part_runs_on(part, agent))
+                            .map(|agent| {
+                                (
+                                    agent.as_str(),
+                                    part::state(
+                                        capability,
+                                        Run::On,
+                                        Launch::for_part(part, agent),
+                                        table.as_ref(),
+                                    ),
+                                )
+                            })
+                            .collect(),
+                    );
+                    PartCode {
+                        kind: part.kind,
+                        id: part.id.clone(),
+                        label: findings_part_name(part),
+                        path: part.definition_path.clone(),
+                        findings: part_findings(part, findings),
+                        sandbox,
+                        address: part::agent_address(part).map(str::to_owned),
+                    }
                 })
                 .collect();
             let folder = (root != report_root).then(|| build::relative_path(report_root, root));

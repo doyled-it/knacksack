@@ -37,6 +37,54 @@ const ROOT_TOKENS: [(&str, &str); 2] = [
 ];
 
 impl HookTrust for CodexAdapter {
+    fn wrapping_grants(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        owner: &Owner,
+        desired: &crate::agents::Desired,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+        let changing: Vec<_> = owner
+            .packages
+            .iter()
+            .filter(|old| {
+                !old.codex_hook_ids.is_empty()
+                    && desired
+                        .packages
+                        .iter()
+                        .any(|package| old.changes_wrapping(package))
+            })
+            .collect();
+        if changing.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let user = Settings::read(settings::user_path(env))?;
+        let project = settings::project_path(scope)
+            .map(Settings::read_project)
+            .transpose()?;
+        let mut grants = BTreeSet::new();
+        for package in changing {
+            if project
+                .as_ref()
+                .unwrap_or(&user)
+                .plugin_disabled(&package.plugin_key)
+            {
+                continue;
+            }
+            for id in &package.codex_hook_ids {
+                let key = format!("{}:{id}", package.plugin_key);
+                if owner.external.iter().any(|entry| {
+                    matches!(entry.path.as_slice(), [hooks, state, owned_key, _]
+                        if hooks == "hooks" && state == "state" && owned_key == &key)
+                        && user.matches(entry)
+                }) {
+                    grants.insert((key, package.store_checksum.clone()));
+                }
+            }
+        }
+        Ok(grants)
+    }
+
     fn missing_grants(
         &self,
         env: &AgentEnv,
@@ -620,7 +668,7 @@ impl<'a> CacheChecks<'a> {
     }
 }
 
-fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
+pub(super) fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
     let (_, market) = package
         .plugin_key
         .split_once('@')
@@ -631,7 +679,7 @@ fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
         .join(&package.name)
 }
 
-pub(super) fn hook_command_supported(command: &str) -> bool {
+pub(in crate::agents) fn hook_command_supported(command: &str) -> bool {
     unverified_expansion(command, None).is_none()
 }
 
@@ -725,7 +773,10 @@ pub(super) fn command_warning(
     })
 }
 
-pub(super) fn expand_command(command: &str, cache: &Path) -> Result<String, AdapterError> {
+pub(in crate::agents) fn expand_command(
+    command: &str,
+    cache: &Path,
+) -> Result<String, AdapterError> {
     let cache = path_str(cache)?;
     let mut expanded = command.to_owned();
     for (token, _) in ROOT_TOKENS {

@@ -821,7 +821,6 @@ pub fn packages(lock: &Lock) -> Vec<Value> {
 #[cfg(test)]
 mod prompt_tests {
     use super::*;
-    use crate::output::powers::DECLARED_NOTE;
     use crate::output::screen::test_terminal::FakeTerminal;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
     use std::cell::Cell;
@@ -946,6 +945,7 @@ mod prompt_tests {
             json: false,
             locked: false,
             global: false,
+            no_sandbox: false,
             color: crate::output::colour::ColorChoice::Never,
         };
         let io = RefCell::new((b"y\n".as_slice(), Vec::new()));
@@ -1319,7 +1319,7 @@ mod prompt_tests {
                         let name = &part.package;
                         let path = format!("path+{name}");
                         expected.push_str(&format!(
-                            "\n{}\n{} 1.0.0   matches ks.lock\n  from {}\n\n{}\n  {}  {}\n    {}: run again with -v\n    runs `server`\n  {}\n\n{}\n{}. The publisher does not say, and nothing limits it yet.\nks cannot verify this code.\n",
+                            "\n{}\n{} 1.0.0   matches ks.lock\n  from {}\n\n{}\n  {}  {}\n    {}: run again with -v\n    runs `server`\n  {}\n\n{}\n{}. The publisher does not say, and ks does not limit it.\nks cannot verify this code.\n",
                             bold("Source"),
                             bold(name),
                             theme.paint(Theme::path(), &path),
@@ -1622,7 +1622,7 @@ mod prompt_tests {
             1,
             "{out}"
         );
-        assert!(out.contains(DECLARED_NOTE), "{out}");
+        assert!(out.contains("The publisher says it only reads"), "{out}");
         assert!(
             out.contains("\nWhat the code does\n1 of 2 parts declares nothing: demo-mcp."),
             "{out}"

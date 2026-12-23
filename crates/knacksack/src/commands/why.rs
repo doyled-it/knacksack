@@ -21,6 +21,7 @@ use crate::{
         powers, sanitize, sync,
         theme::Theme,
     },
+    sandbox::part::{ScopeStatus, States, agent_address},
     store::{Store, StoreEnv, cache_dir},
     sync::{
         desired,
@@ -32,7 +33,7 @@ use crate::{
 struct ReadPackage {
     kind: PackageKind,
     manifest: Manifest,
-    parts: Vec<(ExecPart, PartFindings)>,
+    parts: Vec<(ExecPart, PartFindings, States)>,
 }
 
 pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
@@ -76,7 +77,8 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
         let store = cache_dir(&StoreEnv::from_process())
             .and_then(Store::open)
             .ok();
-        let reading = read_package(store.as_ref(), manifest_dir, package);
+        let sandbox = super::scope::sandbox_status(globals, &paths)?;
+        let reading = read_package(store.as_ref(), manifest_dir, package, &sandbox);
         if !globals.json {
             let theme = Theme::for_stdout(globals);
             let _ = write_explanation(
@@ -95,8 +97,10 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
             fields["marketplace_folder"] = json!({"declared": declared, "resolved": resolved});
         }
         if globals.json && let Ok(Some(reading)) = reading {
-            fields["executables"] = json!(reading.parts.iter().map(|(part, findings)| {
-                json!({"kind": part.kind.as_str(), "id": part.id, "path": part.definition_path, "code": CodeView::from(findings)})
+            fields["executables"] = json!(reading.parts.iter().map(|(part, findings, sandbox)| {
+                let mut fields = json!({"kind": part.kind.as_str(), "id": part.id, "path": part.definition_path, "code": CodeView::from(findings)});
+                sandbox.add_json_fields(&mut fields);
+                fields
             }).collect::<Vec<_>>());
         }
         Ok(fields)
@@ -111,6 +115,7 @@ fn read_package(
     store: Option<&Store>,
     manifest_dir: &Path,
     package: &LockedPackage,
+    sandbox: &ScopeStatus,
 ) -> Result<Option<ReadPackage>, String> {
     let Some(entries) = super::scope::verified_package_entries(store, manifest_dir, package) else {
         return Ok(None);
@@ -132,7 +137,10 @@ fn read_package(
         .zip(readings)
         .map(|(part, findings)| {
             let findings = code::part_findings(&part, findings);
-            (part, findings)
+            let (_, powers) = Approval::for_part(&part, &manifest);
+            let table = powers.map(crate::manifest::Powers::table);
+            let state = sandbox.states(package, &part, table.as_ref());
+            (part, findings, state)
         })
         .collect();
     Ok(Some(ReadPackage {
@@ -192,19 +200,26 @@ fn write_explanation(
     };
     if let Ok(Some(reading)) = reading {
         let mut labels = Vec::new();
-        for (part, _) in &reading.parts {
+        for (part, _, sandbox) in &reading.parts {
             let (_, declaration) = Approval::for_part(part, &reading.manifest);
             let label = super::scope::local_part_label(reading.kind, part, verbose);
             writeln!(out, "  {}", sanitize::entry(&label))?;
             writeln!(out, "    {}", crate::agents::parts::execution_detail(part))?;
             let table = declaration.map(crate::manifest::Powers::table);
-            powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
+            powers::write_sandbox_review(
+                out,
+                theme,
+                "    ",
+                table.as_ref(),
+                verbose,
+                (sandbox, agent_address(part)),
+            )?;
             labels.push(label);
         }
         let findings = labels
             .iter()
             .zip(&reading.parts)
-            .map(|(label, (_, findings))| (label.as_str(), Some(findings)));
+            .map(|(label, (_, findings, _))| (label.as_str(), Some(findings)));
         return code::write_prompt(out, theme, findings, verbose, "  ").map(|_| ());
     }
     let error = reading.as_ref().err();

@@ -77,6 +77,29 @@ Doctor preserves user enablement choices and previous marketplace generations
 during repair. It leaves native installations and unowned settings for the
 user to manage.
 
+Doctor checks that a recorded sandbox launcher link exists and resolves to the
+running binary. It accepts either executable name, `ks` or `knacksack`, from
+the same installation directory. With wrapped packages present, missing or
+dangling launcher links cause doctor to exit 1. Use `ks sync` to restore the
+link or `ks doctor --fix` to repair it. If that repair fails, doctor exits 1.
+A link to a different binary produces a warning. Doctor also compares
+generated commands with the wrappers derived
+from the locked source tree and names the affected package and parts. Before
+reporting a missing wrapper, doctor checks that sandboxing is enabled for the
+scope and that the launcher can start a sandbox in the current environment.
+Use scoped `ks sync` or `ks doctor --fix` to repair these findings.
+
+Doctor warns when per-part folders under `<state_dir>/sandbox/tmp` total over
+256 MiB or have had no changes for over 30 days. It reports a lower bound on
+size if the scan reaches 100,000 entries, 32 levels, or two seconds. Directory
+opens avoid symlinks where supported. Concurrent changes can affect the
+read-only size estimates. On Linux, it notes locked packages with declared
+filesystem paths missing in the current environment. Landlock skips these
+paths at launch. Use `-v` for up to three paths per package and the count of
+connections the sandbox proxy logged in the last seven days. JSON includes
+these details and reports each installed part's
+[sandbox status](sandbox.md#reading-json) in `executables`.
+
 Stale-project cleanup removes the project's ks-owned settings before discarding
 its ownership record. If cleanup fails, doctor keeps the record and reports the
 settings that still need review.
@@ -95,6 +118,20 @@ and `fix`. `agent` and `scope` are null when the finding does not identify a
 specific agent or scope. `causes` and `fix` are arrays.
 Notes with the ID `skipped_python_bytecode` also include `package` (the package
 name) and `folder` (the cache folder path relative to the plugin root).
+
+| Sandbox finding ID | Meaning |
+| --- | --- |
+| `sandbox_launcher` | The recorded link is missing, dangling, or points to an unexpected target. |
+| `sandbox_launcher_repair_failed` | Doctor could not recreate a missing or dangling launcher. |
+| `sandbox_wrapper_mismatch` | A generated command differs from the sandbox command expected for the locked package. |
+| `sandbox_temporary_folders` | Temporary storage exceeds an age or size threshold, or the scan reached a limit. |
+| `sandbox_missing_paths` | On Linux, a package declares filesystem paths unavailable in the current scope. |
+| `sandbox_denials` | The sandbox proxy log records recent blocked connections. |
+| `sandbox_active` | Counts hooks and MCP servers configured to start inside the sandbox. |
+| `sandbox_partial` | Shows a part affected by platform limits. |
+| `sandbox_observation` | A note when the sandbox limits the observed access or you turned it off with `--no-sandbox`. A problem when the access is unrestricted for another reason. |
+| `sandbox_off` | The scope was synced with `--no-sandbox`. |
+| `sandbox_probe_failed` | The launcher could not start a sandboxed command during the probe. |
 
 ## `ks adopt`
 

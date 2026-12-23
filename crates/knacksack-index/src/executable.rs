@@ -21,7 +21,7 @@ pub use discover::{
     collect_hooks, collect_mcp, hook_events, hook_file_events, module_path, snake_case,
     valid_server_name,
 };
-pub use frontmatter::markdown_hook_path;
+pub use frontmatter::{markdown_frontmatter, markdown_hook_path};
 pub use json::{canonical_json, read_json_strict, read_loader_json};
 
 pub type JsonObject = Map<String, Value>;

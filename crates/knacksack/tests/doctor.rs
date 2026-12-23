@@ -1,9 +1,12 @@
-use assert_cmd::cargo::cargo_bin_cmd;
 use std::{fs, path::Path};
 
 fn command(root: &Path) -> assert_cmd::Command {
+    command_with(root, env!("CARGO_BIN_EXE_ks"))
+}
+
+fn command_with(root: &Path, binary: &str) -> assert_cmd::Command {
     fs::create_dir_all(root.join("home")).unwrap();
-    let mut cmd = cargo_bin_cmd!("ks");
+    let mut cmd = assert_cmd::Command::new(binary);
     cmd.env_clear()
         .current_dir(root)
         .env("HOME", root.join("home"))
@@ -43,6 +46,79 @@ fn healthy_doctor_json_is_one_document() {
 }
 
 #[test]
+fn doctor_ignores_a_missing_launcher_without_wrapped_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    fs::create_dir_all(root.join("state/bin")).unwrap();
+    let result = command(root)
+        .args(["doctor", "--offline", "--json", "--fix"])
+        .assert()
+        .success();
+    let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(value, serde_json::json!({"status":"ok","findings":[]}));
+    assert!(!root.join("state/bin/ks").exists());
+}
+
+#[test]
+fn doctor_json_reports_partial_temp_usage_and_recent_denials() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sandbox = root.join("state/sandbox");
+    let mut depth = sandbox.join("tmp/0123456789abcdef0123456789abcdef");
+    for _ in 0..33 {
+        depth.push("deep");
+    }
+    fs::create_dir_all(depth).unwrap();
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let log = sandbox.join("denials.jsonl");
+    fs::write(&log, format!("{{\"ts\":{timestamp}}}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let output = command(root)
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .success();
+    let value: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(value["status"], "ok");
+    let findings = value["findings"].as_array().unwrap();
+    let temporary = findings
+        .iter()
+        .find(|finding| finding["id"] == "sandbox_temporary_folders")
+        .unwrap();
+    assert_eq!(temporary["severity"], "warning");
+    assert_eq!(
+        temporary["headline"],
+        "sandbox temporary folders use at least 0.0 MiB"
+    );
+    assert_eq!(temporary["agent"], serde_json::Value::Null);
+    assert_eq!(temporary["scope"], serde_json::Value::Null);
+    assert!(
+        temporary["fix"]
+            .as_array()
+            .is_some_and(|fix| fix.len() == 1)
+    );
+    let denials = findings
+        .iter()
+        .find(|finding| finding["id"] == "sandbox_denials")
+        .unwrap();
+    assert_eq!(denials["severity"], "note");
+    assert_eq!(
+        denials["headline"],
+        "sandbox proxy log records 1 blocked connections in the last 7 days"
+    );
+    assert_eq!(denials["causes"], serde_json::json!([]));
+}
+
+#[test]
 fn doctor_rejects_unknown_flags() {
     let dir = tempfile::tempdir().unwrap();
     command(dir.path())
@@ -70,6 +146,53 @@ fn doctor_offline_names_registry_packages_in_cli_output() {
         "not checked for yanks: demo"
     );
     assert_eq!(json["findings"][0]["severity"], "note");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_notes_missing_declared_paths_before_part_approval() {
+    use predicates::{prelude::PredicateBooleanExt, str::contains};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[hooks.'hooks/hooks.json:session_start:0:0']\nfs.read = ['./missing-fixture']\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugin/hooks/hooks.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}}"#,
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["doctor", "--offline"])
+        .assert()
+        .success()
+        .stderr(contains("demo declares").and(contains("./missing-fixture").not()));
+    command(root)
+        .args(["doctor", "--offline", "-v"])
+        .assert()
+        .success()
+        .stderr(contains("./missing-fixture"));
+    let result = command(root)
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .success();
+    let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(value["findings"][0]["id"], "sandbox_missing_paths");
+    assert_eq!(value["findings"][0]["severity"], "note");
+    assert_eq!(
+        value["findings"][0]["causes"],
+        serde_json::json!(["`./missing-fixture`"])
+    );
 }
 
 #[cfg(unix)]
@@ -183,6 +306,495 @@ esac
     fn install(root: &Path) -> std::path::PathBuf {
         agent(root, "claude", CLAUDE);
         install_claude(root, "demo = { path = 'skill', agents = ['claude'] }")
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn wrapped_fixture(root: &Path) {
+        agent(root, "claude", CLAUDE);
+        fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin', agents = ['claude'] }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("plugin/ks.toml"),
+            "[hooks.'hooks/hooks.json:session_start:0:0']\n",
+        )
+        .unwrap();
+        fs::write(root.join("plugin/hooks/hooks.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}}"#).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn sandbox_installed(root: &Path) -> Option<std::path::PathBuf> {
+        wrapped_fixture(root);
+        let result = command(root).args(["sync", "--trust"]).assert().success();
+        if !root.join("state/bin/ks").is_symlink() {
+            assert_ne!(
+                std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
+                Ok("1"),
+                "{:?}",
+                result.get_output()
+            );
+            return None;
+        }
+        let scope = ScopeId::project(root).unwrap();
+        Some(
+            state::marketplace_dir(&root.join("state"), Agent::Claude, &scope, 1)
+                .join("plugins/demo"),
+        )
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn doctor_counts_shared_hooks_once_without_a_generic_partial_warning() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        wrapped_fixture(root);
+        agent(root, "codex", CODEX);
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin' }\n",
+        )
+        .unwrap();
+        command(root).args(["sync", "--trust"]).assert().success();
+        if !root.join("state/bin/ks").is_symlink() {
+            assert_ne!(std::env::var("KS_REQUIRE_SANDBOX").as_deref(), Ok("1"));
+            return;
+        }
+        let report = command(root)
+            .args(["doctor", "--json", "--offline"])
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&report.get_output().stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert_eq!(
+            report["executables"].as_array().unwrap().len(),
+            2,
+            "{report}"
+        );
+        assert!(
+            findings.iter().any(|finding| {
+                finding["id"] == "sandbox_active"
+                    && finding["headline"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("sandbox: 1 hook and")
+            }),
+            "{report}"
+        );
+        let expected_warning = report["executables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["sandbox"]["reason"] == "linux_tcp_unavailable");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "sandbox_partial"),
+            expected_warning,
+            "{report}"
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn doctor_notes_a_found_host_when_the_scope_turns_sandboxing_off() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        wrapped_fixture(root);
+        fs::write(
+            root.join("plugin/hooks/hooks.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"curl https://example.org"}]}]}}"#,
+        ).unwrap();
+        command(root)
+            .args(["sync", "--trust", "--no-sandbox"])
+            .assert()
+            .success();
+        let result = command(root)
+            .args(["doctor", "--json", "--offline"])
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "sandbox_off")
+        );
+        let observation = findings
+            .iter()
+            .find(|finding| finding["id"] == "sandbox_observation")
+            .unwrap();
+        assert_eq!(observation["severity"], "note");
+        assert!(
+            observation["causes"][0]
+                .as_str()
+                .unwrap()
+                .contains("`example.org`")
+        );
+        assert_eq!(report["executables"][0]["sandbox"]["reason"], "disabled");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn sandbox_launcher_accepts_both_binaries_from_one_install() {
+        use std::os::unix::fs::MetadataExt;
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let Some(generated) = sandbox_installed(root) else {
+            return;
+        };
+        let link = root.join("state/bin/ks");
+        let before = (
+            fs::read_link(&link).unwrap(),
+            fs::symlink_metadata(&link).unwrap().ino(),
+        );
+        let via_long = |args: &[&str]| {
+            command_with(root, env!("CARGO_BIN_EXE_knacksack"))
+                .args(args)
+                .assert()
+                .success()
+        };
+        let doctor = via_long(&["doctor", "--offline", "--json"])
+            .stdout(contains("sandbox_launcher").not())
+            .stdout(contains("sandbox_wrapper_mismatch").not());
+        let report: serde_json::Value =
+            serde_json::from_slice(&doctor.get_output().stdout).unwrap();
+        assert_eq!(
+            report["executables"][0]["id"],
+            "hooks/hooks.json:session_start:0:0"
+        );
+        assert_eq!(
+            report["executables"][0]["sandbox"]["mode"],
+            if cfg!(target_os = "macos") {
+                "enforced"
+            } else {
+                "partial"
+            }
+        );
+        via_long(&["sync", "--trust"]);
+        assert!(generated.is_dir());
+        assert!(
+            !state::marketplace_dir(
+                &root.join("state"),
+                Agent::Claude,
+                &ScopeId::project(root).unwrap(),
+                2
+            )
+            .exists()
+        );
+        assert_eq!(
+            (
+                fs::read_link(&link).unwrap(),
+                fs::symlink_metadata(&link).unwrap().ino()
+            ),
+            before
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn declined_sync_preserves_the_existing_launcher_and_discards_probe_state() {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        wrapped_fixture(root);
+        let link = root.join("state/bin/ks");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(link.parent().unwrap())
+            .unwrap();
+        symlink("/usr/bin/true", &link).unwrap();
+        let inode = fs::symlink_metadata(&link).unwrap().ino();
+        command(root).args(["sync", "--json"]).assert().failure();
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("/usr/bin/true"));
+        assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), inode);
+        assert!(!root.join("state/sandbox/tmp").exists());
+        if let Ok(entries) = fs::read_dir(root.join("state/sandbox")) {
+            assert_eq!(entries.count(), 0);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn doctor_reports_broken_launchers_and_repairs_only_missing_or_dangling_links() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let Some(installed) = sandbox_installed(root) else {
+            return;
+        };
+        let original = fs::read(installed.join("hooks/hooks.json")).unwrap();
+        let link = root.join("state/bin/ks");
+        let doctor = |fix, exit_code: i32| {
+            let mut cmd = command(root);
+            cmd.args(["doctor", "--offline", "--json"]);
+            if fix {
+                cmd.arg("--fix");
+            }
+            let result = cmd.assert().code(exit_code);
+            serde_json::from_slice::<serde_json::Value>(&result.get_output().stdout).unwrap()
+        };
+        fs::remove_file(&link).unwrap();
+        let report = doctor(false, 1);
+        let finding = &report["findings"][0];
+        assert_eq!(report["status"], "problems");
+        assert_eq!(finding["id"], "sandbox_launcher");
+        assert_eq!(finding["severity"], "problem");
+        assert_eq!(finding["agent"], serde_json::Value::Null);
+        assert_eq!(finding["fix"], serde_json::json!(["run `ks sync`"]));
+        doctor(true, 0);
+        assert!(link.is_file());
+        command(root)
+            .arg("sync")
+            .assert()
+            .success()
+            .stderr(predicates::str::contains("Audited 1 package"));
+        assert_eq!(
+            fs::read(installed.join("hooks/hooks.json")).unwrap(),
+            original
+        );
+
+        fs::remove_file(&link).unwrap();
+        symlink(root.join("gone"), &link).unwrap();
+        let dangling = doctor(false, 1);
+        assert_eq!(dangling["findings"][0]["id"], "sandbox_launcher");
+        assert_eq!(dangling["findings"][0]["severity"], "problem");
+        assert_eq!(
+            dangling["findings"][0]["fix"],
+            serde_json::json!(["run `ks sync`"])
+        );
+        doctor(true, 0);
+        assert!(link.is_file());
+
+        fs::remove_file(&link).unwrap();
+        symlink("/usr/bin/true", &link).unwrap();
+        let inode = fs::symlink_metadata(&link).unwrap().ino();
+        let report = doctor(true, 0);
+        assert_eq!(report["findings"][0]["id"], "sandbox_launcher");
+        assert_eq!(report["findings"][0]["severity"], "warning");
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("/usr/bin/true"));
+        assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), inode);
+
+        fs::remove_file(&link).unwrap();
+        fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+        let failure = doctor(true, 1);
+        let findings = failure["findings"].as_array().unwrap();
+        let repair = findings
+            .iter()
+            .find(|finding| finding["id"] == "sandbox_launcher_repair_failed")
+            .unwrap();
+        assert_eq!(repair["severity"], "problem");
+        assert_eq!(repair["agent"], serde_json::Value::Null);
+        assert!(!link.exists());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn doctor_compares_generated_wrappers_with_the_locked_tree() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let Some(generated) = sandbox_installed(root) else {
+            return;
+        };
+        let path = "hooks/hooks.json";
+        let wrapped = fs::read(generated.join(path)).unwrap();
+        let original = fs::read(root.join("plugin").join(path)).unwrap();
+        let mismatch = |cause| {
+            let result = command(root)
+                .args(["doctor", "--offline", "--json"])
+                .assert()
+                .code(1);
+            let report: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            let finding = report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|finding| finding["id"] == "sandbox_wrapper_mismatch")
+                .unwrap();
+            assert_eq!(finding["agent"], "claude");
+            assert_eq!(finding["severity"], "problem");
+            assert_eq!(finding["fix"], serde_json::json!(["run `ks sync`"]));
+            assert_eq!(finding["causes"], serde_json::json!([cause]));
+        };
+        fs::write(generated.join(path), original).unwrap();
+        mismatch("`hooks/hooks.json:session_start:0:0` is missing its expected sandbox command");
+
+        fs::write(root.join("plugin/ks.toml"), "").unwrap();
+        command(root).args(["sync", "--trust"]).assert().success();
+        let scope = ScopeId::project(root).unwrap();
+        let owner = Owner::read(
+            &state::owner_path(&root.join("state"), Agent::Claude, &scope),
+            &knacksack::agents::marker::OwnerIdentity::new(Agent::Claude, &scope),
+        )
+        .unwrap()
+        .unwrap();
+        let current =
+            state::marketplace_dir(&root.join("state"), Agent::Claude, &scope, owner.generation)
+                .join("plugins/demo");
+        fs::write(current.join(path), wrapped).unwrap();
+        mismatch("`hooks/hooks.json:session_start:0:0` still uses the sandbox launcher");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn doctor_reports_stale_claude_hook_commands_in_the_native_copy() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let Some(generated) = sandbox_installed(&root) else {
+            return;
+        };
+        let scope = ScopeId::project(&root).unwrap();
+        let native = root.join("home/.claude/plugins");
+        let cache = native
+            .join("cache")
+            .join(scope.marketplace_name())
+            .join("demo/1.0.0");
+        fs::create_dir_all(cache.join(".claude-plugin")).unwrap();
+        fs::create_dir_all(cache.join("hooks")).unwrap();
+        fs::copy(
+            generated.join(".claude-plugin/plugin.json"),
+            cache.join(".claude-plugin/plugin.json"),
+        )
+        .unwrap();
+        fs::copy(
+            generated.join("hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        let registry = native.join("installed_plugins.json");
+        let data = serde_json::json!({"version": 2, "plugins": {
+            (scope.plugin_key("demo").unwrap()): [{"scope":"local","projectPath":root,"installPath":cache}]
+        }}).to_string();
+        fs::write(&registry, &data).unwrap();
+        command(&root)
+            .args(["doctor", "--offline"])
+            .assert()
+            .success();
+        fs::copy(
+            root.join("plugin/hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        let result = command(&root)
+            .args(["doctor", "--offline", "--json"])
+            .assert()
+            .code(1);
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|finding| finding["id"] != "sandbox_active")
+        );
+        let finding = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| finding["id"] == "claude_stale_sandbox_copy")
+            .unwrap();
+        assert_eq!(finding["severity"], "problem");
+        assert!(finding.to_string().contains(cache.to_str().unwrap()));
+        assert!(
+            finding
+                .to_string()
+                .contains("hooks/hooks.json:session_start:0:0")
+        );
+        assert_eq!(fs::read_to_string(registry).unwrap(), data);
+
+        let note = |reason: &str| {
+            let result = command(&root)
+                .args(["doctor", "--offline", "--json"])
+                .assert()
+                .success();
+            let report: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            let finding = report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|finding| finding["id"] == "claude_sandbox_copy_unchecked")
+                .unwrap();
+            assert_eq!(finding["severity"], "note");
+            assert!(finding.to_string().contains(cache.to_str().unwrap()));
+            assert!(finding.to_string().contains(reason), "{finding}");
+        };
+        fs::write(cache.join("hooks/hooks.json"), "{malformed").unwrap();
+        note("hooks/hooks.json");
+        fs::copy(
+            generated.join("hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        fs::File::create(cache.join("too-large"))
+            .unwrap()
+            .set_len(128 * 1024 * 1024)
+            .unwrap();
+        note("exceeds the size limit");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launch_probe_reports_the_nested_seatbelt_failure_in_text_and_json() {
+        let normal = tempfile::tempdir().unwrap();
+        if sandbox_installed(normal.path()).is_none() {
+            return;
+        }
+        let headline = "sandboxing is off for new or changed commands in this run";
+        let cause = "the launch probe exited with code 71: sandbox-exec: sandbox_apply: Operation not permitted";
+        let help = "run `ks sync` from an environment that can start the sandbox. Existing wrapped commands may fail to start in this environment";
+        for json in [false, true] {
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path();
+            wrapped_fixture(root);
+            let mut nested = command_with(root, "/usr/bin/sandbox-exec");
+            nested.args([
+                "-p",
+                "(version 1) (allow default)",
+                env!("CARGO_BIN_EXE_ks"),
+                "sync",
+                "--trust",
+            ]);
+            if json {
+                nested.arg("--json");
+            }
+            let output = nested.assert().success();
+            if json {
+                let result: serde_json::Value =
+                    serde_json::from_slice(&output.get_output().stdout).unwrap();
+                let warnings: Vec<_> = result["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|warning| warning["headline"] == headline)
+                    .cloned()
+                    .collect();
+                assert_eq!(
+                    warnings,
+                    [serde_json::json!({
+                        "headline": headline,
+                        "cause": [cause],
+                        "help": [help],
+                    })]
+                );
+            } else {
+                let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+                let summary = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(
+                    summary.contains(&format!("Problem {headline} cause: {cause} help: {help}")),
+                    "{stderr}"
+                );
+            }
+            assert!(!root.join("state/bin/ks").exists());
+            assert_eq!(fs::read_dir(root.join("state/sandbox")).unwrap().count(), 0);
+        }
     }
 
     fn install_claude(root: &Path, dependency: &str) -> std::path::PathBuf {

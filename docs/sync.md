@@ -110,13 +110,59 @@ An unreachable source is reported on its package row. Other packages are
 still checked and the command exits 0. Outdated leaves the lock and agent
 installations alone. `--json` returns the same rows as structured data.
 
+## Sandbox wrappers in generated plugins
+
+On platforms with sandbox support, sync wraps commands with declared powers
+when the selected agent runs them. This includes command hooks, stdio MCP and
+LSP servers, remote MCP header helpers, monitors, and command settings such
+as the status line. HTTP and prompt hooks, remote MCP connections, and modules
+loaded inside the agent keep their original behavior. An empty powers table
+still applies the sandbox's base profile.
+
+Claude Code substitutes `${user_config.KEY}` in simple wrapped commands. If a
+command needs encoding and contains one of these placeholders, sync leaves
+the part as authored and warns that it runs without the sandbox. Remove the
+placeholder from the shell text or use exec form where the loader supports it.
+Simple Claude Code wrappers preserve the original textual substitution in the
+outer shell, where quotes, dollar signs or backticks in a plugin or project
+directory name can inject shell syntax before `ks exec` starts, while encoded
+wrappers substitute directory tokens inside the launcher.
+
+Wrapped commands use `<state_dir>/bin/ks`. Sync refreshes the link and prefers
+a stable install path on PATH when it resolves to the running executable and
+the path passes the launcher permission checks.
+A successful self-update refreshes an existing or recorded link. If the link
+or its target is missing, a shell hook exits 127 and a blocking hook can let
+the action proceed. Run `ks sync` to restore the link.
+
+When sync needs to generate a copy with eligible commands, it checks that the
+launcher can start the system `true` command with an empty powers table. The
+probe uses the current working directory and environment and has a five-second
+deadline. It uses a temporary launcher and state directory, which sync removes
+after the probe. Sync updates the live launcher only after approval, when
+applying changes. Audits of unchanged installations, dry runs, and runs with
+`--no-sandbox` skip the probe. A successful probe applies to sync's environment.
+Agents may impose additional restrictions when launching commands.
+
+If the probe fails, sync warns and leaves newly generated commands unwrapped.
+Previously wrapped packages with unchanged inputs keep their wrappers. The
+warning also appears in JSON output. Run sync again from an environment that
+can start the sandbox to wrap commands from the failed run.
+
+Use `ks sync --no-sandbox` to rebuild a scope without wrappers. You can also
+pass the flag to `add`, `update`, `remove`, `adopt`, and `doctor --fix` when
+those commands build plugin copies. A later sync without the flag restores
+wrappers when sandbox enforcement is available. The lock and cached source
+tree still describe the publisher's original files and powers.
+
 ## No-op sync and the stamp
 
 A successful full sync stores `synced.json` under
 `<state>/commands/<scope-key>/`. Schema 4 records the scope key, the knacksack
 version, SHA-256 hashes of both scope files, the local package directories to
 rehash, each locked tree's package layout, and the packages skipped for each
-agent.
+agent. It also records the sandbox mode and which packages use the launcher
+for each agent.
 
 When the stamp matches and the agents' owned installations are current,
 `ks sync` reports `Audited` without starting an agent or opening a network
@@ -280,8 +326,10 @@ with `Not declared.` If only some parts have declarations, the review shows
 those declarations beside their capability rows and lists the missing ones
 under **What the code does**. An empty declaration says `declares nothing`,
 as it does in `ks info` and `ks why`.
-For declared powers, each statement starts with `The publisher says` and
-ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
+For declared powers, the review attributes each statement to the publisher.
+It follows the declarations with the limits knacksack can apply for each part
+on this computer. Use `-v` to list the declared entries. See
+[platform restrictions](sandbox.md#what-each-platform-enforces).
 The review says `ks cannot verify this code.` and shows any findings from the available package code with file and line references, then summarizes places `ks` could not follow.
 
 When sync or add needs only local confirmation, it shows a compact review if
@@ -384,6 +432,7 @@ includes `approved` and these fields.
 | --- | --- |
 | `history.changed.reason` | `changed`, `definition_changed`, `code_changed`, `code_and_definition_changed`, `powers_changed`, or `older_digest_format`. |
 | `history.changed.powers_changed` | Boolean that reports a change to declared powers, including alongside an executable change. |
+| `sandbox` | Platform and launcher status for the executable part. See [sandbox JSON](sandbox.md#reading-json). |
 
 Use `ks sync --trust` to accept all listed parts in an unattended run.
 `--trust` never skips parts.

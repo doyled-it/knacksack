@@ -630,6 +630,7 @@ mod tests {
             json: true,
             locked: false,
             global: false,
+            no_sandbox: false,
             color: crate::output::colour::ColorChoice::Never,
         };
         assert_eq!(render_notices(&globals, &output).len(), 1);
@@ -673,6 +674,7 @@ mod tests {
             json: true,
             locked: false,
             global: false,
+            no_sandbox: false,
             color: crate::output::colour::ColorChoice::Never,
         };
         let store = StoreEnv {
@@ -785,6 +787,7 @@ mod tests {
             json: false,
             locked: true,
             global: false,
+            no_sandbox: false,
             color: crate::output::colour::ColorChoice::Never,
         };
         let provider = signed_provider(

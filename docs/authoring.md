@@ -171,6 +171,14 @@ To declare powers, add a table keyed by the part's ID.
 | Command setting | `[setting.<key>]`, such as `[setting.statusLine]`. |
 
 Each table accepts `fs.read`, `fs.write`, `net`, `env` and `exec` lists.
+Declare a table for every command hook, stdio MCP server, remote MCP header
+helper, LSP command, monitor and command setting. Empty lists ask for no
+permissions beyond the base profile. On macOS and Linux, `fs.read` and
+`fs.write` add file grants, `env` adds names to the inherited environment,
+and `exec` adds direct program grants. macOS applies `net` as a proxy host
+allowlist. Linux distinguishes empty and nonempty lists for TCP, with effects
+that depend on the Landlock ABI. Windows displays declarations. See
+[platform restrictions](sandbox.md#what-each-platform-enforces).
 `ks check` warns when a supported agent runs a part that has no powers table.
 A table naming a missing part or a part that all supported agents ignore fails
 the check. The registry rejects those tables with `unknown_executable`.
@@ -182,6 +190,10 @@ entries are short and plain: at most 32 entries per list, 128 bytes per entry an
 bytes per table. An entry has no quotes, backticks, control or invisible characters.
 An `env` entry starts with an ASCII letter or underscore. The rest may contain
 ASCII letters, digits, underscores, and parentheses, as in `ProgramFiles(x86)`.
+The sandbox passes `CLAUDE_CODE_MCP_SERVER_NAME` and
+`CLAUDE_CODE_MCP_SERVER_URL` to wrapped commands when Claude Code supplies them.
+Declare each `CLAUDE_PLUGIN_OPTION_<KEY>` variable the part reads in its `env`
+list. These values can contain secrets.
 A `net` entry has no spaces. A filesystem entry is a rooted path without `..`.
 
 Use `exec` to name a program. Keep command lines and arguments out of the entry.

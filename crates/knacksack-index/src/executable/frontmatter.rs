@@ -57,6 +57,12 @@ pub(crate) fn split(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
     }
 }
 
+fn block_range(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    let (block, _) = split(bytes)?;
+    let start = (block.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize)?;
+    Some(start..start + block.len())
+}
+
 pub(crate) fn instruction_entries(entries: &[Entry]) -> Vec<&Entry> {
     let files = EntryFiles::new(entries);
     let mut loaders = LoaderView::new(entries, &files);
@@ -268,6 +274,15 @@ pub(super) fn check_inline_commands(manifests: &ManifestFiles) -> Result<(), Exe
         }
     }
     Ok(())
+}
+
+/// Parse a Markdown frontmatter document and return the range between its delimiters.
+pub fn markdown_frontmatter(
+    bytes: &[u8],
+) -> Result<Option<(std::ops::Range<usize>, Value)>, String> {
+    block_range(bytes)
+        .map(|range| parse(&bytes[range.clone()]).map(|document| (range, document)))
+        .transpose()
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<Value, String> {

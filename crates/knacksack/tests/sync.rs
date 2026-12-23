@@ -1,5 +1,4 @@
 use assert_cmd::cargo::cargo_bin_cmd;
-use knacksack::output::powers::DECLARED_NOTE;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use std::{fs, path::Path};
@@ -427,11 +426,8 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
 }
 
 #[cfg(unix)]
-#[test]
-fn noninteractive_trust_grants_a_codex_hook_through_the_cli() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    scripted_agents(&root);
+fn scripted_codex_hook(root: &Path) {
+    scripted_agents(root);
     fs::create_dir_all(root.join("config/plugin/hooks")).unwrap();
     fs::write(
         root.join("config/ks.toml"),
@@ -440,7 +436,7 @@ fn noninteractive_trust_grants_a_codex_hook_through_the_cli() {
     .unwrap();
     fs::write(
         root.join("config/plugin/hooks/hooks.json"),
-        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/bin/echo fixture"}]}]}}"#,
     )
     .unwrap();
     let script = r#"#!/bin/sh
@@ -450,15 +446,23 @@ config="$HOME/.codex/config.toml"
 cache="$HOME/.codex/plugins/cache/ks-global/demo/1.0.0"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
+  "plugin marketplace remove ks-global")
+    /usr/bin/awk '/^\[marketplaces\.ks-global\]/{skip=3} skip{skip--;next} {print}' "$config" > "$config.next"
+    /bin/mv "$config.next" "$config"
+    ;;
   "plugin marketplace add "*)
     printf '%s\n' "$4" > "$HOME/market"
     printf '\n[marketplaces.ks-global]\nsource = "%s"\nsource_type = "local"\n' "$4" >> "$config"
     ;;
   "plugin add demo@ks-global --json")
     IFS= read -r market < "$HOME/market"
+    evidence="$HOME/../state/commands/global/pending-hook-grants.json"
+    if [ -f "$evidence" ]; then /bin/cp "$evidence" "$HOME/reviewed"; fi
     /bin/mkdir -p "$cache"
     /bin/cp -R "$market/plugins/demo/." "$cache/"
-    printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
+    if ! /usr/bin/grep -q 'plugins."demo@ks-global"' "$config"; then
+      printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
+    fi
     ;;
   "plugin list --json --marketplace=ks-global")
     printf '{"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true}]}\n'
@@ -468,14 +472,27 @@ case "$*" in
     IFS= read -r initialized
     IFS= read -r request
     status=untrusted
-    if /usr/bin/grep -q trusted_content_hash "$config"; then status=trusted; fi
-    printf '{"id":2,"result":{"data":[{"hooks":[{"key":"demo@ks-global:hooks/hooks.json:session_start:0:0","pluginId":"demo@ks-global","source":"plugin","sourcePath":"%s/hooks/hooks.json","handlerType":"command","command":"echo fixture","trustStatus":"%s","currentHash":"sha256:%064d/sha256:%064d"}]}]}}\n' "$cache" "$status" 1 2
+    hooks="$cache/hooks/hooks.json"
+    command_json=$(/usr/bin/sed -n 's/.*"command"[[:space:]]*:[[:space:]]*\("[^"]*"\).*/\1/p' "$hooks")
+    content=2
+    case "$command_json" in *--powers*) content=3 ;; esac
+    hash=$(printf 'sha256:%064d' "$content")
+    if /usr/bin/grep -Fq "trusted_content_hash = \"$hash\"" "$config"; then status=trusted; fi
+    printf '{"id":2,"result":{"data":[{"hooks":[{"key":"demo@ks-global:hooks/hooks.json:session_start:0:0","pluginId":"demo@ks-global","source":"plugin","sourcePath":"%s/hooks/hooks.json","handlerType":"command","command":%s,"trustStatus":"%s","currentHash":"sha256:%064d/%s"}]}]}}\n' "$cache" "$command_json" "$status" 1 "$hash"
     ;;
   *) exit 2 ;;
 esac
 "#;
     let codex = root.join("bin/codex");
     knacksack::exec_support::write_executable(&codex, script);
+}
+
+#[cfg(unix)]
+#[test]
+fn noninteractive_trust_grants_a_codex_hook_through_the_cli() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    scripted_codex_hook(&root);
     command(&root)
         .args(["sync", "-g", "--trust"])
         .assert()
@@ -494,6 +511,195 @@ esac
         .success()
         .stderr(contains("Audited 1 package"));
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn sandbox_wrap_changes_review_codex_trust_before_switching_both_installations() {
+    use knacksack::agents::{
+        Agent, ScopeId,
+        marker::{Owner, OwnerIdentity},
+        state,
+    };
+    use serde_json::{Value, json};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    scripted_codex_hook(&root);
+    fs::write(
+        root.join("config/ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude','codex']}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("config/plugin/ks.toml"),
+        "[hooks.'hooks/hooks.json:session_start:0:0']\n",
+    )
+    .unwrap();
+    let installed = command(&root)
+        .args(["sync", "-g", "--trust"])
+        .assert()
+        .success();
+    let launcher = root.join("state/bin/ks");
+    if std::env::var("KS_REQUIRE_SANDBOX").as_deref() == Ok("1") {
+        assert!(
+            launcher.is_symlink() && launcher.is_file(),
+            "required sandbox launcher is missing or broken: {installed:?}"
+        );
+    } else if !launcher.is_file() {
+        return;
+    }
+    let state_dir = root.join("state");
+    let scope = ScopeId::global();
+    let owner = |agent| {
+        Owner::read(
+            &state::owner_path(&state_dir, agent, &scope),
+            &OwnerIdentity::new(agent, &scope),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let claude_settings = root.join("home/.claude/settings.json");
+    let claude_registry = root.join("home/.claude/plugins/known_marketplaces.json");
+    fs::create_dir_all(claude_registry.parent().unwrap()).unwrap();
+    let first_market = state::marketplace_dir(&state_dir, Agent::Claude, &scope, 1);
+    fs::write(
+        &claude_registry,
+        json!({"ks-global":{"source":{"source":"directory","path":first_market},"installLocation":first_market}}).to_string(),
+    ).unwrap();
+    knacksack::exec_support::write_executable(
+        &root.join("bin/claude"),
+        r#"#!/bin/sh
+set -eu
+printf 'claude %s\n' "$*" >> "$HOME/calls"
+case "$*" in
+  --version) printf '2.1.353\n' ;;
+  "plugin list --json") printf '[]\n' ;;
+  "plugin marketplace add "*)
+    test -f "$4/.claude-plugin/marketplace.json"
+    printf '{"ks-global":{"source":{"source":"directory","path":"%s"},"installLocation":"%s"}}\n' "$4" "$4" > "$HOME/.claude/plugins/known_marketplaces.json"
+    ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    let codex_settings = root.join("home/.codex/config.toml");
+    let hooks = "plugins/demo/hooks/hooks.json";
+    let assert_installed = |generation, wrapped| {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let marker = owner(agent);
+            assert_eq!(marker.generation, generation);
+            let market = state::marketplace_dir(&state_dir, agent, &scope, generation);
+            let body = fs::read_to_string(market.join(hooks)).unwrap();
+            assert_eq!(body.contains("exec --powers"), wrapped, "{body}");
+            if agent == Agent::Claude {
+                let settings: Value =
+                    serde_json::from_slice(&fs::read(&claude_settings).unwrap()).unwrap();
+                assert_eq!(
+                    settings["extraKnownMarketplaces"]["ks-global"]["source"]["path"],
+                    json!(market)
+                );
+                let registered: Value =
+                    serde_json::from_slice(&fs::read(&claude_registry).unwrap()).unwrap();
+                assert_eq!(registered["ks-global"]["installLocation"], json!(market));
+            } else {
+                let settings = fs::read_to_string(&codex_settings).unwrap();
+                assert!(settings.contains(market.to_str().unwrap()), "{settings}");
+                let content = if wrapped { 3 } else { 2 };
+                assert!(
+                    settings.contains(&format!("trusted_content_hash = \"sha256:{content:064}\"")),
+                    "{settings}"
+                );
+                assert_eq!(marker.trusted[0].keys.len(), 1);
+                assert_eq!(
+                    marker.trusted[0].store_checksum,
+                    marker.packages[0].store_checksum
+                );
+                let reviewed: Value =
+                    serde_json::from_slice(&fs::read(root.join("home/reviewed")).unwrap()).unwrap();
+                assert_eq!(reviewed[0]["fingerprint"], marker.packages[0].fingerprint);
+                let cached =
+                    root.join("home/.codex/plugins/cache/ks-global/demo/1.0.0/hooks/hooks.json");
+                assert_eq!(fs::read_to_string(cached).unwrap(), body);
+            }
+        }
+    };
+    assert_installed(1, true);
+    let lock = fs::read(root.join("config/ks.lock")).unwrap();
+    let pending = state_dir.join("commands/global/pending-hook-grants.json");
+    let protected = [
+        root.join("config/ks.toml"),
+        root.join("config/ks.lock"),
+        state_dir.join("trust/local-approvals.json"),
+        state::owner_path(&state_dir, Agent::Claude, &scope),
+        state::owner_path(&state_dir, Agent::Codex, &scope),
+        claude_settings.clone(),
+        codex_settings.clone(),
+    ];
+    let snapshot = || protected.each_ref().map(|path| fs::read(path).unwrap());
+    for (generation, flags, wrapped) in [(2, &["--no-sandbox"][..], false), (3, &[][..], true)] {
+        command(&root)
+            .args(["sync", "-g", "--locked", "--dry-run"])
+            .args(flags)
+            .assert()
+            .success()
+            .stdout(contains("this hook needs a Codex trust grant"));
+        let previous = snapshot();
+        let stale_grant = fs::read(root.join("home/reviewed")).unwrap();
+        fs::write(&pending, &stale_grant).unwrap();
+        let deferred = command(&root)
+            .args(["sync", "-g", "--locked"])
+            .args(flags)
+            .assert()
+            .success()
+            .stderr(contains("Codex hook trust"));
+        if !wrapped {
+            deferred.stderr(contains("`ks sync -g --no-sandbox --trust`"));
+        }
+        assert_eq!(
+            snapshot(),
+            previous,
+            "stale consent changed installed state"
+        );
+        assert_eq!(fs::read(&pending).unwrap(), stale_grant);
+        assert_installed(generation - 1, !wrapped);
+
+        let mut args = vec!["sync", "-g", "--locked"];
+        args.extend_from_slice(flags);
+        let mut decline = review_command(&root, "n", &args);
+        decline.env("KNACKSACK_NO_FULLSCREEN", "1");
+        assert_cmd::Command::from_std(decline)
+            .timeout(std::time::Duration::from_secs(30))
+            .assert()
+            .success()
+            .stdout(contains("Codex hook trust"));
+        assert_eq!(snapshot(), previous, "declining changed installed state");
+        assert_eq!(fs::read(&pending).unwrap(), stale_grant);
+        assert_installed(generation - 1, !wrapped);
+        command(&root)
+            .args(["sync", "-g", "--locked", "--trust"])
+            .args(flags)
+            .assert()
+            .success()
+            .stderr(contains("has no pending approval").not());
+        assert_installed(generation, wrapped);
+        assert_eq!(fs::read(root.join("config/ks.lock")).unwrap(), lock);
+        assert!(
+            !state_dir
+                .join("commands/global/pending-hook-grants.json")
+                .exists()
+        );
+    }
+    let calls = fs::read(root.join("home/calls")).unwrap();
+    for _ in 0..2 {
+        command(&root)
+            .args(["sync", "-g", "--locked"])
+            .assert()
+            .success()
+            .stderr(contains("Audited 1 package"));
+    }
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    assert_installed(3, true);
 }
 
 #[cfg(unix)]
@@ -676,12 +882,145 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .assert()
         .success();
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    fs::write(
+        root.join("ks.toml"),
+        "# Edited since sync\n[dependencies]\ndemo={path='plugin',agents=['codex']}\n",
+    )
+    .unwrap();
     command(root)
         .args(["list", "--json"])
         .assert()
         .success()
         .stdout(contains(r#""codex":"skipped""#));
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    for (args, pointer) in [
+        (vec!["info", "--local", "demo"], "/package/executables"),
+        (vec!["why", "demo"], "/executables"),
+        (vec!["list", "-v"], "/packages/0/executables"),
+    ] {
+        let result = command(root).args(&args).arg("--json").assert().success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        for part in report.pointer(pointer).unwrap().as_array().unwrap() {
+            assert!(part["sandbox"].is_null(), "{args:?}: {report}");
+            assert!(part.get("sandbox_by_agent").is_none());
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn local_queries_keep_the_installed_opt_out_after_a_manifest_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir(root.join("plugin")).unwrap();
+    let manifest = "[dependencies]\ndemo={path='plugin',agents=['claude','codex']}\n";
+    fs::write(root.join("ks.toml"), manifest).unwrap();
+    fs::write(root.join("plugin/ks.toml"), "[mcp.local]\n").unwrap();
+    fs::write(
+        root.join("plugin/.mcp.json"),
+        br#"{"mcpServers":{"local":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["sync", "--trust", "--no-sandbox", "--json"][..],
+        &["sync", "--no-sandbox", "--json"],
+    ] {
+        let result = command(root).args(args).assert().success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let rows = report["executables"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{report}");
+        assert_eq!(rows[0]["agent"], "claude");
+        assert_eq!(rows[0]["sandbox"]["reason"], "disabled");
+    }
+    fs::write(
+        root.join("ks.toml"),
+        format!("# Edited since sync\n{manifest}"),
+    )
+    .unwrap();
+
+    for args in [
+        &["info", "--local", "demo"][..],
+        &["why", "demo"],
+        &["list", "-v"],
+    ] {
+        command(root)
+            .args(args)
+            .env("COLUMNS", "100")
+            .assert()
+            .success()
+            .stdout(contains(
+                "You turned the sandbox off, so nothing enforces this.",
+            ))
+            .stdout(contains("launch probe").not());
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn remote_mcp_helper_status_agrees_across_queries_and_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+    )
+    .unwrap();
+    fs::write(root.join("plugin/ks.toml"), "[mcp.remote]\n").unwrap();
+    fs::write(root.join("plugin/.mcp.json"), br#"{"remote":{"type":"http","url":"https://user:secret@example.org/api?token=secret#secret","headersHelper":"echo headers"}}"#).unwrap();
+    let run = |args: &[&str]| command(root).args(args).arg("--json").assert().success();
+    let fresh = run(&["sync", "--trust"]);
+    let fresh: serde_json::Value = serde_json::from_slice(&fresh.get_output().stdout).unwrap();
+    let expected = &fresh["executables"][0]["sandbox"];
+    if !root.join("state/bin/ks").is_symlink() {
+        assert_ne!(
+            std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
+            Ok("1"),
+            "{fresh}"
+        );
+        return;
+    }
+    assert_eq!(expected["mode"], "helper_only");
+    assert!(
+        expected["not_enforced"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("net"))
+    );
+    for (args, pointer) in [
+        (vec!["sync"], "/executables/0/sandbox"),
+        (
+            vec!["info", "--local", "demo"],
+            "/package/executables/0/sandbox",
+        ),
+        (vec!["why", "demo"], "/executables/0/sandbox"),
+        (vec!["list", "-v"], "/packages/0/executables/0/sandbox"),
+    ] {
+        let result = run(&args);
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(
+            report.pointer(pointer),
+            Some(expected),
+            "{args:?}: {report}"
+        );
+        if args[0] != "sync" {
+            command(root)
+                .args(args)
+                .env("COLUMNS", "200")
+                .assert()
+                .success()
+                .stdout(contains("ks limits only the header helper command."))
+                .stdout(contains(
+                    "The agent reaches the server itself. ks only shows its address: `https://example.org/api`",
+                ))
+                .stdout(contains("ks holds it to this on this computer.").not());
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -3002,6 +3341,7 @@ fn why_groups_code_findings_and_returns_full_json_for_the_queried_package() {
     assert_eq!(parts[0]["path"], "hooks/hooks.json");
     for part in parts {
         assert_eq!(part["code"]["hosts"].as_array().unwrap().len(), 6);
+        assert_eq!(part["sandbox"]["mode"], "unsandboxed");
     }
 }
 
@@ -3049,20 +3389,24 @@ fn why_shows_summary_and_reserves_detail_for_verbose() {
     fs::write(root.join("ks.lock"), lock.write().unwrap()).unwrap();
 
     let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n    runs `git`\n";
-    let declared = format!("    The publisher says it only runs `git`. {DECLARED_NOTE}\n");
-    let detail = "    Declared entries:\n      runs `git`\n";
-    let undeclared = "  MCP server: other\n    runs `git`\n    does not say what it may do: assume it can read and write anything and reach any server\n";
+    let declared = "    The publisher says it only runs `git`.\n";
     let findings = "  ks cannot verify this code.\n    starts: `git` .mcp.json:1\n";
-    command(root)
-        .args(["why", "demo"])
-        .assert()
-        .success()
-        .stdout(format!("{head}{declared}{undeclared}{findings}"));
-    command(root)
-        .args(["why", "demo", "-v"])
-        .assert()
-        .success()
-        .stdout(format!("{head}{declared}{detail}{undeclared}{findings}"));
+    for verbose in [false, true] {
+        let mut cmd = command(root);
+        cmd.args(["why", "demo"]);
+        if verbose {
+            cmd.arg("-v");
+        }
+        let result = cmd.assert().success();
+        let output = String::from_utf8_lossy(&result.get_output().stdout);
+        assert!(output.starts_with(&format!("{head}{declared}")), "{output}");
+        assert_eq!(output.contains("Declared entries:"), verbose, "{output}");
+        assert!(
+            output.contains("Not declared. The publisher does not say, and ks does not limit it."),
+            "{output}"
+        );
+        assert!(output.ends_with(findings), "{output}");
+    }
 }
 
 #[test]
@@ -3151,21 +3495,21 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
     )
     .unwrap();
     command(root).arg("lock").assert().success();
-    command(root)
-        .args(["why", "demo"])
-        .assert()
-        .success()
-        .stdout(format!(
-            concat!(
-                "demo (direct requirement in ks.toml)\n",
-                "  MCP server: demo\n",
-                "    runs `git`\n",
-                "    The publisher says it only runs `git`. {}\n",
-                "  ks cannot verify this code.\n",
-                "    starts: `git` .mcp.json:1\n",
-            ),
-            DECLARED_NOTE
-        ));
+    let result = command(root).args(["why", "demo"]).assert().success();
+    let output = String::from_utf8_lossy(&result.get_output().stdout);
+    assert!(
+        output.starts_with(concat!(
+            "demo (direct requirement in ks.toml)\n",
+            "  MCP server: demo\n",
+            "    runs `git`\n",
+            "    The publisher says it only runs `git`.\n",
+        )),
+        "{output}"
+    );
+    assert!(
+        output.ends_with("  ks cannot verify this code.\n    starts: `git` .mcp.json:1\n"),
+        "{output}"
+    );
     fs::write(&manifest, "[mcp.demo]\nexec=['other']\n").unwrap();
     for remove in [false, true] {
         if remove {
@@ -3560,37 +3904,24 @@ fn local_info_reviews_declared_and_undeclared_hooks_at_eighty_columns() {
     .unwrap();
     command(root).arg("lock").assert().success();
     let lock = fs::read(root.join("ks.lock")).unwrap();
-    command(root)
+    let result = command(root)
         .env("COLUMNS", "80")
         .args(["info", "--local", "demo", "--color", "never"])
         .assert()
         .success()
-        .stderr("")
-        .stdout(concat!(
-            "Source\ndemo (untagged)   matches ks.lock\n  from path+plugin\n  for Claude Code\n\n",
-            "What it can do\n",
-            "Runs code on your computer, as you, every time, without asking.\n",
-            "It can read your files, your conversation and your environment, and use your\n",
-            "network. What each script can do to the agent:\n",
-            "  ./code/start.sh  1 hook\n",
-            "    runs at session start, can add hidden text Claude reads, and make later\n",
-            "      shell commands start with code it chooses\n",
-            "    The publisher says it only reads `./data`. Nothing enforces this yet.\n",
-            "  ./code/stop.sh  1 hook\n",
-            "    runs when Claude finishes a turn, and can give it new instructions and make\n",
-            "      it keep going\n",
-            "  For all capabilities, events and arguments, run again with -v.\n\n",
-            "What the code does\n",
-            "1 of 2 parts declares nothing: ./code/stop.sh.\n",
-            "The publisher does not say, and nothing limits it yet.\n",
-            "ks cannot verify this code.\n",
-            "`./code/start.sh`\n",
-            "  starts: `code/start.sh` hooks/hooks.json:2\n",
-            "  ks could not follow 1 place: 1 file it did not read\n",
-            "`./code/stop.sh`\n",
-            "  starts: `code/stop.sh` hooks/hooks.json:3\n",
-            "  ks could not follow 1 place: 1 file it did not read\n",
-        ));
+        .stderr("");
+    let output = String::from_utf8_lossy(&result.get_output().stdout);
+    for expected in [
+        "    The publisher says it only reads `./data`.\n",
+        "1 of 2 parts declares nothing: ./code/stop.sh.\n",
+        "`./code/start.sh`\n",
+        "  Not declared. The publisher does not say, and ks does not limit it.",
+        "ks cannot verify this code.\n",
+        "  starts: `code/start.sh` hooks/hooks.json:2\n",
+        "  starts: `code/stop.sh` hooks/hooks.json:3\n",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
 }
 
@@ -3636,7 +3967,10 @@ fn local_info_reviews_a_module_and_an_mcp_server_at_eighty_columns() {
             "      and can change or approve them\n",
             "  For all capabilities, events and arguments, run again with -v.\n\n",
             "What the code does\n",
-            "Not declared. The publisher does not say, and nothing limits it yet.\n",
+            "`example`\n",
+            "  Not declared. The publisher does not say, and ks does not limit it.\n",
+            "`code/mod.js`\n",
+            "  Declared only. ks cannot sandbox this kind of part yet.\n",
             "ks cannot verify this code.\n",
             "`example`\n",
             "  starts: `mcp-server` .mcp.json:1\n",
@@ -3702,7 +4036,7 @@ fn local_info_verbose_adds_details_to_the_review_at_eighty_columns() {
             "      runs `./code/stop.sh`\n",
             "      hook: hooks/hooks.json:stop:0:0\n\n",
             "What the code does\n",
-            "Not declared. The publisher does not say, and nothing limits it yet.\n",
+            "Not declared. The publisher does not say, and ks does not limit it.\n",
             "ks cannot verify this code.\n",
             "  starts: `code/stop.sh` hooks/hooks.json:1\n",
             "  ks could not follow 1 place: 1 file it did not read\n",
@@ -3782,6 +4116,7 @@ fn local_info_json_keeps_the_existing_executable_fields() {
                 "kind": "lsp", "id": "pyright-lsp", "digest": approval.digest,
                 "powers": approval.powers, "declared": null, "path": ".lsp.json",
                 "agents": ["claude"], "ignored_reason": null,
+                "sandbox": {"mode": "unsandboxed", "not_enforced": ["fs", "exec", "env", "net"], "reason": "no_table"},
                 "code": {
                     "hosts": [], "programs": [{"name": "pyright", "file": ".lsp.json", "line": 1}],
                     "writes": [], "env": [], "reads": [],

@@ -7,6 +7,7 @@ pub(crate) mod doctor;
 pub mod json;
 pub mod powers;
 pub mod prompt;
+pub(crate) mod sandbox;
 pub mod sanitize;
 pub(crate) mod screen;
 pub mod script;

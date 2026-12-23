@@ -8,7 +8,7 @@ Run `ks <command> --help` for the options your installed version accepts. Use th
 
 ## Global options
 
-These options work on every command.
+These options are available across the command tree. The table lists the commands that apply `--no-sandbox`.
 
 | Option | Effect |
 | --- | --- |
@@ -17,9 +17,13 @@ These options work on every command.
 | `-v`, `--verbose` | Show more detail. Repeat the flag for more. |
 | `--json` | Print one JSON document on stdout and no status lines. A failure prints `{"status":"error","error":{...}}` on stdout and the readable message on stderr. |
 | `--locked` | Fail with exit code 4 if the command would change `ks.lock`. |
+| `--no-sandbox` | Build without wrappers on `add`, `adopt`, `remove`, `sync`, `update`, or `doctor --fix`. |
 | `--color <auto\|always\|never>` | Choose when to use colour. The default is `auto`. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the version. |
+
+See [sandbox enforcement and troubleshooting](sandbox.md) for the effects of
+`--no-sandbox` and how to restore wrapping.
 
 A project is a folder whose `ks.toml` has a `[dependencies]` table, or that has a `ks.lock` beside the manifest. `ks` looks in the current folder and its parents, and stops at the first Git repository root or at your home folder. If neither is an ancestor, only the current folder is checked. A folder whose `ks.toml` describes a package you author (a `[package]` table and no dependencies) is not a project: `ks add` refuses to run there. The global scope keeps its files in the knacksack config folder ([`KNACKSACK_CONFIG_DIR`](environment.md) overrides it).
 
@@ -153,6 +157,8 @@ Before installing executable parts that need confirmation, `ks sync` shows the s
 
 With `--json`, each object in `packages` includes `approvals`, an array of
 objects with `kind`, `id`, `digest` and `powers` from the lock.
+The `executables` array reports the [sandbox status](sandbox.md#reading-json)
+per package, agent and part.
 Each entry in `needed` has a `command` for review. It contains the command
 or URL where supplied by the part, or describes what loads for a module or
 why a command cannot be shown. The default review leaves out the plain "loads ... into Claude Code"
@@ -339,6 +345,7 @@ for each part.
 | `kind`, `id` | Part kind and raw ID. |
 | `digest` | Part digest. |
 | `powers`, `declared` | The digest of the publisher's declaration and the declaration itself. The digest is null if no targeted agent runs the part. The declaration is null when unavailable. |
+| `sandbox` | The per-part [sandbox status](sandbox.md#reading-json) when the command definition is available. |
 | `path` | Definition file path, or null when only the lock is available. |
 | `agents` | Names of the targeted agents that can run the part. |
 | `ignored_reason` | Reason the targeted agents do not run the part, or null. |
@@ -404,7 +411,7 @@ Use `-v` to list every distinct finding and each location the reader could
 not follow. `--quiet` suppresses these notes.
 
 With `--json`, findings appear only in the top-level `code` array, which
-contains `{plugin, plugin_path, kind, id, path, code}` entries. `plugin` is
+contains `{plugin, plugin_path, kind, id, path, code, sandbox}` entries. `plugin` is
 the manifest package name, or the package folder name if the manifest gives
 none. `plugin_path` is relative to the checked folder, or null for the checked
 folder itself. `path` is relative to the package folder. `code` uses the

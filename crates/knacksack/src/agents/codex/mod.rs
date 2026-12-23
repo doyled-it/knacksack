@@ -8,6 +8,7 @@ mod settings;
 #[cfg(test)]
 pub(crate) mod tests;
 mod trust;
+pub(in crate::agents) use trust::{expand_command, hook_command_supported};
 
 use std::{
     collections::BTreeSet,
@@ -26,6 +27,20 @@ use crate::author::codex::MARKETPLACE_FILE as MANIFEST;
 use crate::executable::PartSource;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) fn build_expected(
+    env: &AgentEnv,
+    package: &super::DesiredPackage,
+    owned: &OwnedPackage,
+    dest: &Path,
+) -> Result<(), AdapterError> {
+    let cache = if package.sandbox.launcher.is_some() {
+        Some(trust::cache_base(env, owned).join(generated::cache_version(package)?))
+    } else {
+        None
+    };
+    generated::build(package, dest, cache.as_deref()).map(|_| ())
+}
 
 /// Installs locked packages into Codex.
 #[derive(Clone, Copy, Debug, Default)]

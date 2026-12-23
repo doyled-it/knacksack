@@ -46,6 +46,79 @@ fn updates_both_binaries_from_the_verified_archive() {
     release.finish();
 }
 
+#[cfg(unix)]
+#[test]
+fn self_update_refreshes_the_stable_launcher() {
+    let install = Install::new("bin");
+    let release = Release::new(&newer_version(), Assets::Verified);
+    let state = install.root.join("state");
+    fs::create_dir_all(state.join("bin")).unwrap();
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    fs::set_permissions(state.join("bin"), fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(install.root.join("old"), state.join("bin/ks")).unwrap();
+    let stable = install.root.canonicalize().unwrap().join("stable");
+    fs::create_dir(&stable).unwrap();
+    let canonical = install.ks.canonicalize().unwrap();
+    symlink(&canonical, stable.join("ks")).unwrap();
+    install
+        .command(&release.base())
+        .env("KNACKSACK_STATE_DIR", &state)
+        .env("PATH", &stable)
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_link(state.join("bin/ks")).unwrap(),
+        if cfg!(target_os = "linux") {
+            canonical
+        } else {
+            stable.join("ks")
+        }
+    );
+    release.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_without_a_recorded_launcher_leaves_state_alone() {
+    for (version, assets) in [
+        (CURRENT.to_owned(), Assets::None),
+        (newer_version(), Assets::Verified),
+    ] {
+        let install = Install::new("bin");
+        let release = Release::new(&version, assets);
+        let state = install.root.join("state");
+        install
+            .command(&release.base())
+            .env("KNACKSACK_STATE_DIR", &state)
+            .assert()
+            .success();
+        assert!(!state.exists());
+        release.finish();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_reports_launcher_errors_after_a_successful_install() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let install = Install::new("bin");
+    let release = Release::new(&newer_version(), Assets::Verified);
+    let state = install.root.join("state");
+    fs::create_dir_all(state.join("bin")).unwrap();
+    fs::set_permissions(state.join("bin"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(install.root.join("old"), state.join("bin/ks")).unwrap();
+    install
+        .command(&release.base())
+        .env("KNACKSACK_STATE_DIR", &state)
+        .assert()
+        .success()
+        .stderr(contains("warning:"))
+        .stderr(contains("help:"))
+        .stderr(contains("0700"));
+    assert_eq!(fs::read(&install.ks).unwrap(), REPLACEMENT);
+    release.finish();
+}
+
 #[test]
 fn matching_release_is_already_up_to_date() {
     let install = Install::new("bin");

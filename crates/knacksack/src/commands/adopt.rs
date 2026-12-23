@@ -142,7 +142,12 @@ fn execute(
             plan.lock.as_ref(),
             options.trust,
         ) {
-            Ok(review) => plan.target_reviews = review,
+            Ok(mut review) => {
+                if globals.no_sandbox {
+                    review.iter_mut().for_each(Needed::mark_sandbox_off);
+                }
+                plan.target_reviews = review;
+            }
             Err(error) => {
                 let scope = if globals.global { " -g" } else { "" };
                 let help = format!("run `ks doctor{scope}` before retrying adoption");
@@ -167,7 +172,11 @@ fn execute(
                 .map(|package| package.locked.clone())
                 .collect(),
         );
-        for part in trust::preview_adoption(&session, &env, &store, &ADAPTERS, &reviewed_lock)? {
+        for mut part in trust::preview_adoption(&session, &env, &store, &ADAPTERS, &reviewed_lock)?
+        {
+            if globals.no_sandbox {
+                part.mark_sandbox_off();
+            }
             reviewed_code
                 .entry(part.package.clone())
                 .or_default()
@@ -267,7 +276,7 @@ fn execute(
     let ready = plan.packages.iter().all(|package| package.ready);
     let needs_trust_review =
         !report.target_reviews.is_empty() || session.grant_evidence_path().exists();
-    let lock = if ready && !needs_trust_review {
+    let lock = if ready && !needs_trust_review && !globals.no_sandbox {
         existing.expect("a ready package has a lock")
     } else {
         let edits: Vec<_> = plan
@@ -325,6 +334,7 @@ fn execute(
                 },
                 recheck: Some(&recheck),
                 trust: options.trust,
+                no_sandbox: globals.no_sandbox,
                 prompter: Some(&prompter),
                 locked: globals.locked,
                 verbose: globals.verbose > 0,
@@ -530,6 +540,7 @@ mod tests {
             json: true,
             locked: false,
             global: false,
+            no_sandbox: false,
             color: ColorChoice::Auto,
         };
         crate::progress::assert_paused(|| {
@@ -548,6 +559,7 @@ mod tests {
             json: false,
             verbose: 0,
             locked: false,
+            no_sandbox: false,
             color: ColorChoice::Never,
         };
         assert!(!adoption_confirmed(Answer::Declined, &globals).unwrap());

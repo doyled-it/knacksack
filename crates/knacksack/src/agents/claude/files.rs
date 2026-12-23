@@ -37,6 +37,55 @@ pub(super) fn user_settings(env: &AgentEnv) -> PathBuf {
     env.claude_dir().join("settings.json")
 }
 
+/// Read Claude Code's last registered directory without invoking its CLI.
+pub(super) fn registered_directory(
+    env: &AgentEnv,
+    scope: &ScopeId,
+) -> Result<Option<PathBuf>, AdapterError> {
+    let path = env.claude_dir().join("plugins/known_marketplaces.json");
+    let Some(snapshot) = Snapshot::read(&path)? else {
+        return Ok(None);
+    };
+    let registry = crate::executable::read_loader_json(snapshot.text.as_bytes())
+        .map_err(|error| settings::invalid(&path, error))?;
+    let Some(entry) = registry.get(scope.marketplace_name()) else {
+        return Ok(None);
+    };
+    let location = entry["installLocation"]
+        .as_str()
+        .filter(|location| Path::new(location).is_absolute());
+    if let Some(location) = location
+        && entry["source"]["source"] == "directory"
+        && entry["source"]["path"] == location
+    {
+        return Ok(Some(PathBuf::from(location)));
+    }
+    Err(AdapterError::Foreign {
+        file: path,
+        entry: scope.marketplace_name(),
+    })
+}
+
+pub(super) fn managed_generation(path: &Path, scope_dir: Option<&Path>) -> bool {
+    path.parent() == scope_dir
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("marketplace-"))
+            .is_some_and(|number| {
+                number
+                    .parse::<u64>()
+                    .is_ok_and(|id| id > 0 && id.to_string() == number)
+            })
+}
+
+pub(super) fn read_registry(path: &Path) -> Option<Vec<u8>> {
+    Snapshot::read(path)
+        .ok()
+        .flatten()
+        .map(|snapshot| snapshot.text.into_bytes())
+}
+
 fn project_settings(root: &Path) -> PathBuf {
     root.join(".claude/settings.local.json")
 }

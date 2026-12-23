@@ -4,13 +4,14 @@ use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     agents::{
-        AdapterError, Agent, Desired, DesiredPackage, build, codex::has_multiple_hook_files,
-        support::loadable,
+        AdapterError, Agent, Desired, DesiredPackage, PartId, build,
+        codex::has_multiple_hook_files, support::loadable,
     },
     checksum::{Domain, Entry, checksum, entries_from_dir},
-    executable::{EntryFiles, applicability::approval_parts, executable_parts},
+    executable::{EntryFiles, ExecutableParts, applicability::approval_parts, executable_parts},
     lock::{Approval, Lock, LockedPackage, approval_manifest},
     manifest,
+    powers::PowerTable,
     store::Store,
 };
 
@@ -172,6 +173,7 @@ pub fn package(
         }
     };
     Ok(DesiredPackage {
+        sandbox: Default::default(),
         name: locked.name.clone(),
         version: locked.version.clone(),
         source: locked.source.clone(),
@@ -210,11 +212,7 @@ pub(super) fn computed_approvals(
     if parts.executable().next().is_none() {
         return Ok(Vec::new());
     }
-    let entries = verified_entries(name, expected, tree)?;
-    let executable = executable_parts(&entries, &EntryFiles::new(&entries))
-        .map_err(|error| AdapterError::invalid_package(name, error))?;
-    let manifest =
-        approval_manifest(&entries).map_err(|error| AdapterError::invalid_package(name, error))?;
+    let (executable, manifest) = verified_executables(name, expected, tree)?;
     Ok(approval_parts(&executable)
         .filter(|definition| {
             parts.executable().any(|part| {
@@ -228,6 +226,44 @@ pub(super) fn computed_approvals(
             (approval, powers.cloned())
         })
         .collect())
+}
+
+pub(crate) fn sandbox_tables(
+    package: &DesiredPackage,
+    agent: Agent,
+    project: bool,
+) -> Result<BTreeMap<PartId, PowerTable>, AdapterError> {
+    if package.parts.for_agent(agent).next().is_none() {
+        return Ok(BTreeMap::new());
+    }
+    let (executable, manifest) =
+        verified_executables(&package.name, &package.checksum, &package.tree)?;
+    let parts: std::collections::BTreeSet<_> = package.parts.for_agent(agent).collect();
+    Ok(approval_parts(&executable)
+        .filter(|part| build::eligible_part(agent, part))
+        .filter(|part| {
+            !(agent == Agent::Codex && project && part.kind == crate::executable::PartKind::Mcp)
+        })
+        .filter_map(|part| {
+            let (_, powers) = Approval::for_part(part, &manifest);
+            let id = PartId::from(part);
+            parts.contains(&id).then_some(())?;
+            Some((id, powers?.table()))
+        })
+        .collect())
+}
+
+fn verified_executables(
+    name: &str,
+    expected: &crate::checksum::Checksum,
+    tree: &Path,
+) -> Result<(ExecutableParts, manifest::Manifest), AdapterError> {
+    let entries = verified_entries(name, expected, tree)?;
+    let executable = executable_parts(&entries, &EntryFiles::new(&entries))
+        .map_err(|error| AdapterError::invalid_package(name, error))?;
+    let manifest =
+        approval_manifest(&entries).map_err(|error| AdapterError::invalid_package(name, error))?;
+    Ok((executable, manifest))
 }
 
 pub(super) fn verified_entries(

@@ -425,7 +425,7 @@ fn sync_restages_the_previous_marker_and_grants_twelve_hooks_without_rewriting_l
     assert!(Stamp::matching(&stamp, &session, manifest, &lock_bytes, &lock).is_some());
 
     let cache = env.codex_dir().join("plugins/cache/ks-global/demo/1.0.0");
-    super::generated::build(&package, &cache).unwrap();
+    super::generated::build(&package, &cache, None).unwrap();
     let queue = |args: &[&str], status, stdout: String| {
         runner.push(
             "codex",
@@ -617,8 +617,8 @@ fn a_second_hook_hash_different_from_the_first_leaves_config_unwritten() {
     let mut owned =
         OwnedPackage::from_desired(&scope, &package, env!("CARGO_PKG_VERSION")).unwrap();
     owned.generated_checksum =
-        Some(super::generated::build(&package, &root.join("plugins/demo")).unwrap());
-    super::generated::build(&package, &cache).unwrap();
+        Some(super::generated::build(&package, &root.join("plugins/demo"), None).unwrap());
+    super::generated::build(&package, &cache, None).unwrap();
     let plugin_key = owned.plugin_key.clone();
     owner.packages = vec![owned];
     let config = env.codex_dir().join("config.toml");
@@ -963,7 +963,7 @@ impl TrustCase {
             "{applied:?}"
         );
         let cache = env.codex_dir().join("plugins/cache/ks-global/demo/1.0.0");
-        super::generated::build(&package, &cache).unwrap();
+        super::generated::build(&package, &cache, None).unwrap();
         let hook = json!({
             "key":format!("demo@ks-global:{}", id.id),
             "pluginId":"demo@ks-global","source":"plugin","sourcePath":cache.join(file),
@@ -1284,7 +1284,7 @@ fn skipping_a_hook_cannot_authorize_a_newly_eligible_agent() {
         crate::agents::build::parts_after_without(&plugin.tree, &plugin.without).unwrap();
     let native_cache = env.codex_dir().join("plugins/cache/ks-global/demo/1.0.0");
     fs::create_dir_all(native_cache.parent().unwrap()).unwrap();
-    super::generated::build(&plugin, &native_cache).unwrap();
+    super::generated::build(&plugin, &native_cache, None).unwrap();
     let hook = |status| {
         json!({
             "key":"demo@ks-global:hooks/hooks.json:session_start:0:0",
@@ -1620,7 +1620,7 @@ fn changed_content_revokes_trust_and_refuses_grant_without_fresh_confirmation() 
             .contains("trusted_hash")
     );
     fs::remove_dir_all(&case.cache).unwrap();
-    super::generated::build(&case.package, &case.cache).unwrap();
+    super::generated::build(&case.package, &case.cache, None).unwrap();
     case.refusal(stale, "needs approval");
     let confirmed = case.approved(true);
     // A checksum-bound record without the fresh, one-use confirmation is insufficient.
@@ -1716,7 +1716,7 @@ fn verification_reuses_package_cache_evidence() {
     let owner = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
     let built = super::marketplace(&case.env, &case.scope, owner.generation).join("plugins/demo");
     let another_cache = case.cache.with_file_name("2.0.0");
-    super::generated::build(&case.package, &another_cache).unwrap();
+    super::generated::build(&case.package, &another_cache, None).unwrap();
     for cache in [&case.cache, &another_cache] {
         fs::create_dir(cache.join("__pycache__")).unwrap();
         fs::write(cache.join("__pycache__/runtime.pyc"), "runtime").unwrap();
@@ -2124,4 +2124,271 @@ fn verify_does_not_expect_a_project_plugin_to_start_an_mcp_server() {
     assert_eq!(global[0].kind, super::VerifyKind::PartMissing);
     assert!(global[0].detail.contains("demo-mcp"));
     assert_eq!(*requests.lock().unwrap(), ["mcpServerStatus/list"]);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn sync_wraps_codex_commands_and_verifies_the_cached_wrapper() {
+    use crate::sandbox::generation::{NotProbed, SandboxMode};
+    if SandboxMode::select(false, &NotProbed) == SandboxMode::None {
+        assert_ne!(std::env::var("KS_REQUIRE_SANDBOX").as_deref(), Ok("1"));
+        return;
+    }
+    use crate::{
+        agents::{
+            env::{CommandOutput, CommandRunner},
+            state::marketplace_dir,
+        },
+        exec_support::write_executable,
+        fetch::FetchOptions,
+        lock::{Lock, LockedPackage, approval_manifest},
+        scope::ScopePaths,
+        store::{Limits, NamePolicy, Store},
+        sync::{
+            engine::{Engine, Request},
+            session::Session,
+        },
+    };
+
+    let (_scratch, mut env, manager, _) = super::tests::fixture();
+    let mut package = package(&env.home, "demo");
+    let scope = ScopeId::global();
+    let hook_id = "hooks/hooks.json:pre_tool_use:0:0";
+    let plain_id = "hooks/hooks.json:pre_tool_use:0:1";
+    let hook_source = r#""${PLUGIN_ROOT}/guard" && /bin/echo safe"#;
+    fs::create_dir_all(package.tree.join("hooks")).unwrap();
+    fs::write(
+        package.tree.join("hooks/hooks.json"),
+        json!({"hooks":{"PreToolUse":[{"hooks":[
+            {"type":"command","command":hook_source},{"type":"command","command":"/bin/echo plain"}
+        ]}]}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(package.tree.join(".mcp.json"), br#"{"mcpServers":{"stdio":{"command":"node","args":["${PLUGIN_ROOT}/serve.js"],"env":{"KEEP":"text"}},"plain":{"command":"node"}}}"#).unwrap();
+    fs::write(
+        package.tree.join("ks.toml"),
+        format!("[hooks.'{hook_id}']\n[mcp.stdio]\nenv=['KEEP']\n"),
+    )
+    .unwrap();
+    let entries = entries_from_dir(&package.tree).unwrap();
+    package.checksum = checksum(Domain::Tree, &entries).unwrap();
+    let author = approval_manifest(&entries).unwrap();
+    let executable = crate::executable::executable_parts(
+        &entries,
+        &crate::executable::EntryFiles::new(&entries),
+    )
+    .unwrap();
+    let approvals = crate::executable::approval_parts(&executable)
+        .map(|part| Approval::for_part(part, &author).0)
+        .collect();
+    let cache_dir = env.home.join("store");
+    let store = Store::open(&cache_dir).unwrap();
+    store
+        .add_tree(
+            &entries,
+            &package.checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+
+    let state = env.state_dir.clone();
+    let cache = env.codex_dir().join("plugins/cache/ks-global/demo/1.0.0");
+    let config = env.codex_dir().join("config.toml");
+    let agent_cache = cache.clone();
+    let hook_file = cache.join("hooks/hooks.json");
+    let runner = Arc::new(FakeRunner::with_handler(move |spec| {
+        let command = spec.args.iter().map(String::as_str).collect::<Vec<_>>();
+        let read_config = || {
+            fs::read_to_string(&config)
+                .unwrap_or_default()
+                .parse::<toml_edit::DocumentMut>()
+                .unwrap()
+        };
+        let installed = json!({"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"});
+        let mut output = CommandOutput {
+            status: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        match command.as_slice() {
+            ["plugin", "list", "--json", "--marketplace=ks-global"] => {
+                output.stdout = json!({"installed":[installed]}).to_string();
+            }
+            ["app-server", "--stdio"] => {
+                let input = std::str::from_utf8(spec.stdin.as_deref().unwrap()).unwrap();
+                let request: serde_json::Value =
+                    serde_json::from_str(input.lines().nth(2).unwrap()).unwrap();
+                let result = match request["method"].as_str().unwrap() {
+                    "hooks/list" => {
+                        let config = read_config();
+                        let source: serde_json::Value =
+                            serde_json::from_slice(&fs::read(&hook_file).unwrap()).unwrap();
+                        let hooks = [hook_id, plain_id].iter().enumerate().map(|(i, id)| {
+                            let key = format!("demo@ks-global:{id}");
+                            let handler = source["hooks"]["PreToolUse"][0]["hooks"][i]["command"].as_str().unwrap();
+                            let command = trust::expand_command(handler, &agent_cache).unwrap();
+                            let trusted = config.get("hooks").and_then(|item| item.get("state"))
+                                .and_then(|item| item.get(&key)).and_then(|item| item.get("trusted_hash"))
+                                .is_some();
+                            json!({"key":key,"pluginId":"demo@ks-global","source":"plugin","sourcePath":hook_file,
+                                "handlerType":"command","command":command,"trustStatus":if trusted {"trusted"} else {"untrusted"},
+                                "currentHash":format!("sha256:{}/sha256:{}", "1".repeat(64), "2".repeat(64))})
+                        }).collect::<Vec<_>>();
+                        json!({"data":[{"hooks":hooks}]})
+                    }
+                    "skills/list" => {
+                        json!({"data":[{"skills":[{"pluginId":"demo@ks-global","path":agent_cache.join("skills/skill/SKILL.md")}]}]})
+                    }
+                    "mcpServerStatus/list" => {
+                        json!({"data":[{"pluginId":"demo@ks-global","name":request["params"]["serverName"],"tools":{}}]})
+                    }
+                    method => panic!("unexpected RPC method {method}"),
+                };
+                output.stdout = format!("{}\n", json!({"id":2,"result":result}));
+                output.status = -1;
+            }
+            ["plugin", "add", "demo@ks-global", "--json"] => {
+                output = manager.run(spec)?;
+                let config = read_config();
+                let root = std::path::Path::new(
+                    config["marketplaces"]["ks-global"]["source"]
+                        .as_str()
+                        .unwrap(),
+                );
+                if agent_cache.is_dir() {
+                    fs::remove_dir_all(&agent_cache).unwrap();
+                }
+                for entry in entries_from_dir(&root.join("plugins/demo")).unwrap() {
+                    let path = agent_cache.join(entry.path);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, entry.bytes).unwrap();
+                }
+            }
+            _ => return manager.run(spec),
+        }
+        Ok(output)
+    }));
+    env.runner = runner.clone();
+    let session = Session::new(
+        ScopePaths {
+            manifest: env.home.join("ks.toml"),
+            lock: env.home.join("ks.lock"),
+        },
+        scope,
+        &env.state_dir,
+    );
+    let manifest = "[dependencies]\ndemo = { path = 'demo', agents = ['codex'] }\n";
+    let lock = Lock::new(vec![LockedPackage {
+        name: package.name.clone(),
+        source: package.source.clone(),
+        checksum: package.checksum.clone(),
+        version: package.version.clone(),
+        via: None,
+        commit: None,
+        dependencies: Vec::new(),
+        without: Vec::new(),
+        agents: vec![Agent::Codex],
+        approvals,
+        agent_trust: Default::default(),
+    }])
+    .write()
+    .unwrap();
+    fs::write(&session.paths.manifest, manifest).unwrap();
+    fs::write(&session.paths.lock, &lock).unwrap();
+    let launcher = env.home.join("launcher");
+    write_executable(&launcher, "#!/bin/sh\nexit 0\n");
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&CodexAdapter],
+        cache_dir: &cache_dir,
+        stamp: &session.stamp_path(),
+        fetch: &FetchOptions::default(),
+    };
+    let run = |off| {
+        let result = engine
+            .sync(
+                &Request {
+                    trust: true,
+                    locked: true,
+                    no_sandbox: off,
+                    sandbox_probe: Some(&NotProbed),
+                    launcher_exe: Some(&launcher),
+                    ..Request::default()
+                },
+                || Ok((manifest.into(), Some(lock.clone()))),
+                |_, _, _| panic!("existing lock must satisfy manifest"),
+            )
+            .unwrap();
+        assert!(
+            result.blocked.is_none() && result.failed.is_empty(),
+            "{:?}",
+            result.failed
+        );
+        assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+        assert_eq!(
+            entries_from_dir(&store.tree_path(&package.checksum)).unwrap(),
+            entries
+        );
+        let owner = CodexAdapter.owned(&env, &session.scope).unwrap().unwrap();
+        let generated = marketplace_dir(&state, Agent::Codex, &session.scope, owner.generation)
+            .join("plugins/demo");
+        (result, owner, generated)
+    };
+    let (_, first, generated) = run(false);
+    let hook: serde_json::Value =
+        serde_json::from_slice(&fs::read(generated.join("hooks/hooks.json")).unwrap()).unwrap();
+    let mcp: serde_json::Value =
+        serde_json::from_slice(&fs::read(generated.join(".codex-mcp.json")).unwrap()).unwrap();
+    let command = hook["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    println!("Codex hook: {command}");
+    println!("Codex MCP: {}", mcp["mcpServers"]["stdio"]);
+    let link = env.state_dir.join("bin/ks");
+    assert!(command.starts_with(&format!("'{}' exec --powers ", link.display())));
+    assert!(command.contains(" --blocking --plugin-dir "));
+    assert_eq!(
+        mcp["mcpServers"]["stdio"]["command"],
+        link.to_str().unwrap()
+    );
+    assert_eq!(mcp["mcpServers"]["plain"]["command"], "node");
+    assert_eq!(
+        hook["hooks"]["PreToolUse"][0]["hooks"][1]["command"],
+        "/bin/echo plain"
+    );
+    let verification = CodexAdapter
+        .verify(&env, &session.scope, &Some(first.clone()))
+        .unwrap();
+    assert!(
+        verification.findings.is_empty(),
+        "{:?}",
+        verification.findings
+    );
+    let count = runner.calls().len();
+    assert!(run(false).0.audited);
+    assert_eq!(runner.calls().len(), count);
+    let changed = env.home.join("changed");
+    write_executable(&changed, "#!/bin/sh\nexit 1\n");
+    fs::rename(&changed, &launcher).unwrap();
+    let (_, second, _) = run(false);
+    assert!(second.generation > first.generation);
+    let (_, off, generated) = run(true);
+    assert!(off.generation > second.generation);
+    assert_eq!(
+        off.trusted.len(),
+        first.trusted.len(),
+        "explicit trust should cover the new wrapper"
+    );
+    assert_eq!(
+        serde_json::to_value(&off).unwrap()["packages"][0]["sandbox"],
+        "off"
+    );
+    assert_eq!(
+        fs::read(generated.join("hooks/hooks.json")).unwrap(),
+        fs::read(package.tree.join("hooks/hooks.json")).unwrap()
+    );
+    assert!(run(false).1.generation > off.generation);
 }

@@ -22,6 +22,7 @@ const GLOBAL_FLAGS: &[&str] = &[
     "--verbose",
     "--json",
     "--locked",
+    "--no-sandbox",
     "--color",
     "--help",
     "--version",

@@ -10,7 +10,7 @@ use semver::Version;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use crate::{checksum::Checksum, source::SourceId};
+use crate::{checksum::Checksum, sandbox::generation::SandboxMode, source::SourceId};
 
 use super::{
     AdapterError, Agent, Desired, DesiredPackage, ScopeId, project_key, state::write_json,
@@ -22,6 +22,13 @@ pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Revision of the generated marketplace layout and staged hook IDs.
 pub const GENERATOR_VERSION: u32 = 5;
+
+const fn marketplace_generator_version(agent: Agent) -> u32 {
+    match agent {
+        Agent::Claude => 6,
+        Agent::Codex => GENERATOR_VERSION,
+    }
+}
 
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;
@@ -152,6 +159,10 @@ pub struct OwnedPackage {
     pub without: Vec<String>,
     /// Digest of the inputs used to generate the tree.
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "SandboxMode::is_none")]
+    pub(crate) sandbox: SandboxMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) launcher: Option<PathBuf>,
 }
 
 /// Evidence of a particular settings entry written by the adapter.
@@ -251,6 +262,11 @@ pub enum Current {
 }
 
 impl Owner {
+    pub(crate) fn uses_current_generator(&self) -> bool {
+        self.ks_version == KS_VERSION
+            && self.generator_version == marketplace_generator_version(self.agent)
+    }
+
     /// Create an empty v1 marker for the agent and scope.
     pub fn new(agent: Agent, scope: &ScopeId) -> Self {
         Self {
@@ -261,7 +277,7 @@ impl Owner {
             marketplace: scope.marketplace_name(),
             claude_settings: None,
             ks_version: KS_VERSION.into(),
-            generator_version: GENERATOR_VERSION,
+            generator_version: marketplace_generator_version(agent),
             generation: 0,
             pending: None,
             packages: Vec::new(),
@@ -402,7 +418,7 @@ impl Owner {
         if desired.packages.is_empty() && !self.external.is_empty() {
             return Current::No("owned settings remain".into());
         }
-        if self.ks_version != KS_VERSION || self.generator_version != GENERATOR_VERSION {
+        if !self.uses_current_generator() {
             return Current::No("marketplace generator changed".into());
         }
         let mut found: BTreeMap<_, _> = self
@@ -450,6 +466,13 @@ impl Owner {
 }
 
 impl OwnedPackage {
+    pub(crate) fn changes_wrapping(&self, desired: &DesiredPackage) -> bool {
+        self.name == desired.name
+            && self.source == desired.source
+            && self.store_checksum == desired.checksum
+            && self.launcher.is_some() != desired.sandbox.launcher.is_some()
+    }
+
     /// Prepare a package marker entry before the generated tree has been built.
     pub fn from_desired(
         scope: &ScopeId,
@@ -473,6 +496,12 @@ impl OwnedPackage {
             plugin_key: scope.plugin_key(&package.name)?,
             without,
             fingerprint: package_fingerprint(package, ks_version),
+            sandbox: package.sandbox.mode,
+            launcher: package
+                .sandbox
+                .launcher
+                .as_ref()
+                .map(|launcher| launcher.link.clone()),
         })
     }
 }
@@ -508,15 +537,38 @@ pub(super) fn timestamp(time: SystemTime) -> i64 {
     }
 }
 
-fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
-    fingerprint(&FingerprintInputs {
+pub(super) fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
+    if let Some(fingerprint) = &package.sandbox.retained_fingerprint {
+        return fingerprint.clone();
+    }
+    let original = fingerprint(&FingerprintInputs {
         name: &package.name,
         version: package.version.as_ref(),
         kind: package.kind,
         store_checksum: &package.checksum,
         without: &package.without,
         ks_version,
-    })
+    });
+    if package.sandbox.mode == SandboxMode::None {
+        return original;
+    }
+    let mut hasher = Sha256::new_with_prefix(b"knacksack-sandbox-generation-v2\0");
+    hash_field(&mut hasher, &original);
+    if let Some(launcher) = &package.sandbox.launcher {
+        hash_field(&mut hasher, "enforced");
+        hash_field(
+            &mut hasher,
+            launcher.link.to_str().expect("validated launcher path"),
+        );
+        hash_field(
+            &mut hasher,
+            launcher.target.to_str().expect("validated launcher target"),
+        );
+        hash_field(&mut hasher, &launcher.identity);
+    } else {
+        hash_field(&mut hasher, "off");
+    }
+    format!("{hasher:x}", hasher = hasher.finalize())
 }
 
 /// Hash the package generation inputs in the v2 agent fingerprint domain.
@@ -579,6 +631,7 @@ pub(super) mod tests {
 
     pub(in crate::agents) fn package(name: &str) -> DesiredPackage {
         DesiredPackage {
+            sandbox: Default::default(),
             name: name.into(),
             version: Some("1.2.3".parse().unwrap()),
             source: SourceId::path("fixture").unwrap(),
