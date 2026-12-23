@@ -231,7 +231,7 @@ fn applies_without_before_rewrite() {
     put(tree.path(), ".codex-mcp.json", r#"{"gone":{}}"#);
     struct CheckParts;
     impl CommandRewrite for CheckParts {
-        fn rewrite(&self, dir: &Path, parts: &Parts) -> Result<(), BuildError> {
+        fn rewrite(&self, dir: &Path, parts: &Parts) -> Result<RewriteResult, BuildError> {
             assert_eq!(parts.skills, ["keep"]);
             assert!(parts.agents.is_empty() && parts.commands.is_empty() && parts.hooks.is_empty());
             assert_eq!(
@@ -243,7 +243,7 @@ fn applies_without_before_rewrite() {
                 ["keep"]
             );
             assert!(!dir.join("hooks").exists());
-            Ok(())
+            Ok(RewriteResult::default())
         }
     }
     let without = [
@@ -395,9 +395,9 @@ fn wraps_a_bare_skill_and_includes_the_finished_manifest_in_its_checksum() {
 fn rewrite_changes_the_checksum_and_repeated_builds_match() {
     struct Rewrite;
     impl CommandRewrite for Rewrite {
-        fn rewrite(&self, dir: &Path, _: &Parts) -> Result<(), BuildError> {
+        fn rewrite(&self, dir: &Path, _: &Parts) -> Result<RewriteResult, BuildError> {
             put(dir, "commands/new.md", "rewritten");
-            Ok(())
+            Ok(RewriteResult::default())
         }
     }
     let tree = tempdir().unwrap();

@@ -324,6 +324,7 @@ pub(super) fn package(base: &Path, name: &str) -> DesiredPackage {
     )
     .unwrap();
     DesiredPackage {
+        sandbox: Default::default(),
         name: name.into(),
         version: Some("1.0.0".parse().unwrap()),
         source: SourceId::path(name).unwrap(),
@@ -721,7 +722,7 @@ fn generated_mcp_uses_plugin_cwd_and_translates_mcp_args() {
     pkg.parts = parts::parse(&pkg.tree).unwrap();
     pkg.checksum = checksum(Domain::Tree, &entries_from_dir(&pkg.tree).unwrap()).unwrap();
     let dest = env.home.join("built");
-    super::generated::build(&pkg, &dest).unwrap();
+    super::generated::build(&pkg, &dest, None).unwrap();
     assert_eq!(
         fs::read_to_string(dest.join(".codex-mcp.json")).unwrap(),
         "{\n  \"mcpServers\": {\n    \"demo\": {\n      \"command\": \"python3\",\n      \"args\": [\n        \"./bin/demo.py\"\n      ],\n      \"cwd\": \".\"\n    }\n  }\n}\n"
@@ -741,7 +742,7 @@ fn claude_inline_hooks_keep_the_approval_id_in_the_codex_copy() {
     package.parts = parts::parse(&package.tree).unwrap();
     package.checksum = checksum(Domain::Tree, &entries_from_dir(&package.tree).unwrap()).unwrap();
     let dest = env.home.join("built");
-    super::generated::build(&package, &dest).unwrap();
+    super::generated::build(&package, &dest, None).unwrap();
     let codex: serde_json::Value =
         serde_json::from_slice(&fs::read(dest.join(".codex-plugin/plugin.json")).unwrap()).unwrap();
     assert_eq!(codex["hooks"], "./.claude-plugin/plugin.json");
@@ -796,7 +797,7 @@ fn generated_manifest_keeps_a_loader_with_only_unsupported_events() {
     assert_eq!(pkg.parts.for_agent(Agent::Codex).count(), 0);
     pkg.checksum = checksum(Domain::Tree, &entries_from_dir(&pkg.tree).unwrap()).unwrap();
     let dest = env.home.join("built");
-    super::generated::build(&pkg, &dest).unwrap();
+    super::generated::build(&pkg, &dest, None).unwrap();
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(dest.join(".codex-plugin/plugin.json")).unwrap()).unwrap();
     assert_eq!(manifest["hooks"], "./other.json");

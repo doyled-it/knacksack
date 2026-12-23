@@ -110,13 +110,45 @@ An unreachable source is reported on its package row. Other packages are
 still checked and the command exits 0. Outdated leaves the lock and agent
 installations alone. `--json` returns the same rows as structured data.
 
+## Sandbox wrappers in generated plugins
+
+On platforms with sandbox support, sync wraps commands with declared powers
+when the selected agent runs them. This includes command hooks, stdio MCP and
+LSP servers, remote MCP header helpers, monitors, and command settings such
+as the status line. HTTP and prompt hooks, remote MCP connections, and modules
+loaded inside the agent keep their original behavior. An empty powers table
+still applies the sandbox's base profile.
+
+Claude Code substitutes `${user_config.KEY}` in simple wrapped commands. If a
+command needs encoding and contains one of these placeholders, sync leaves
+the part as authored and warns that it runs without the sandbox. Remove the
+placeholder from the shell text or use exec form where the loader supports it.
+Simple Claude Code wrappers preserve the original textual substitution in the
+outer shell, where quotes, dollar signs or backticks in a plugin or project
+directory name can inject shell syntax before `ks exec` starts, while encoded
+wrappers substitute directory tokens inside the launcher.
+
+Wrapped commands use `<state_dir>/bin/ks`. Sync refreshes the link and prefers
+a stable install path on PATH when it resolves to the running executable and
+the path passes the launcher permission checks.
+A successful self-update refreshes an existing or recorded link. If the link
+or its target is missing, a shell hook exits 127 and a blocking hook can let
+the action proceed. Run `ks sync` to restore the link.
+
+Use `ks sync --no-sandbox` to rebuild a scope without wrappers. You can also
+pass the flag to `add`, `update`, `remove`, `adopt`, and `doctor --fix` when
+those commands build plugin copies. A later sync without the flag restores
+wrappers when sandbox enforcement is available. The lock and cached source
+tree still describe the publisher's original files and powers.
+
 ## No-op sync and the stamp
 
 A successful full sync stores `synced.json` under
 `<state>/commands/<scope-key>/`. Schema 4 records the scope key, the knacksack
 version, SHA-256 hashes of both scope files, the local package directories to
 rehash, each locked tree's package layout, and the packages skipped for each
-agent.
+agent. It also records the sandbox mode and which packages use the launcher
+for each agent.
 
 When the stamp matches and the agents' owned installations are current,
 `ks sync` reports `Audited` without starting an agent or opening a network

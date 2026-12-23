@@ -294,6 +294,7 @@ fn repair(
         &Request {
             agents,
             repair: true,
+            no_sandbox: globals.no_sandbox,
             repair_offline: offline,
             verbose: globals.verbose > 0,
             recheck: if offline { None } else { Some(&recheck) },
@@ -464,6 +465,7 @@ mod tests {
             json: true,
             verbose: 0,
             locked: false,
+            no_sandbox: false,
             color: ColorChoice::Never,
         };
         let run = |offline| {

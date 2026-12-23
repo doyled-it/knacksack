@@ -705,11 +705,12 @@ fn repair_bypasses_a_matching_stamp() {
         stamp: &session.stamp_path(),
         fetch: &FetchOptions::default(),
     };
-    let run = |repair| {
+    let run = |repair, no_sandbox| {
         engine
             .sync(
                 &Request {
                     repair,
+                    no_sandbox,
                     locked: true,
                     ..Request::default()
                 },
@@ -718,16 +719,22 @@ fn repair_bypasses_a_matching_stamp() {
             )
             .unwrap()
     };
-    assert!(run(false).failed.is_empty());
+    assert!(run(false, false).failed.is_empty());
     let plugin_dir = |generation| {
         marketplace_dir(&env.state_dir, Agent::Claude, &session.scope, generation)
             .join("plugins/demo")
     };
+    assert!(run(false, true).failed.is_empty());
+    let owner = ClaudeAdapter.owned(&env, &session.scope).unwrap().unwrap();
+    assert_eq!(
+        owner.generation, 1,
+        "a package without commands keeps its generation"
+    );
     fs::remove_dir_all(plugin_dir(1)).unwrap();
     let calls = runner.calls().len();
-    assert!(run(false).audited);
+    assert!(run(false, true).audited);
     assert_eq!(runner.calls().len(), calls);
-    let report = run(true);
+    let report = run(true, false);
     assert!(!report.audited);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(plugin_dir(2).is_dir());
@@ -2705,4 +2712,237 @@ fn interrupted_recovering_hook_resumes_exact_evidence_without_a_second_prompt() 
         resumed.failed
     );
     assert!(!pending.exists());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
+    use crate::sandbox::generation::{NotProbed, SandboxMode};
+    if SandboxMode::select(false, &NotProbed) == SandboxMode::None {
+        assert_ne!(std::env::var("KS_REQUIRE_SANDBOX").as_deref(), Ok("1"));
+        return;
+    }
+    use crate::{
+        agents::{env::CommandOutput, state::marketplace_dir},
+        checksum::entries_from_dir,
+        exec_support::write_executable,
+    };
+    use serde_json::{Value, json};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let source = root.join("plugin");
+    fs::create_dir_all(source.join("hooks")).unwrap();
+    fs::write(
+        source.join("hooks/hooks.json"),
+        json!({"hooks":{"PreToolUse":[{"hooks":[
+            {"command":"\"${CLAUDE_PLUGIN_ROOT}/guard\" 'a b'"},
+            {"command":"/bin/echo plain"},
+            {"command":"/bin/cat '${user_config.key}' | /bin/cat"}
+        ]}]}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        source.join(".mcp.json"),
+        br#"{"stdio":{"command":"node","args":["server.js"]},"plain":{"command":"node"},"remote":{"type":"http","url":"https://example.org","headersHelper":"/bin/cat '${user_config.header}'"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("ks.toml"),
+        "[hooks.'hooks/hooks.json:pre_tool_use:0:0']\n[hooks.'hooks/hooks.json:pre_tool_use:0:2']\n[mcp.stdio]\nenv = ['KEEP']\n[mcp.remote]\n",
+    )
+    .unwrap();
+    let cache = root.join("cache");
+    let store = Store::open(&cache).unwrap();
+    let mut locked = package("demo", SourceId::path("plugin").unwrap());
+    locked.agents = vec![Agent::Claude];
+    let original = entries_from_dir(&source).unwrap();
+    locked.checksum = checksum(Domain::Tree, &original).unwrap();
+    store_path_package(&locked, &root, &store).unwrap();
+    let tree = store.tree_path(&locked.checksum);
+    locked.approvals = desired::computed_approvals(
+        "demo",
+        &locked.checksum,
+        &crate::agents::parts::parse(&tree).unwrap(),
+        &tree,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|(approval, _)| approval)
+    .collect();
+    let lock = Lock::new(vec![locked]).write().unwrap();
+    let runner = Arc::new(FakeRunner::with_handler(|spec| {
+        let arguments = spec.args.iter().map(String::as_str).collect::<Vec<_>>();
+        let stdout = match arguments.as_slice() {
+            ["--version"] => "2.1.347",
+            ["plugin", "list", "--json"] => "[]",
+            args => panic!("unexpected arguments {args:?}"),
+        };
+        Ok(CommandOutput {
+            status: 0,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let scope = ScopeId::project(&root).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        scope,
+        &env.state_dir,
+    );
+    let manifest = "[dependencies]\ndemo={path='plugin',agents=['claude']}\n";
+    fs::write(&session.paths.manifest, manifest).unwrap();
+    fs::write(&session.paths.lock, &lock).unwrap();
+    let check_lock_command = || {
+        let test = std::env::current_exe().unwrap();
+        let binary = test.parent().unwrap().parent().unwrap().join("ks");
+        if binary.is_file() {
+            let output = std::process::Command::new(binary)
+                .args(["lock", "--locked", "--quiet"])
+                .env_clear()
+                .env("HOME", &env.home)
+                .env("PATH", "/usr/bin:/bin")
+                .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+                .env("KNACKSACK_STATE_DIR", &env.state_dir)
+                .env("KNACKSACK_CACHE_DIR", &cache)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.stdout.is_empty());
+        }
+        assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+    };
+    check_lock_command();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &FetchOptions::default(),
+    };
+    let launcher = root.join("launcher");
+    write_executable(&launcher, "#!/bin/sh\nexit 0\n");
+    let run = |off| {
+        let result = engine
+            .sync(
+                &Request {
+                    locked: true,
+                    trust: true,
+                    no_sandbox: off,
+                    launcher_exe: Some(&launcher),
+                    ..Request::default()
+                },
+                || Ok((manifest.into(), Some(lock.clone()))),
+                |_, _, _| panic!("existing lock must satisfy manifest"),
+            )
+            .unwrap();
+        assert!(
+            result.blocked.is_none() && result.failed.is_empty(),
+            "{:?}",
+            result.failed
+        );
+        assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+        assert_eq!(entries_from_dir(&tree).unwrap(), original);
+        let owner = ClaudeAdapter.owned(&env, &session.scope).unwrap().unwrap();
+        let generated = marketplace_dir(
+            &env.state_dir,
+            Agent::Claude,
+            &session.scope,
+            owner.generation,
+        )
+        .join("plugins/demo");
+        (result, owner, generated)
+    };
+    let (report, first, generated) = run(false);
+    let warnings: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|warning| warning.headline.contains("without the sandbox"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", report.warnings);
+    assert!(warnings[0].headline.contains("demo"));
+    for id in ["hooks/hooks.json:pre_tool_use:0:2", "remote"] {
+        assert!(
+            warnings[0].causes.iter().any(|cause| cause.contains(id)),
+            "{warnings:?}"
+        );
+    }
+    assert!(
+        warnings[0]
+            .help
+            .iter()
+            .any(|help| help.contains("exec form"))
+    );
+    let hook: Value =
+        serde_json::from_slice(&fs::read(generated.join("hooks/hooks.json")).unwrap()).unwrap();
+    let mcp: Value =
+        serde_json::from_slice(&fs::read(generated.join(".mcp.json")).unwrap()).unwrap();
+    let command = hook["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    println!("Claude hook: {command}");
+    println!("Claude MCP: {}", mcp["stdio"]);
+    let link = env.state_dir.join("bin/ks");
+    assert!(command.starts_with(&format!("'{}' exec --powers ", link.display())));
+    assert!(command.contains(" --blocking -- "));
+    assert_eq!(mcp["stdio"]["command"], link.to_str().unwrap());
+    assert_eq!(mcp["plain"], json!({"command":"node"}));
+    assert_eq!(
+        hook["hooks"]["PreToolUse"][0]["hooks"][1]["command"],
+        "/bin/echo plain"
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), launcher);
+    let count = runner.calls().len();
+    assert!(run(false).0.audited);
+    assert_eq!(runner.calls().len(), count);
+    let replaced = root.join("replacement");
+    write_executable(&replaced, "#!/bin/sh\nexit 1\n");
+    fs::rename(&replaced, &launcher).unwrap();
+    let (_, second, _) = run(false);
+    assert!(second.generation > first.generation);
+    let (_, off, generated) = run(true);
+    assert!(off.generation > second.generation);
+    assert_eq!(
+        serde_json::to_value(&off).unwrap()["packages"][0]["sandbox"],
+        "off"
+    );
+    assert_eq!(
+        fs::read(generated.join("hooks/hooks.json")).unwrap(),
+        fs::read(tree.join("hooks/hooks.json")).unwrap()
+    );
+    assert!(run(false).1.generation > off.generation);
+    check_lock_command();
+
+    fs::remove_file(&link).unwrap();
+    fs::write(&link, b"existing file").unwrap();
+    let error = engine
+        .sync(
+            &Request {
+                launcher_exe: Some(&launcher),
+                ..Request::default()
+            },
+            || Ok((manifest.into(), Some(lock.clone()))),
+            |_, _, _| panic!("existing lock must satisfy manifest"),
+        )
+        .err()
+        .expect("sync refuses an occupied launcher path");
+    assert!(
+        error
+            .causes
+            .iter()
+            .any(|cause| cause.contains("non-symlink"))
+    );
+    assert_eq!(fs::read(&link).unwrap(), b"existing file");
 }

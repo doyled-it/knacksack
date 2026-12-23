@@ -717,7 +717,16 @@ fn stage(
             let mut entry =
                 OwnedPackage::from_desired(scope, package, super::super::marker::KS_VERSION)?;
             let dest = plugin_dir.join(&package.name);
-            match generated::build(package, &dest) {
+            let cache = package
+                .sandbox
+                .launcher
+                .as_ref()
+                .map(|_| {
+                    let version = generated::cache_version(package)?;
+                    Ok::<_, AdapterError>(trust::cache_base(env, &entry).join(version))
+                })
+                .transpose()?;
+            match generated::build(package, &dest, cache.as_deref()) {
                 Ok(hash) => {
                     entry.generated_checksum = Some(hash);
                     entry.codex_hook_ids = trust::supported_hook_ids(&dest)?;

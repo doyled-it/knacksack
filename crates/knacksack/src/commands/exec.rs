@@ -5,6 +5,7 @@ pub(super) fn run(args: ExecArgs) -> ExitCode {
         &args.powers,
         &args.part,
         args.command_b64.as_deref(),
+        args.expand_agent_tokens,
         args.argv,
         args.plugin_dir,
     ) {

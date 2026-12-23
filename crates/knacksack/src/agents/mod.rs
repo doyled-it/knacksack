@@ -259,6 +259,7 @@ pub struct DesiredPackage {
     /// Lock approvals whose executable and powers digests the core verified
     /// against this exact package source and store tree.
     pub approvals: Vec<Approval>,
+    pub(crate) sandbox: crate::sandbox::generation::Generation,
 }
 
 impl DesiredPackage {
@@ -510,6 +511,13 @@ pub enum AdapterWarning {
         /// Component ignored by the agent.
         part: String,
     },
+    /// Declared commands in a package that must run in their original form.
+    UnwrappedCommands {
+        /// Package containing the commands.
+        package: String,
+        /// Parts and the reason each kept its original command.
+        parts: Vec<build::UnwrappedPart>,
+    },
     /// Hooks in one package need variable substitutions the adapter cannot verify.
     HookCommandUnsupported {
         /// Package containing the hooks.
@@ -575,6 +583,24 @@ impl AdapterWarning {
             Self::PartIgnored { package, part } => {
                 Diagnostic::warning(format!("a component in {package:?} was ignored"))
                     .cause(format!("the agent does not support {part}"))
+            }
+            Self::UnwrappedCommands { package, parts } => {
+                let mut warning = Diagnostic::warning(format!(
+                    "parts in {package:?} run without the sandbox"
+                ))
+                .help(
+                    "remove the placeholder from the shell text or use exec form where supported",
+                );
+                warning.causes.extend(parts.iter().map(|part| {
+                    let id = crate::output::sanitize::entry(&part.part.id);
+                    let explanation = match part.reason {
+                        build::UnwrappedReason::UserConfigInEncodedCommand => {
+                            "Claude Code cannot substitute the user configuration placeholder inside a wrapped command"
+                        }
+                    };
+                    format!("{id}: {explanation}")
+                }));
+                warning
             }
             Self::HookCommandUnsupported { package, hooks } => {
                 Self::hook_command_diagnostic(package, hooks, verbose)
@@ -969,6 +995,11 @@ pub enum AdapterError {
         /// Key the adapter refused to edit.
         entry: String,
     },
+    /// The launcher bin directory is a link or has unsafe permissions.
+    SandboxLauncherDirectory {
+        /// Directory the launcher refused to use.
+        path: PathBuf,
+    },
     /// The settings file is a symbolic link.
     SettingsSymlink {
         /// Link the adapter refused to edit.
@@ -1086,6 +1117,11 @@ impl fmt::Display for AdapterError {
             Self::InvalidSettingsPath { path, .. } => {
                 write!(output, "invalid agent settings path {}", path.display())
             }
+            Self::SandboxLauncherDirectory { path } => write!(
+                output,
+                "{} must be a real sandbox launcher directory with mode 0700",
+                path.display(),
+            ),
             Self::Io { path, message } => write!(output, "{}: {message}", path.display()),
             Self::Unsupported { what } => write!(output, "unsupported agent operation: {what}"),
             Self::UntestedHookEvent => output.write_str(
@@ -1196,6 +1232,11 @@ impl From<AdapterError> for Diagnostic {
                         path.display()
                     )
                 },
+            ),
+            AdapterError::SandboxLauncherDirectory { path } => (
+                "cannot use sandbox launcher directory",
+                format!("{} must be a real directory with mode 0700", path.display()),
+                "use a real directory with mode 0700 for the launcher, then run ks sync".into(),
             ),
             AdapterError::Io { path, message } => {
                 let help = if message.contains("KNACKSACK_STATE_DIR") {
