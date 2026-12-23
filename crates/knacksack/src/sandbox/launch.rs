@@ -164,8 +164,8 @@ mod unix {
             .map(|(_, value)| value.clone());
         let developer_dir = child_env
             .iter()
-            .find(|(name, _)| name == "DEVELOPER_DIR")
-            .map(|(_, value)| PathBuf::from(value));
+            .position(|(name, _)| name == "DEVELOPER_DIR")
+            .map(|index| PathBuf::from(child_env.remove(index).1));
         let state_tmp = part_tmp(&state, part, plugin_dir.as_deref())?;
         child_env.push(tmpdir_override(&state_tmp));
         let context = Context {
