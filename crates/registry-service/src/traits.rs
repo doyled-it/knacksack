@@ -1,13 +1,13 @@
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use ed25519_dalek::{Signer as _, SigningKey};
-use knacksack::registry::Timestamp;
+use knacksack_index::registry::Timestamp;
 use serde::Deserialize;
 
 #[allow(async_fn_in_trait)]
 pub trait GitHub {
     /// Return locally available GitHub OIDC keys. Load and refresh them outside request handling.
-    fn jwks(&self) -> Result<&Jwks, ServiceError>;
+    fn jwks(&self) -> Result<Cow<'_, Jwks>, ServiceError>;
     /// Confirm that the registry OAuth app issued the device token. Adapters must never log the token.
     async fn token_app_matches(&self, token: &str) -> bool;
     async fn repo(&self, token: Option<&str>, full_name: &str) -> Result<GhRepo, ServiceError>;
@@ -30,12 +30,12 @@ pub trait GitHub {
     ) -> Result<Vec<u8>, ServiceError>;
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Jwks {
     pub keys: Vec<Jwk>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Jwk {
     pub kid: Option<String>,
     pub kty: String,

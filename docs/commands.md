@@ -216,6 +216,15 @@ ks tree
 
 Show every dependency chain that leads to a locked package. If two packages share a name, give the full source to pick one. It works offline.
 
+When the package tree verifies, `ks why` shows findings below the executable
+parts and their declared powers. Parts with matching findings share a block.
+Use `-v` to see every finding and each location the reader could not follow.
+With `--json`, `executables` lists `{kind, id, path, code}` entries for the
+parts a targeted agent loads in the queried package. `code` uses the
+[local info format](#ks-info). JSON omits `executables` when only the lock
+is available or a loader cannot be read. Text output warns when a loader
+cannot be read.
+
 For a folder marketplace outside the project, the `marketplace folder:` line shows the declared path and its resolved absolute path. With `--json`, the `marketplace_folder` object contains `declared` and `resolved`.
 
 ```sh
@@ -279,7 +288,7 @@ Search the registry by package name.
 ks search <query>
 ```
 
-The search reads the signed registry snapshot and fetches at most 20 matching package files. The result marks executable parts with `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]` when a resolvable version has a declared record or an undeclared flag for that kind. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
+The search reads the signed registry snapshot and fetches at most 20 matching package files. It filters out delisted packages after fetching, so it can show fewer than 20 results even when more names match. The result marks executable parts with `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]` when a resolvable version has a declared record or an undeclared flag for that kind. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
 
 With `--json`, each result has the boolean keys `hooks`, `mcp`, `lsp`, `monitor`, `module` and `setting`. Each key is true when the corresponding mark would appear in the text result.
 
@@ -297,6 +306,7 @@ output shows the commit as seven characters and describes registered executable
 parts with the powers their publisher declared. By default, flags for
 undeclared powers name the kind of part. `-v` and `--json` add the full commit,
 numeric IDs, raw part IDs and digests, including the IDs in undeclared flags.
+Look up a delisted package by its full `owner/name` to see the `[delisted]` marker.
 Registry lookups need a configured registry, like `ks search`.
 
 | Option | Effect |
@@ -306,8 +316,11 @@ Registry lookups need a configured registry, like `ks search`.
 With `--local`, the **Source** section identifies the package and says it
 matches `ks.lock`. **What it can do** describes the capabilities of the
 parts the targeted agents load. **What the code does** explains what the
-publisher declared. Add `-v` to expand capabilities and see raw part IDs,
-commands and arguments, part digests, and powers digests.
+publisher declared and shows what `ks` found in the code of those parts.
+Add `-v` for every finding and every location the reader could not follow,
+along with expanded capabilities, raw part IDs, commands and arguments,
+part digests, and powers digests. The local lookup works offline and leaves
+the package and cache untouched.
 
 The review prints to standard output without prompting. Parts ignored by
 all targeted agents are listed below it with the reason. For a bare skill,
@@ -329,6 +342,16 @@ for each part.
 | `path` | Definition file path, or null when only the lock is available. |
 | `agents` | Names of the targeted agents that can run the part. |
 | `ignored_reason` | Reason the targeted agents do not run the part, or null. |
+| `code` | Full code findings for a runnable part. Null for a lock-only entry or when no targeted agent loads the part, including a hook event that Codex does not load when Codex is the only target. |
+
+The `code` object has `hosts`, `programs`, `writes`, `env`, and `reads`
+lists of `{name, file, line}` observations, and `unfollowed` entries of
+`{reason, file, line}`. `download` gives `{spec, source, exact, every_start}`
+for a recognized package download, or null. `every_start` indicates whether
+the launch command requests a download on every start. `files` gives `read` paths,
+`skipped` pairs of `[path, reason]`, and `package_limit_reached`.
+`reader_version` identifies the reader's findings format. JSON lists
+include every observation regardless of `-v`.
 
 Lock-only labels can name the definition file only when the part ID carries
 the path. For example, a language server approval records `pyright-lsp`
@@ -372,6 +395,22 @@ Errors give exit code 1. Warnings alone give exit code 0. A marketplace check wa
 A project check warns about absolute marketplace paths because they are machine specific. An authoring check warns about dependencies that would block release, including dependencies that use a local marketplace alias or a path outside the package. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
 
 A plugin that contains agent definitions alongside other components gets a note when it targets Codex. A plugin with only agent definitions and packaging files gets a warning because Codex skips the plugin. In JSON, notes appear in the `warnings` array with `"level": "note"`. The status line counts warnings only.
+
+In text mode, each package folder with executable parts that its targeted
+agents load gets one advisory note in the same layout as the trust review.
+Within each topic, findings appear in file, line, and name order. The
+default view shows one definition-site location per name in each group.
+Use `-v` to list every distinct finding and each location the reader could
+not follow. `--quiet` suppresses these notes.
+
+With `--json`, findings appear only in the top-level `code` array, which
+contains `{plugin, plugin_path, kind, id, path, code}` entries. `plugin` is
+the manifest package name, or the package folder name if the manifest gives
+none. `plugin_path` is relative to the checked folder, or null for the checked
+folder itself. `path` is relative to the package folder. `code` uses the
+[local info format](#ks-info).
+
+If the root `SKILL.md` of a bare skill or plugin is a symlink, `ks check`, `ks lock`, and `ks sync` report that plugin components cannot be symlinks. Installation copies the entire source tree, so this also applies to a root file outside the plugin's declared components. Replace the symlink with a regular file.
 
 ## ks version
 

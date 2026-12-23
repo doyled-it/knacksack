@@ -1,4 +1,4 @@
-pub use knacksack::manifest::Powers as DeclaredPowers;
+pub use knacksack_index::manifest::Powers as DeclaredPowers;
 
 pub struct ScanFile<'a> {
     pub path: &'a str,
@@ -6,29 +6,39 @@ pub struct ScanFile<'a> {
 }
 
 pub fn scan(files: &[ScanFile<'_>], declared: &DeclaredPowers) -> Vec<String> {
-    let mut flags = Vec::new();
-    for file in files {
-        for (index, bytes) in file.bytes.split(|&byte| byte == b'\n').enumerate() {
-            let Ok(line) = std::str::from_utf8(bytes) else {
-                continue;
-            };
+    files
+        .iter()
+        .flat_map(|file| scan_file(file, declared))
+        .collect()
+}
+
+pub(crate) fn scan_file<'a>(
+    file: &'a ScanFile<'a>,
+    declared: &'a DeclaredPowers,
+) -> impl Iterator<Item = String> + 'a {
+    file.bytes
+        .split(|&byte| byte == b'\n')
+        .enumerate()
+        .filter_map(|(index, bytes)| {
+            let line = std::str::from_utf8(bytes).ok()?;
             let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            for (code, found) in [
+            (!line.is_empty() && !line.starts_with('#')).then_some((index, line))
+        })
+        .flat_map(move |(index, line)| {
+            [
                 ("network", declared.net.is_empty() && uses_network(line)),
                 ("fs-write", writes_outside(line, &declared.fs.write)),
                 ("env", declared.env.is_empty() && reads_environment(line)),
                 ("exec", runs_undeclared(line, &declared.exec)),
-            ] {
-                if found {
-                    flags.push(format!("{code}: {}:{}", file.path, index + 1));
-                }
-            }
-        }
-    }
-    flags
+            ]
+            .into_iter()
+            .filter(|(_, found)| *found)
+            .map(move |(code, _)| format!("{code}: {}:{}", file.path, index + 1))
+        })
+}
+
+pub(crate) fn file_not_read(path: &str) -> String {
+    format!("file-not-read: {path}")
 }
 
 fn words(line: &str) -> impl Iterator<Item = &str> + Clone {
@@ -92,7 +102,7 @@ fn runs_undeclared(line: &str, declared: &[String]) -> bool {
     })
 }
 
-fn declares_program(token: &str, declared: &[String]) -> bool {
+pub(crate) fn declares_program(token: &str, declared: &[String]) -> bool {
     declared
         .iter()
         .any(|allowed| allowed == token || (program(token) == token && program(allowed) == token))
@@ -156,7 +166,7 @@ fn first_path(text: &str) -> Option<&str> {
     .filter(|path| !path.is_empty())
 }
 
-fn write_allowed(path: &str, declared: &[String]) -> bool {
+pub(crate) fn write_allowed(path: &str, declared: &[String]) -> bool {
     if path.split(['/', '\\']).any(|component| component == "..")
         || path.contains(['$', '`', '*', '?'])
     {
@@ -213,7 +223,7 @@ mod tests {
             net: vec!["example.com".into()],
             env: vec!["TOKEN".into()],
             exec: vec!["/usr/bin/ssh".into()],
-            fs: knacksack::manifest::FsPowers {
+            fs: knacksack_index::manifest::FsPowers {
                 write: vec!["./output".into()],
                 ..Default::default()
             },
@@ -228,7 +238,7 @@ mod tests {
             bytes: b"open('/etc/x', 'w')\ntee ./output-other/file\nrm -rf ~/path\n",
         }];
         let declared = DeclaredPowers {
-            fs: knacksack::manifest::FsPowers {
+            fs: knacksack_index::manifest::FsPowers {
                 write: vec!["./output".into()],
                 ..Default::default()
             },

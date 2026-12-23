@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::ExitCode;
+use crate::checksum::Checksum;
 use crate::output::diagnostic::Diagnostic;
 
 use cache::Entry;
@@ -25,12 +26,8 @@ pub use url::{MarketplaceUrl, UrlError};
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 fn checksum(bytes: &[u8]) -> String {
-    format!("sha256:{}", digest(bytes))
+    Checksum::from_digest(Sha256::digest(bytes).into()).to_string()
 }
 
 pub struct Reader<T: Transport> {

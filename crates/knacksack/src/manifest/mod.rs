@@ -1,41 +1,42 @@
-//! ks.toml manifest: parse, validate and format-preserving edits.
+//! ks.toml manifest editing and CLI diagnostics.
 
 mod edit;
-mod schema;
-mod validate;
 
 #[cfg(test)]
 mod tests;
 
-pub use knacksack_index::Agent;
+use crate::{ExitCode, output::diagnostic::Diagnostic};
 
 pub use edit::{EditError, ManifestDoc};
-pub use schema::{
-    Dependency, DependencySpec, FsPowers, Manifest, Marketplace, MarketplaceLocation,
-    MarketplacePlugin, MarketplaceRemote, Package, Powers,
+pub use knacksack_index::manifest::{
+    Agent, Dependency, DependencySpec, FsPowers, Manifest, ManifestError, ManifestProblem,
+    Marketplace, MarketplaceLocation, MarketplacePlugin, MarketplaceRemote, Package, Powers, parse,
 };
-pub use validate::{ManifestError, ManifestProblem};
-pub(crate) use validate::{
+pub(crate) use knacksack_index::manifest::{
     absolute_marketplace_path, normalize_plugin_path, valid_marketplace_path, valid_without,
 };
 
-/// Parse the manifest syntax and validate every declared dependency and power.
-pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
-    let parsed = toml::from_str(text)
-        .map_err(|error| ManifestError::toml(text, error.message(), error.span()))?;
-    validate::check_unknown_keys(&parsed)?;
-    let manifest: Manifest =
-        toml::from_str(text).map_err(|error| ManifestError::deserialize(text, error))?;
-    validate::check_marketplace_form(text, &manifest.marketplaces)?;
-    manifest.validate()?;
-    Ok(manifest)
+impl From<ManifestError> for Diagnostic {
+    fn from(error: ManifestError) -> Self {
+        let mut diagnostic = Self::new("invalid ks.toml manifest", ExitCode::Failure);
+        for problem in error.problems {
+            diagnostic = diagnostic
+                .cause(format!(
+                    "{}: {}: {}",
+                    problem.table, problem.headline, problem.cause
+                ))
+                .help(problem.help);
+        }
+        diagnostic
+    }
 }
 
-impl Manifest {
-    pub(crate) fn check_marketplace_scope(
-        &self,
-        global: bool,
-    ) -> Result<(), crate::output::diagnostic::Diagnostic> {
+pub(crate) trait ManifestScope {
+    fn check_marketplace_scope(&self, global: bool) -> Result<(), Diagnostic>;
+}
+
+impl ManifestScope for Manifest {
+    fn check_marketplace_scope(&self, global: bool) -> Result<(), Diagnostic> {
         if global
             && let Some((name, path)) =
                 self.marketplaces
@@ -47,7 +48,7 @@ impl Manifest {
                         _ => None,
                     })
         {
-            return Err(crate::output::diagnostic::Diagnostic::problem(
+            return Err(Diagnostic::problem(
                 "a global folder marketplace requires an absolute path",
             )
             .cause(format!("marketplace {name:?} declares {path:?}"))

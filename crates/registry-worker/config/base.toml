@@ -1,0 +1,9 @@
+hold_hours = 24
+min_account_age_days = 14
+meta_ttl_hours = 48
+transfer_threshold = 2
+
+[limits]
+max_tarball_bytes = 8388608
+max_inflated_bytes = 25165824
+max_entries = 2000
