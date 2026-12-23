@@ -282,7 +282,7 @@ under **What the code does**. An empty declaration says `declares nothing`,
 as it does in `ks info` and `ks why`.
 For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
-The review also says `ks cannot verify this code.`
+The review says `ks cannot verify this code.` and shows any findings from the available package code with file and line references, then summarizes places `ks` could not follow.
 
 When sync or add needs only local confirmation, it shows a compact review if
 every agent that will run the package owns it in this scope and the approvals

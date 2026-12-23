@@ -238,7 +238,7 @@ pub struct EdgeFact {
 pub enum SolveError {
     NoSolution(Box<NoSolution>),
     Catalog {
-        error: CatalogError,
+        error: Box<CatalogError>,
         fetch: Option<FetchUrl>,
     },
     TooManyUnavailable {

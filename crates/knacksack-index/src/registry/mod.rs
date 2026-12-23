@@ -13,7 +13,7 @@ mod verify;
 pub use hint::ShortNameHint;
 pub use key::PackageKey;
 pub use key::github_source_owner;
-pub use keys::{KeysFile, OnlineKey};
+pub use keys::{KeysFile, OnlineKey, decode_public_key, verifies_signature};
 pub use meta::{Meta, Signature};
 pub use package::{
     DependencyRecord, ExecutableRecord, PackageFile, PackageIdentity, PublishChecks, PublishRecord,

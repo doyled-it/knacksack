@@ -51,6 +51,31 @@ GitHub, publish both crates on crates.io, and update the Homebrew tap.
 
 ## Publish
 
+Before tagging 0.1.0, complete the [production key ceremony](docs/registry-keys.md)
+to create the active root. Set `KS_SPARE_ROOT_DIR` to a private directory outside
+Git on separate offline signing media in the spare custodian's control. Generate
+and back up a second root using the key rotation procedure. Keep its seed and
+verified backup under separate custody from the active root.
+
+```sh
+cargo build -p registry-tools --locked
+target/debug/registry-tools gen-key --id production-root-2 --out "$KS_SPARE_ROOT_DIR"
+sed 's/^ed25519-public://' "$KS_SPARE_ROOT_DIR/production-root-2.pub"
+```
+
+Between the markers in `crates/knacksack/src/registry_client/pinned.rs`, paste
+the production index URL, the two root key IDs and their untagged base64
+public keys, and the production OAuth app client ID as `Some("...")`. Keep the
+production OIDC audience set to `knacksack-registry`. Run
+`scripts/check-pinned-roots.sh` and commit the pins.
+
+The Release workflow checks the HTTPS production hostname, two distinct
+32-byte base64 public keys with unique nonempty IDs, the production audience,
+and a nonempty OAuth client ID. It also loads the compiled pins before building
+tagged artifacts. To reject staging pins, set the optional
+`KS_FORBIDDEN_KEYS` Actions variable to their key IDs and base64 public keys,
+separated by spaces. An unset variable leaves the staging list empty.
+
 1. Fetch `main` and select the exact commit that passed the rehearsal and
    its push CI run. Set `tag` to the Cargo version with a leading `v`.
    Only stable tags of the form `vMAJOR.MINOR.PATCH` trigger publication.

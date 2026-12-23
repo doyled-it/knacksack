@@ -52,8 +52,8 @@ impl Github {
 }
 
 impl GitHub for Github {
-    fn jwks(&self) -> Result<&Jwks, ServiceError> {
-        Ok(&self.oidc_keys)
+    fn jwks(&self) -> Result<std::borrow::Cow<'_, Jwks>, ServiceError> {
+        Ok(std::borrow::Cow::Borrowed(&self.oidc_keys))
     }
     async fn token_app_matches(&self, token: &str) -> bool {
         self.count();
@@ -1135,7 +1135,11 @@ fn operator_unfreeze_requires_a_consistent_repaired_store() {
         let store = f.service.writer().store();
         let original = store.get(PATH).await.unwrap().0;
         store.put(PATH, b"damaged", Expect::Any).await.unwrap();
-        assert!(f.service.writer().check_consistency().await.is_err());
+        // The daily job calls resign even when publishing is paused.
+        assert_eq!(
+            f.service.writer().resign().await.unwrap_err().kind,
+            "index_inconsistent"
+        );
         let health = || Request {
             method: "GET".into(),
             path: "/v1/health".into(),
@@ -1154,6 +1158,10 @@ fn operator_unfreeze_requires_a_consistent_repaired_store() {
             503,
         );
         store.put(PATH, &original, Expect::Any).await.unwrap();
+        assert_eq!(
+            status(f.service.handle(health()).await, 503)["frozen"],
+            true
+        );
         status(
             f.operator("unfreeze", "repaired", json!({}), &[0]).await,
             200,

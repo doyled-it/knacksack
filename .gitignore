@@ -8,3 +8,5 @@ docs/superpowers/specs/*
 /target
 __pycache__/
 .wrangler/
+
+/docs/proof/registry-live-shots/

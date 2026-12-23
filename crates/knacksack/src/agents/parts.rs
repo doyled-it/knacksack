@@ -307,10 +307,12 @@ fn hook_action(hook: &JsonObject) -> String {
 
     match hook.get("type").and_then(Value::as_str) {
         None | Some("command") => {}
-        Some("http") if let Some(url) = hook.get("url").and_then(Value::as_str) => {
-            return format!("sends an HTTP request to `{}`", entry(url));
-        }
         Some(handler) => {
+            if handler == "http"
+                && let Some(url) = hook.get("url").and_then(Value::as_str)
+            {
+                return format!("sends an HTTP request to `{}`", entry(url));
+            }
             let article = if handler == "agent" { "an" } else { "a" };
             return format!("is {article} `{}` hook that ks cannot show", entry(handler));
         }

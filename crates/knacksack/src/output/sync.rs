@@ -95,6 +95,10 @@ impl<'a> TerminalPrompter<'a> {
 }
 
 impl Prompter for TerminalPrompter<'_> {
+    fn shows_review(&self) -> bool {
+        can_confirm(self.globals)
+    }
+
     fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer {
         let (stdin, stderr) = (io::stdin(), io::stderr());
         let (stdin_terminal, stderr_terminal) = (stdin.is_terminal(), stderr.is_terminal());

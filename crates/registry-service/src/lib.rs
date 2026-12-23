@@ -5,6 +5,7 @@ pub mod index;
 pub mod limits;
 pub mod names;
 pub mod operator;
+mod read;
 pub mod scan;
 pub mod state;
 pub mod store;
@@ -13,5 +14,7 @@ mod text;
 pub mod traits;
 pub mod verify;
 
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 mod test_support;

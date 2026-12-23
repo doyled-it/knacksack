@@ -20,7 +20,7 @@ use crate::{
     fetch::FetchOptions,
     git::{self, CacheRepo},
     lock::{Lock, LockedPackage},
-    manifest,
+    manifest::{self, ManifestScope},
     output::{
         diagnostic::Diagnostic,
         sanitize,

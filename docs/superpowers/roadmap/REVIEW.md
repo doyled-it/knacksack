@@ -111,6 +111,8 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 
 - 2026-12-21, temp cleanup (root): the machine's temp cleanup deleted files left untouched for days under session scratch folders; the read-code lead lost its measurement corpus and labels. Leads keep measurement data and anything a gate rests on under a gitignored folder in their worktree, not in /tmp. #18 gets its own lead inside the trust epic while the trust lead runs #80.
 
+- 2026-12-21, #80 lead replaced (root): the worktree cleanup removed the read-code lead's worktree after PR 128 merged, which closed the lead before it relayed Michael's three answers. A new lead (read-code-finish) took the follow-ups from origin/main. The old lead's local design notes are gone; the merged code and docs/proof/read-code.md carry what matters.
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -145,6 +147,12 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-21, #116 sections: boxes, shown full screen so resizing redraws them; minimum 50 columns and 10 rows; KNACKSACK_NO_FULLSCREEN=1 opt-out with no mouse capture; ks info --local prints the same review. Passed the S gate on PR 120.
 
 - 2026-12-21, 0.1.0 scope: both read-code (#80) and sandbox-exec (#18) are in; the registry goes live with 0.1.0; publish to GitHub Release binaries, crates.io, the Homebrew tap and the live docs site. #18 starts now in parallel with #80 (Version 10 drops read-code from its dependencies), and a new issue deploys the registry on Cloudflare Workers, starting now.
+
+- 2026-12-21, #80 output: the review lists only what ks found plus "ks could not follow N places", and never says "no sign". "ks cannot verify this code." prints once at the top of the block, and the could-not-follow line is indented under its group. A hook's own launcher is always listed under "starts", including a direct `python3 x.py`.
+- 2026-12-21, #80 gate G bar: never silent, recall and precision reported against hand labels, an independent item-correctness review, plus a sensitive-places pass. Passed on PR 128.
+- 2026-12-21, #80 follow-ups: downloaded packages name their source ("It downloads `pkg@version` from npm each time it starts, and ks cannot see its code."), and add that the publisher can change what runs only when the version is not exact. No closed-world claim. Keep 5 items per topic and 48 characters, and add the findings to ks info (full list with -v), ks why, --json and ks check before 0.1.0.
+- 2026-12-21, #18 gate D: landlock, rustix and signal-hook approved. Linux limits TCP only on kernel 6.7 and newer; UDP stays open and the review says so. Undeclared parts run unsandboxed with the red line. Undeclared environment variables are dropped.
+- 2026-12-21, #123 gate D: the registry code moves into the index crate; worker, worker-build, wasm-bindgen and getrandom (js) in the Worker crate only. Mirror at the public repo doyled-it/knacksack-registry-mirror. keys.json lasts 180 days. Hosts registry.knacksack.doyled-it.com and registry-staging.knacksack.doyled-it.com. Defaults: 24 h response, 24 h hold, 14-day account age, three operator keys with threshold 2.
 
 ## Waiting for Michael's go (outward steps)
 

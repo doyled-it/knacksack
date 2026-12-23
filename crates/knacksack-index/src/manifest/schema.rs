@@ -2,9 +2,10 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use knacksack_index::{Agent, ApprovalKind};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Deserializer, de};
+
+use crate::{Agent, ApprovalKind, powers::PowerTable};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -51,7 +52,7 @@ impl Manifest {
         }
     }
 
-    pub(crate) fn powers_tables(
+    pub fn powers_tables(
         &self,
     ) -> impl Iterator<Item = (ApprovalKind, &'static str, &BTreeMap<String, Powers>)> {
         ApprovalKind::ALL
@@ -248,8 +249,8 @@ pub struct Powers {
 
 impl Powers {
     /// The canonical table the registry index records: sorted, without duplicates.
-    pub fn table(&self) -> knacksack_index::powers::PowerTable {
-        knacksack_index::powers::PowerTable::canonical(
+    pub fn table(&self) -> PowerTable {
+        PowerTable::canonical(
             &self.fs.read,
             &self.fs.write,
             &self.net,
