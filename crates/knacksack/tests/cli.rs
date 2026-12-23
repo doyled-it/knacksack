@@ -163,6 +163,7 @@ fn registry_read_commands_report_the_unconfigured_registry() {
             binary
                 .env("KNACKSACK_CONFIG_DIR", config.path())
                 .env("KNACKSACK_STATE_DIR", config.path().join("state"))
+                .env("KNACKSACK_REGISTRY_ROOT_KEYS", "")
                 .args(args)
                 .assert()
                 .code(1)

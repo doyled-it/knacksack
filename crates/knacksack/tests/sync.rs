@@ -4184,6 +4184,7 @@ fn local_info_respects_targets_and_registry_short_names_keep_their_meaning() {
     assert!(!output.contains("assume it can read"), "{output}");
     for name in ["demo", "team/demo"] {
         command(root)
+            .env("KNACKSACK_REGISTRY_ROOT_KEYS", "")
             .args(["info", name])
             .assert()
             .failure()
