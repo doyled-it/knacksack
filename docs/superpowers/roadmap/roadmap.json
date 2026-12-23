@@ -1,7 +1,7 @@
 {
   "title": "knacksack v1",
   "version": "Version 11",
-  "date": "2026-12-21",
+  "date": "2026-12-23",
   "agreed": true,
   "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
   "rule": "We work only from this roadmap. Any change needs Michael's approval, or a genuinely good reason stated in the next update. Nothing that depends on approach C starts before the agent proof reports. The registry may slip to v1.1 behind a fixed index format.",
@@ -704,7 +704,15 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/147"
+        },
+        {
+          "gate": "G",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/blob/main/docs/proof/sandbox.md",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-23"
         },
         {
           "gate": "M",
@@ -1367,7 +1375,8 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/146"
         },
         {
           "gate": "S",
@@ -1740,6 +1749,66 @@
           "author": "root",
           "title": "Registry code moved into the index crate",
           "text": "PR 125 moved the manifest types into knacksack-index so the registry Worker builds for WebAssembly. PR 98 refuses a symlinked root SKILL.md the same way in lock, check and sync."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-23",
+      "author": "root",
+      "title": "Sandbox enforcement merged",
+      "text": "knacksack exec and the sandbox merged (PRs 148, 129, 131, 133, 134, 135, 147), with the terminal signal fix (PR 126) and the credentialed URL fix (PR 149). Gates D, R and G passed. Before the 0.1.0 tag, macOS launch time is measured again on a quiet machine. Gate M waits for the release.",
+      "children": [
+        {
+          "date": "2026-12-23",
+          "author": "root",
+          "title": "Gate G passed on behaviour",
+          "text": "docs/proof/sandbox.md records 116 passing checks on macOS and Linux with real Claude Code and Codex under a scratch HOME: declared access worked, undeclared access was denied, and the real-home audit matched. Linux added a median of 1 to 5 ms per launch. The macOS timing run was taken at load averages 21 to 70 and 8 of 15 cases missed 50 ms, so Michael asked for a re-measure before the tag."
+        },
+        {
+          "date": "2026-12-23",
+          "author": "root",
+          "title": "Michael accepted six calls and asked for one fix",
+          "text": "Accepted as built: Linux network rules filter by port only; environment pass-through is an exact name list; a part with a user_config placeholder runs unwrapped with a warning; a failed launch probe leaves wrapped packages as they are; macOS directory entry names are listable and the proxy sends the host upstream; Landlock gaps are documented. Fixed before 0.1.0 in PR 149: capability rows, needed[].command and review_detail no longer show URL credentials, queries or fragments."
+        },
+        {
+          "date": "2026-12-23",
+          "author": "root",
+          "title": "Review found and fixed one blocking issue",
+          "text": "The final independent review showed a part could set DEVELOPER_DIR in its own environment and widen the programs it may start on macOS. Fixed with trusted-root-only selection of Apple developer tools, checked on real Xcode CI runners."
+        },
+        {
+          "date": "2026-12-23",
+          "author": "root",
+          "title": "PR 127 replaced by PR 148",
+          "text": "PR 127 closed when its base branch was deleted at the PR 124 merge. Its branch reopened as PR 148 on main. The rest of the stack merged with each next PR retargeted to main before the merged branch was deleted."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-23",
+      "author": "root",
+      "title": "Read-code follow-ups merged",
+      "text": "PR 132 merged: downloaded packages name their source, -v lists every item uncut, and ks info, ks why, ks check and --json carry the same findings. Read-code is complete apart from gate M at release.",
+      "children": [
+        {
+          "date": "2026-12-23",
+          "author": "root",
+          "title": "Deviations root accepted",
+          "text": "docker and podman without --pull=always say \"when it starts\"; download specs are never cut; ks check code notes are silent under --quiet and stay out of the JSON warnings array."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-23",
+      "author": "root",
+      "title": "Registry code on main, staging approved",
+      "text": "The Worker adapters, key tools, entry and pages, mirror, deploy scripts, client pins, delisted search and staging proof tooling merged (PRs 136 to 146). Michael gave the go for staging only. The staging run waits on his Cloudflare account, contact domain and OAuth app. Production needs its own go.",
+      "children": [
+        {
+          "date": "2026-12-23",
+          "author": "root",
+          "title": "Dependency calls root accepted",
+          "text": "zeroize as a direct dependency (already in the lock), base64 and ed25519-dalek in knacksack-index (PR 138), a direct rustix edge (PR 141) and toml_edit as a dev-dependency of the Worker crate (PR 143). PR 142 fixed a Rust 1.89 build break."
         }
       ]
     }
