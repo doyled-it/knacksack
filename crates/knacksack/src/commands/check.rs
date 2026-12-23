@@ -14,6 +14,7 @@ use crate::{
     git::Git,
     lock::Lock,
     output::{
+        code::{self, CodeView},
         diagnostic::Diagnostic,
         json::{diagnostic_fields, error_document, success_document},
         status::Status,
@@ -25,7 +26,10 @@ use crate::{
 pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> ExitCode {
     crate::progress::phase("Checking package files", None);
     let start = Instant::now();
-    let mut findings = Findings::default();
+    let mut findings = Findings {
+        code: (globals.json || !globals.quiet).then(Vec::new),
+        ..Findings::default()
+    };
     let result = env::current_dir()
         .map_err(|err| {
             Diagnostic::new("cannot open the current directory", ExitCode::Failure)
@@ -55,9 +59,24 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
         }
     };
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+    let code = findings.code.take().unwrap_or_default();
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
     for finding in findings.problems.iter().chain(&findings.warnings) {
         let _ = finding.diagnostic.render(&mut stderr, &theme);
+    }
+    if !globals.json && !globals.quiet {
+        for package in &code {
+            let note = code::check_note(
+                &theme,
+                package.folder.as_deref().unwrap_or(&package.name),
+                package
+                    .parts
+                    .iter()
+                    .map(|part| (part.kind, part.label.as_str(), &part.findings)),
+                globals.verbose > 0,
+            );
+            let _ = note.render(&mut stderr, &theme);
+        }
     }
     if globals.json {
         let mut document = findings.problems.first().map_or_else(
@@ -66,6 +85,19 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
         );
         document["problems"] = Value::Array(findings.problems.iter().map(finding_fields).collect());
         document["warnings"] = Value::Array(findings.warnings.iter().map(finding_fields).collect());
+        document["code"] = json!(
+            code.iter()
+                .flat_map(|package| {
+                    package.parts.iter().map(|part| {
+                        json!({
+                            "plugin": package.name, "plugin_path": package.folder,
+                            "kind": part.kind.as_str(), "id": part.id,
+                            "path": part.path, "code": CodeView::from(&part.findings),
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
+        );
         if kind == Some(crate::author::Kind::Marketplace) {
             document["remote_plugins"] = json!(findings.remote_plugins);
         }

@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use flate2::{Compression, write::GzEncoder};
-use knacksack::checksum::{Domain, checksum, entries_from_dir};
+use knacksack_index::checksum::{Domain, checksum, entries_from_dir};
 use tar::{Builder, Header};
 
 use super::*;

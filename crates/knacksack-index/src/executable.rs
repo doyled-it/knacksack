@@ -2,7 +2,7 @@
 
 pub mod applicability;
 mod discover;
-mod frontmatter;
+pub(crate) mod frontmatter;
 mod json;
 mod links;
 

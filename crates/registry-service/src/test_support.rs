@@ -8,7 +8,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use knacksack::registry::Timestamp;
+use knacksack_index::registry::Timestamp;
 use rsa::{
     Pkcs1v15Sign, RsaPrivateKey,
     pkcs8::DecodePrivateKey,
@@ -207,8 +207,8 @@ impl Default for FakeGitHub {
 }
 
 impl GitHub for FakeGitHub {
-    fn jwks(&self) -> Result<&Jwks, ServiceError> {
-        Ok(&self.oidc_keys)
+    fn jwks(&self) -> Result<std::borrow::Cow<'_, Jwks>, ServiceError> {
+        Ok(std::borrow::Cow::Borrowed(&self.oidc_keys))
     }
 
     async fn token_app_matches(&self, token: &str) -> bool {

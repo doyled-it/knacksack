@@ -17,35 +17,10 @@ impl From<ChecksumError> for Diagnostic {
 
 impl From<SourceError> for Diagnostic {
     fn from(error: SourceError) -> Self {
-        let (headline, help) = match &error {
-            SourceError::InsecureGitUrl => (
-                "invalid Git source",
-                "change `http://` to `https://` in the Git URL",
-            ),
-            SourceError::InvalidGitUrl => (
-                "invalid Git source",
-                "set the Git URL to `https://<host>/<owner>/<repo>` or `ssh://<host>/<owner>/<repo>`",
-            ),
-            SourceError::InvalidSubdir => (
-                "invalid Git source subdirectory",
-                "set `subdir` to a path inside the repository, such as `plugins/my-plugin`, or omit it",
-            ),
-            SourceError::InvalidPath => (
-                "invalid path dependency",
-                "set `path` to a path inside the manifest directory, such as `plugins/my-plugin`",
-            ),
-            SourceError::NonCanonical(_) => (
-                "invalid source identifier",
-                "run `ks lock` to regenerate the lockfile",
-            ),
-        };
-        let diagnostic = Self::new(headline, ExitCode::Failure).cause(error.to_string());
-        match error {
-            SourceError::NonCanonical(Some(id)) => {
-                diagnostic.help(format!("use the canonical source identifier `{id}`"))
-            }
-            _ => diagnostic.help(help),
-        }
+        let (headline, help) = error.guidance();
+        Self::new(headline, ExitCode::Failure)
+            .cause(error.to_string())
+            .help(help)
     }
 }
 
