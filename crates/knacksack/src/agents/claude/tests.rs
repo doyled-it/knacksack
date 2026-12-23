@@ -1091,6 +1091,26 @@ impl Fixture {
 }
 
 #[test]
+fn foreign_marketplace_registration_leaves_settings_and_generation_untouched() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let registry = f.env.claude_dir().join("plugins/known_marketplaces.json");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let data = r#"{"ks-global":{"source":{"source":"github","repo":"example/plugins"},"installLocation":"/foreign"}}"#;
+    fs::write(&registry, data).unwrap();
+    let error = f.sync(&scope, &f.desired("1.0.0")).unwrap_err();
+    assert!(matches!(error, AdapterError::Foreign { file, entry }
+            if file == registry && entry == "ks-global"));
+    assert_eq!(
+        fs::read_to_string(files::user_settings(&f.env)).unwrap(),
+        START_USER
+    );
+    assert_eq!(fs::read_to_string(&registry).unwrap(), data);
+    assert!(ClaudeAdapter.owned(&f.env, &scope).unwrap().is_none());
+    assert!(!f.marketplace(&scope, 1).exists());
+}
+
+#[test]
 fn sandbox_wrap_changes_version_the_generated_plugin() {
     use crate::sandbox::generation::{Generation, Launcher, SandboxMode};
 
