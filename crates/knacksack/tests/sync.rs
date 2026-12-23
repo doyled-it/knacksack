@@ -1025,6 +1025,79 @@ fn remote_mcp_helper_status_agrees_across_queries_and_sync() {
 
 #[cfg(unix)]
 #[test]
+fn urls_in_executable_descriptions_never_show_credentials() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+    )
+    .unwrap();
+    fs::write(root.join("plugin/ks.toml"), "[mcp.remote]\n").unwrap();
+    fs::write(
+        root.join("plugin/.mcp.json"),
+        br#"{"remote":{"type":"http","url":"https://mcpuser:mcpsecret@example.org/api?token=mcpquery#mcpfragment"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugin/hooks/hooks.json"),
+        br#"{"hooks":{"Stop":[{"hooks":[{"type":"http","url":"https://hookuser:hooksecret@hooks.example.org/x?key=hookquery#hookfragment"}]}]}}"#,
+    )
+    .unwrap();
+    let secrets = [
+        "mcpuser",
+        "mcpsecret",
+        "mcpquery",
+        "mcpfragment",
+        "hookuser",
+        "hooksecret",
+        "hookquery",
+        "hookfragment",
+    ];
+    let seen = |args: &[&str]| {
+        let output = command(root)
+            .args(args)
+            .env("COLUMNS", "200")
+            .env("KNACKSACK_NO_FULLSCREEN", "1")
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+    for args in [
+        vec!["sync", "--dry-run", "-v"],
+        vec!["sync", "--dry-run", "--json"],
+    ] {
+        let text = seen(&args);
+        for secret in secrets {
+            assert!(!text.contains(secret), "{args:?} leaked {secret}: {text}");
+        }
+        assert!(text.contains("example.org/api"), "{args:?}: {text}");
+        assert!(text.contains("hooks.example.org/x"), "{args:?}: {text}");
+    }
+    command(root).args(["sync", "--trust"]).assert().success();
+    for args in [
+        vec!["info", "--local", "demo", "-v"],
+        vec!["info", "--local", "demo", "--json"],
+        vec!["why", "demo", "-v"],
+        vec!["why", "demo", "--json"],
+        vec!["list", "-v"],
+        vec!["list", "-v", "--json"],
+    ] {
+        let text = seen(&args);
+        for secret in secrets {
+            assert!(!text.contains(secret), "{args:?} leaked {secret}: {text}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn groups_a_new_hook_if_claude_can_use_it_even_when_codex_cannot() {
     for (targets, requested, count) in [
         ("['codex']", "codex", 0),

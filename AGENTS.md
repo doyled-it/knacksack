@@ -201,6 +201,7 @@ cargo test --workspace --locked
 - Use `PartSource::from_approval` when only the lock or registry ID is available. Use `approval_excluded_by` for both tree and lock selector checks. Reject siblings in LSP and monitor file wrappers.
 - Keep loader errors visible in package queries when the tree matches the lock. Sanitize the human-facing cause and preserve the lock-only fallback for unavailable trees.
 - Describe hook shells and argument lists and MCP header helpers from the same executable definitions in trust review and local queries. Keep raw commands separate from descriptions used for review.
+- Show every hook or MCP server URL through `output::sanitize::display_url`, which drops the user name, password, query and fragment. `ExecutableCommand` (hook `Http` launches, MCP `command` text and `review_detail`) applies it at construction, so the review, `needed[].command`, `ks info --local`, `ks why`, `ks list -v` and JSON agree. Keep the raw URL only in the verified tree. A URL inside a command's own arguments is part of what runs and is shown as written.
 - Accept `.` and `./` for manifest component directories. Refuse flat hook event groups beside `hooks` and nested inline MCP or LSP wrappers.
 - Reject a top-level `hooks` key in plugin settings and `modules` in inline hooks. Include loader paths with hashed remainders in a part's reach.
 - Hash the exact bytes served for `snapshot.json` and verify individual index files against their snapshot entries. Keep keys and snapshot parsing offline and preserve their specified signing bytes.

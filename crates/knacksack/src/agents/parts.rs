@@ -23,9 +23,9 @@ use super::{
     Agent,
     types::{PartId, Parts, codex_hook_event_supported},
 };
-use crate::ExitCode;
 use crate::manifest::normalize_plugin_path;
 use crate::output::{capabilities, diagnostic::Diagnostic};
+use crate::{ExitCode, output::sanitize::display_url};
 
 const MAX_JSON_BYTES: u64 = executable::MAX_LOADER_BYTES as u64;
 const SYMLINK_CAUSE: &str = "plugin components cannot be symlinks";
@@ -131,7 +131,7 @@ pub(crate) enum HookLaunch {
 impl HookLaunch {
     fn from_definition(hook: &Value) -> Option<Self> {
         match hook.get("type").and_then(Value::as_str) {
-            Some("http") => Some(Self::Http(hook.get("url")?.as_str()?.to_owned())),
+            Some("http") => Some(Self::Http(display_url(hook.get("url")?.as_str()?))),
             None | Some("command") => {
                 if let Some(args) = hook.get("args").and_then(Value::as_array) {
                     return Some(Self::Exec(
@@ -316,7 +316,7 @@ fn hook_action(hook: &JsonObject) -> String {
     match hook.get("type").and_then(Value::as_str) {
         None | Some("command") => {}
         Some("http") if let Some(url) = hook.get("url").and_then(Value::as_str) => {
-            return format!("sends an HTTP request to `{}`", entry(url));
+            return format!("sends an HTTP request to `{}`", entry(&display_url(url)));
         }
         Some(handler) => {
             let article = if handler == "agent" { "an" } else { "a" };
@@ -583,9 +583,9 @@ fn mcp_description(server: &JsonObject) -> String {
     let mut display = server
         .get("command")
         .and_then(Value::as_str)
-        .or_else(|| server.get("url").and_then(Value::as_str))
-        .unwrap_or("command or URL not declared")
-        .to_owned();
+        .map(str::to_owned)
+        .or_else(|| server.get("url").and_then(Value::as_str).map(display_url))
+        .unwrap_or_else(|| "command or URL not declared".to_owned());
     if let Some(args) = server.get("args").and_then(Value::as_array) {
         for arg in args {
             display.push(' ');
