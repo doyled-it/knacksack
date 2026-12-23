@@ -763,15 +763,22 @@ mod tests {
     #[test]
     fn search_limits_results_and_info_exposes_yanks_and_sanitizes_human_text() {
         let temp = tempfile::tempdir().unwrap();
-        let original = include_str!("../../tests/fixtures/registry/good.jsonl")
+        let fixture = include_str!("../../tests/fixtures/registry/good.jsonl");
+        let original = fixture
             .replace("Test package", r"Test\u001b package")
             .replace("malware found", r"malware\u202e found");
+        let listed = fixture
+            .split_inclusive('\n')
+            .filter(|line| !line.contains(r#""type":"delist""#))
+            .collect::<String>()
+            .replace(r#""name":"alpha""#, r#""name":"tool00""#);
         let mut sparse = vec![(
             "v1/s/alpha.json".into(),
             br#"{"v":1,"short":"alpha","candidates":[{"owner":"team","name":"alpha"}]}"#.to_vec(),
         )];
         sparse.push(("v1/p/team/alpha.jsonl".into(), original.into_bytes()));
-        for index in 0..21 {
+        sparse.push(("v1/p/team/tool00.jsonl".into(), listed.into_bytes()));
+        for index in 1..21 {
             let name = format!("tool{index:02}");
             let contents = if index == 20 {
                 "invalid package file".to_owned()
@@ -786,8 +793,18 @@ mod tests {
         let matches = search(&client, "TEAM/TOOL").unwrap();
         assert_eq!(matches.omitted, 1);
         assert_eq!(matches.packages.len(), 20);
-        assert_eq!(matches.packages[0].file.key.to_string(), "team/tool00");
-        assert!(matches.packages[0].cooling);
+        let listed = &matches.packages[0];
+        let mut search_line = Vec::new();
+        listed.write_search(&mut search_line).unwrap();
+        let search_line = String::from_utf8(search_line).unwrap();
+        assert!(
+            search_line.starts_with("team/tool00 1.0.0 [malware] [hook]"),
+            "{search_line}"
+        );
+        let search_row = listed.search_json();
+        assert_eq!(search_row["hooks"], true);
+        assert_eq!(search_row["mcp"], false);
+        assert!(matches.packages[1].cooling);
         let matches = search(&client, "team/").unwrap();
         assert_eq!(matches.omitted, 2);
         assert_eq!(matches.packages.len(), 19);
