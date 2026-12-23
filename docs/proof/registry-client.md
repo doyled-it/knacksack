@@ -92,6 +92,9 @@ $ ks --json publish --dry-run
 
 ## Harness: search
 
+Search omits delisted packages in text and JSON. A regression test checks the sample
+`team/legacy` package in both formats and checks that `ks info team/legacy` still marks it `[delisted]`.
+
 ```text
 $ ks search example
 other/example 1.0.0 [in cooling]  Another example

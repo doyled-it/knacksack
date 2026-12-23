@@ -20,6 +20,10 @@
 - [Doctor and adopt](doctor-adopt.md)
 - [ks.toml](manifest.md)
 - [Environment variables, folders and exit codes](environment.md)
+- [Registry deployment](registry-deploy.md)
+- [Registry publish service](registry-service.md)
+- [Registry keys and ceremonies](registry-keys.md)
+- [Registry mirror](registry-mirror.md)
 - [Planned work](planned.md)
 
 # Formats

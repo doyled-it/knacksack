@@ -1,6 +1,11 @@
+use semver::Version;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
-use super::{RegistryError, Timestamp, check_version, strict};
+use super::{
+    KeysFile, RegistryError, Timestamp, check_version, decode_public_key, strict,
+    verifies_signature,
+};
 use crate::checksum::Checksum;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -44,6 +49,49 @@ impl Meta {
             self.min_client,
             self.snapshot_digest,
         )
+    }
+
+    /// Verify metadata against a key list already authenticated by the caller.
+    pub fn verify(
+        &self,
+        keys: &KeysFile,
+        now: Timestamp,
+        highest_seen_serial: Option<u64>,
+    ) -> Result<(), RegistryError> {
+        let signer = &self.signature.key_id;
+        let key = keys.key(signer).ok_or_else(|| {
+            RegistryError::invalid("registry keys file does not list the metadata signing key")
+        })?;
+        if !keys.key_valid_at(signer, self.generated_at) {
+            return Err(RegistryError::invalid(format!(
+                "registry online key is not valid at {}",
+                self.generated_at
+            )));
+        }
+        let key = decode_public_key(&key.public)
+            .ok_or_else(|| RegistryError::invalid("invalid registry online public key"))?;
+        if !verifies_signature(&key, &self.signature.value, &self.signed_message()) {
+            return Err(RegistryError::invalid(
+                "invalid registry metadata signature",
+            ));
+        }
+        self.check_fresh(now, highest_seen_serial)?;
+        if self.expires_at < self.generated_at {
+            return Err(RegistryError::invalid(
+                "registry snapshot expires before it was generated",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn minimum_client(&self) -> Result<Version, RegistryError> {
+        Version::parse(&self.min_client)
+            .map_err(|_| RegistryError::invalid("registry min_client is not a semantic version"))
+    }
+
+    /// Match the exact snapshot bytes served by the registry.
+    pub fn matches_snapshot(&self, bytes: &[u8]) -> bool {
+        Checksum::from_digest(Sha256::digest(bytes).into()) == self.snapshot_digest
     }
 
     pub fn check_fresh(

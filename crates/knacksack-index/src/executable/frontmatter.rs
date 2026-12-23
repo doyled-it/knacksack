@@ -34,33 +34,33 @@ pub(super) fn mentions_hooks(block: &[u8]) -> bool {
 }
 
 pub(super) fn block(bytes: &[u8]) -> Option<&[u8]> {
-    Some(&bytes[block_ranges(bytes)?.0])
+    split(bytes).map(|(block, _)| block)
 }
 
 /// Split off frontmatter with the same delimiters used by the hook reader.
 /// A missing closing delimiter leaves the rest of the file as frontmatter.
 pub(crate) fn split(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
-    let (block, body_start) = block_ranges(bytes)?;
-    Some((&bytes[block], body_start.map(|start| &bytes[start..])))
-}
-
-fn block_ranges(bytes: &[u8]) -> Option<(std::ops::Range<usize>, Option<usize>)> {
     let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if !rest.starts_with(b"---") {
         return None;
     }
     take_markdown_line(&mut rest)?;
-    let start = bytes.len() - rest.len();
     let body = rest;
     loop {
         let offset = body.len() - rest.len();
         let Some(line) = take_markdown_line(&mut rest) else {
-            return Some((start..bytes.len(), None));
+            return Some((body, None));
         };
         if std::str::from_utf8(line).is_ok_and(|text| text.trim().starts_with("---")) {
-            return Some((start..start + offset, Some(bytes.len() - rest.len())));
+            return Some((&body[..offset], Some(rest)));
         }
     }
+}
+
+fn block_range(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    let (block, _) = split(bytes)?;
+    let start = (block.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize)?;
+    Some(start..start + block.len())
 }
 
 pub(crate) fn instruction_entries(entries: &[Entry]) -> Vec<&Entry> {
@@ -280,8 +280,8 @@ pub(super) fn check_inline_commands(manifests: &ManifestFiles) -> Result<(), Exe
 pub fn markdown_frontmatter(
     bytes: &[u8],
 ) -> Result<Option<(std::ops::Range<usize>, Value)>, String> {
-    block_ranges(bytes)
-        .map(|(range, _)| parse(&bytes[range.clone()]).map(|document| (range, document)))
+    block_range(bytes)
+        .map(|range| parse(&bytes[range.clone()]).map(|document| (range, document)))
         .transpose()
 }
 

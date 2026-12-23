@@ -215,9 +215,11 @@ pub(super) fn computed_approvals(
     let (executable, manifest) = verified_executables(name, expected, tree)?;
     Ok(approval_parts(&executable)
         .filter(|definition| {
-            parts
-                .executable()
-                .any(|part| part == &PartId::from(*definition))
+            parts.executable().any(|part| {
+                part.kind == definition.kind.into()
+                    && part.id == definition.id
+                    && part.source == definition.source
+            })
         })
         .map(|definition| {
             let (approval, powers) = Approval::for_part(definition, &manifest);

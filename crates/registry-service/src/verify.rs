@@ -13,7 +13,7 @@ use knacksack_index::{
     },
     source::{SourceId, normalize_subdir},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -48,7 +48,7 @@ pub struct PublishState<'a> {
     pub pinned_workflow: Option<&'a str>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Verified {
     pub key: PackageKey,
     /// Uses verification time until the caller assigns the actual publication time.

@@ -2,11 +2,11 @@
 
 # Registry publish service
 
-The publish service turns an author's request to publish a tag into a signed append to the static index defined in [registry-index.md](registry-index.md). This page describes what the service checks, what it writes, its configuration, and the steps an operator must take before it can run. The code lives in `crates/registry-service` and runs only under test today. Nothing in this repository deploys it.
+The publish service turns an author's request to publish a tag into a signed append to the static index defined in [registry-index.md](registry-index.md). This page describes what the service checks, what it writes, its configuration, and the steps an operator must take before it can run. The service lives in `crates/registry-service` and the Cloudflare adapter lives in `crates/registry-worker`.
 
 ## Design target
 
-The service is built as a Rust library behind four traits: `GitHub`, `Store`, `State` and `Signer` (with a `Clock`). A platform adapter implements the traits. The intended platform is Cloudflare Workers with R2 for the static files and one Durable Object that serialises writes. That choice needs the Workers Paid plan, about 5 US dollars a month, because verification hashes a tarball and the free plan allows 10 ms of CPU per request. The same library runs as a plain native binary on a small host, using the in-memory or a file-backed store, if the platform choice changes. The adapter and the platform configuration are not part of this repository yet.
+The service is built as a Rust library behind four traits: `GitHub`, `Store`, `State` and `Signer` (with a `Clock`). A platform adapter implements the traits. The intended platform is Cloudflare Workers with R2 for the static files and one Durable Object that serialises writes. That choice needs the Workers Paid plan, about 5 US dollars a month, because verification hashes a tarball and the free plan allows 10 ms of CPU per request. The same library runs as a plain native binary on a small host, using the in-memory or a file-backed store, if the platform choice changes. The Worker serves public index reads, including `GET` and `HEAD /v1/keys.json`, directly from R2. The Durable Object handles index mutations and maintenance.
 
 ## Endpoints
 
@@ -18,7 +18,7 @@ Handlers take a request (method, path, headers, body) and return a status, heade
 | `POST /v1/yank` | Package owner | Append a `yank` line of kind `yank`. |
 | `POST /v1/unyank` | Package owner | Append an `unyank` line. Refused after a `malware` yank. |
 | `POST /v1/operator/<action>` | Operator | `malware-yank`, `delist`, `redact`, `transfer`, `reject-hold`, `clear-pin`, `unfreeze`. |
-| `GET /v1/health` | Anyone | Liveness, whether the writer is frozen, and the last consistency result. |
+| `GET /v1/health` | Anyone | Hosted health returns the frozen and paused states, the first attention reason, the latest unresolved cron failure, and hours since the last successful resign. It returns HTTP 503 when the status needs attention. |
 | `GET /v1/keys.json` | Anyone | The list of online signing keys, as uploaded by the operator. |
 
 ## Proving ownership
@@ -75,7 +75,7 @@ The response is `202` with the release time. An operator can reject a hold. When
 
 ## What the service writes
 
-For each change the service writes, in this order: the package file, the short-name hint, `v1/snapshot.json`, and `v1/meta.json`. Writes are conditional on the stored version of each file, so two writers cannot overwrite each other, and one retry follows a conflict. `meta.json` carries a new serial, a `generated_at`, an `expires_at` of `meta_ttl_hours` (48 by default) and the new snapshot digest, signed by an online key. A scheduled `resign` call renews it daily so it never expires.
+For each change the service writes, in this order: the package file, the short-name hint, `v1/snapshot.json`, and `v1/meta.json`. Writes are conditional on the stored version of each file, so two writers cannot overwrite each other, and one retry follows a conflict. `meta.json` carries a new serial, a `generated_at`, an `expires_at` of `meta_ttl_hours` (48 by default) and the new snapshot digest, signed by an online key. The daily job at 04:00 UTC renews the signature and backs up workflow pins and holds. It counts and skips undecodable state records. The hourly job at minute 17 releases due holds, refreshes the GitHub OIDC keys, sweeps expired private records, and retries resigning when metadata is missing or more than 24 hours old. The writer stops accepting OIDC keys after 24 hours without a successful refresh. The public status page names the first condition that needs attention and shows the last successful maintenance runs. Missing cron successes need attention once the signed metadata is more than two hours old. A writer that has run for over an hour without refreshing OIDC keys also needs attention. Each failure shows its job, kind and age. A successful resign clears a daily resign failure, including when the hourly job retries it. Other failures clear when their job succeeds. The mirror job drives alerts.
 
 When the writer opens, and on request, it lists the index files, recomputes the snapshot, and compares it with the stored snapshot and meta. A mismatch freezes the writer: every write returns `503` until an operator runs `unfreeze`. The service refuses to sign when `v1/keys.json` is missing or does not list the signing key as valid now. When `root_keys` is configured, it also refuses to sign unless `keys.json` carries a valid, unexpired signature from one of those root keys.
 
@@ -121,23 +121,20 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the `deplo
 
 ## Operator checklist
 
-These steps need a person with accounts and authority. None is done in this repository.
+Use the [deployment reference](registry-deploy.md) for owner setup and recovery, and the [key custody and ceremony reference](registry-keys.md) for key setup and rotation. The unchecked steps require a person with the relevant accounts and authority.
 
-- [ ] Choose the hosting platform and open the account. Plan: Cloudflare Workers Paid, about 5 US dollars a month, with R2 and one Durable Object. Set a spending alert and know where the kill switch is.
-- [ ] Decide custody of the root signing key. It stays offline, signs only `keys.json`, and its public half is pinned in the client. Decide who holds the backup.
-- [ ] Generate the online signing key and put it in the platform's secret store. Sign `keys.json` with the root key, with a short `not_after`, and upload it.
-- [ ] Write the rotation procedure. Online key: publish a new `keys.json` and retire the old key at its `not_after`. Root key: ship a client release that pins both keys, then switch.
-- [ ] Generate at least two operator keys, keep the second offline, and put the public keys in `operator_keys`.
-- [ ] Create the GitHub OAuth app for device flow and record its client id. Decide the OIDC audience string and tell authors.
-- [ ] Choose the domain, create the DNS records and the TLS certificate, and decide the index base URL the client pins.
-- [ ] Publish an abuse contact and a security contact, and decide the response times.
-- [ ] Mirror each signed `meta.json` somewhere outside the hosting account, so a compromised account cannot rewrite history unnoticed.
-- [ ] Verify that the sandbox and client use the shared executable-parts rule.
-- [ ] Review the hold period, the account age, the daily limits and the name policy before launch.
-- [ ] Schedule the daily `resign` and the hourly `release_due_holds`, and set an alert for a frozen writer and for a `meta.json` close to expiry.
-- [ ] Write the incident plan for a leaked online key: revoke it in `keys.json`, re-sign the index and tell clients.
+- [x] Provide Wrangler configuration with distinct staging and production Workers, buckets, writer namespaces, audiences, and cron triggers.
+- [x] Provide scripts for bootstrap, dry-run and gated deployment, verified keys upload, the kill switch, and backup.
+- [x] Document key rotation, frozen writer recovery, takedowns, and credential incidents.
+- [ ] Open the hosting account, enable Workers Paid and R2, and set billing notifications.
+- [ ] Decide custody of each offline root and its backup. Generate the online keys and distribute operator keys. Configure the public roots and operator keys and upload the online seed and verified key list.
+- [ ] Create the OAuth app and GitHub token for each environment and configure their secrets.
+- [ ] Attach both custom domains, set the client index URL, verify the monitored abuse and security contacts and response targets, and add a dashboard rate-limiting rule.
+- [ ] [Set up the public registry mirror](registry-mirror.md) and its expiry alerts, so a frozen writer and a `meta.json` close to expiry are reported outside the hosting account.
+- [ ] Verify the shared executable-parts rule and review hold, account age, daily limit, and name policies in staging.
+- [ ] Smoke-test staging, record the tested commit, and deploy production.
 
 ## Open items
 
-- The platform adapter and the deployment configuration are not written.
-- The service needs one writer for each store.
+- The owner must configure production credentials, custom domains, dashboard limits, and mirror alerts. Follow the [owner checklist](registry-deploy.md#first-deployment).
+- Prove both environments with live smoke checks after the owner authorizes first deployment.

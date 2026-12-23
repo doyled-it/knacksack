@@ -9,6 +9,8 @@ description = "Registry index parsing and package identity for knacksack"
 include = ["Cargo.toml", "LICENSE", "src/**"]
 
 [dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

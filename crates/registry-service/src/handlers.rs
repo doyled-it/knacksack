@@ -17,7 +17,7 @@ use crate::{
     operator::{
         OperatorRequest, record_operator_nonce, replayed_nonce, supported_action, verify_operator,
     },
-    state::{Hold, State},
+    state::{Hold, HoldPresence, State},
     store::Store,
     traits::{Clock, CompareStatus, GhRepo, GitHub, ServiceError, Signer, Status},
     verify::{PublishRequest, PublishState, Verified, finish_publish, load_publish},
@@ -72,6 +72,10 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
             cfg,
             busy: AtomicBool::new(false),
         }
+    }
+
+    pub fn github(&self) -> &H {
+        &self.github
     }
 
     pub fn writer(&self) -> &IndexWriter<S, G, C> {
@@ -227,13 +231,15 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
     }
 
     async fn established_owner(&self, owner: &str) -> Result<bool, ServiceError> {
-        Ok(self.state.has_hold_for_owner(owner).await
-            || self
-                .writer
-                .package_keys()
-                .await?
-                .iter()
-                .any(|key| key.owner == owner))
+        Ok(
+            self.state.has_hold_for_owner(owner).await == HoldPresence::Yes
+                || self
+                    .writer
+                    .package_keys()
+                    .await?
+                    .iter()
+                    .any(|key| key.owner == owner),
+        )
     }
 
     async fn publish_reserved(
@@ -571,7 +577,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         match credentials(request)? {
             Credential::Oidc(token) => {
                 let keys = self.github.jwks()?;
-                let proof = verify_oidc(token, keys, &self.cfg, self.writer.now())?;
+                let proof = verify_oidc(token, &keys, &self.cfg, self.writer.now())?;
                 let (jti, expiry) = proof
                     .jti
                     .as_deref()

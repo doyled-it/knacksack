@@ -157,7 +157,7 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -177,7 +177,13 @@ jobs:
       - name: Lint workflows and shell scripts
         run: |
           actionlint
-          shellcheck scripts/*.sh
+          actionlint docs/registry-mirror/.github/workflows/mirror.yml
+          shellcheck -x scripts/*.sh scripts/registry/*.sh
+      - name: Test the registry mirror workflow template
+        run: ruby scripts/test-registry-mirror-workflow.rb
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Test the registry mirror checker
+        run: sh scripts/test-registry-mirror.sh
       - name: Build the index for WebAssembly on Rust 1.89
         run: |
           rustup toolchain install 1.89.0 --profile minimal --target wasm32-unknown-unknown
@@ -186,3 +192,4 @@ jobs:
         run: |
           scripts/test-package.sh
           scripts/test-formula.sh
+          scripts/test-check-pinned-roots.sh
