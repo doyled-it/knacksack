@@ -196,10 +196,22 @@ impl Policy {
 
         let mut read_files = Vec::new();
         let cwd = lexical_path(&ctx.cwd);
-        let mut read_directories = vec![resolve_path(cwd.clone(), resolver)?, cwd];
+        let canonical_cwd = resolve_path(cwd.clone(), resolver)?;
+        let mut read_directories = vec![canonical_cwd.clone(), cwd];
         let mut developer_dir = None;
         if os == Os::Macos {
-            if let Some(tools) = developer_tools(&exec, ctx.developer_dir.as_deref(), resolver) {
+            let helpers = exec
+                .iter()
+                .flat_map(|path| framework_helpers(path, resolver))
+                .collect::<Vec<_>>();
+            let mut protected = write.clone();
+            protected.extend([canonical_home, canonical_cwd]);
+            if let Some(plugin_dir) = &ctx.plugin_dir {
+                protected.push(resolve_path(lexical_path(plugin_dir), resolver)?);
+            }
+            if let Some(tools) =
+                developer_tools(&exec, ctx.developer_dir.as_deref(), &protected, resolver)
+            {
                 if tools.opens_root {
                     read_directories.push(tools.root.clone());
                 }
@@ -217,16 +229,6 @@ impl Policy {
             {
                 exec.extend(["/bin/sh", "/bin/bash"].map(PathBuf::from));
             }
-            if developer_dir
-                .as_deref()
-                .is_none_or(|root| root == Path::new(CLT))
-            {
-                read.push(CLT.into());
-            }
-            let helpers = exec
-                .iter()
-                .flat_map(|path| framework_helpers(path, resolver))
-                .collect::<Vec<_>>();
             exec.extend(helpers);
             read_files.extend(openssl_configs(resolver));
         }
@@ -403,6 +405,124 @@ fn install_prefix<'a>(path: &'a Path, home: &Path, canonical_home: &Path) -> Opt
 
 const CLT: &str = "/Library/Developer/CommandLineTools";
 
+// Developer-tool aliases on macOS share the /usr/bin/git or xcodebuild shim
+// inode. Include standalone xcrun and historical Python and Subversion shims.
+const APPLE_SHIMS: &[&str] = &[
+    "DeRez",
+    "GetFileInfo",
+    "ResMerger",
+    "Rez",
+    "SetFile",
+    "SplitForks",
+    "actool",
+    "agvtool",
+    "ar",
+    "as",
+    "asa",
+    "bison",
+    "bm4",
+    "c++",
+    "c++filt",
+    "c89",
+    "c99",
+    "cc",
+    "clang",
+    "clang++",
+    "clangd",
+    "cmpdylib",
+    "codesign_allocate",
+    "cpp",
+    "ctags",
+    "ctf_insert",
+    "desdp",
+    "dsymutil",
+    "dwarfdump",
+    "dyld_info",
+    "flex",
+    "flex++",
+    "g++",
+    "gatherheaderdoc",
+    "gcc",
+    "gcov",
+    "genstrings",
+    "git",
+    "git-receive-pack",
+    "git-shell",
+    "git-upload-archive",
+    "git-upload-pack",
+    "gm4",
+    "gnumake",
+    "gperf",
+    "hdxml2manxml",
+    "headerdoc2html",
+    "ibtool",
+    "ictool",
+    "indent",
+    "install_name_tool",
+    "ld",
+    "lex",
+    "libtool",
+    "lipo",
+    "lldb",
+    "llvm-g++",
+    "llvm-gcc",
+    "lorder",
+    "m4",
+    "make",
+    "mig",
+    "nm",
+    "nmedit",
+    "objdump",
+    "opendiff",
+    "otool",
+    "pagestuff",
+    "pip3",
+    "python",
+    "python3",
+    "ranlib",
+    "resolveLinks",
+    "rpcgen",
+    "sdef",
+    "sdp",
+    "segedit",
+    "size",
+    "sourcekit-lsp",
+    "stapler",
+    "strings",
+    "strip",
+    "svn",
+    "svnadmin",
+    "svndumpfilter",
+    "svnlook",
+    "svnrdump",
+    "svnserve",
+    "svnsync",
+    "svnversion",
+    "swift",
+    "swiftc",
+    "unifdef",
+    "unifdefall",
+    "vtool",
+    "xcdebug",
+    "xcodebuild",
+    "xcrun",
+    "xcscontrol",
+    "xcsdiagnose",
+    "xctrace",
+    "xed",
+    "xml2man",
+    "yacc",
+];
+
+fn trusted_developer_root(root: &Path) -> bool {
+    root == Path::new(CLT)
+        || (root.ends_with("Contents/Developer")
+            && root.ancestors().nth(2).is_some_and(|app| {
+                app.parent() == Some(Path::new("/Applications"))
+                    && app.extension() == Some(OsStr::new("app"))
+            }))
+}
+
 fn system_developer_dir(resolver: &dyn Resolver) -> Option<PathBuf> {
     let selection = Path::new("/var/db/xcode_select_link");
     let target = resolver.read_link(selection)?;
@@ -432,6 +552,7 @@ struct DeveloperTools {
 fn developer_tools(
     exec: &[PathBuf],
     override_dir: Option<&Path>,
+    protected: &[PathBuf],
     resolver: &dyn Resolver,
 ) -> Option<DeveloperTools> {
     let shims: Vec<_> = exec
@@ -440,6 +561,11 @@ fn developer_tools(
             (path.parent() == Some(Path::new("/usr/bin")))
                 .then(|| path.file_name())
                 .flatten()
+                .filter(|name| {
+                    name.to_str()
+                        .is_some_and(|name| APPLE_SHIMS.contains(&name))
+                        && resolver.is_regular_executable(path)
+                })
         })
         .collect();
     if shims.is_empty() {
@@ -451,24 +577,35 @@ fn developer_tools(
         .chain(std::iter::once_with(|| system_developer_dir(resolver)).flatten())
         .chain(std::iter::once(CLT.into()))
         .map(developer_root)
-        .find_map(|root| developer_tools_at(root, &shims, resolver))
+        .find_map(|root| developer_tools_at(root, &shims, protected, resolver))
 }
 
 fn developer_tools_at(
     root: PathBuf,
     shims: &[&OsStr],
+    protected: &[PathBuf],
     resolver: &dyn Resolver,
 ) -> Option<DeveloperTools> {
     if !valid_rooted_path(&root) || root == Path::new("/") {
         return None;
     }
     let root = resolver.canonicalize(&root)?;
-    if !valid_rooted_path(&root) || root == Path::new("/") {
+    let is_protected = |path: &Path| protected.iter().any(|prefix| path.starts_with(prefix));
+    if !valid_rooted_path(&root) || !trusted_developer_root(&root) || is_protected(&root) {
         return None;
     }
+    let in_root = |path: &Path| {
+        valid_rooted_path(path) && path != root && path.starts_with(&root) && !is_protected(path)
+    };
+    let executable = |path: &Path| {
+        if !in_root(path) {
+            return None;
+        }
+        canonical_executable(path, resolver).filter(|resolved| in_root(resolved))
+    };
     let shim_bin = root.join("usr/bin");
     let bin = resolver.canonicalize(&shim_bin)?;
-    if !valid_rooted_path(&bin) || bin == Path::new("/") {
+    if !in_root(&shim_bin) || !in_root(&bin) {
         return None;
     }
     let mut exec = Vec::new();
@@ -479,9 +616,14 @@ fn developer_tools_at(
         read_files.push(root.join("usr/share/git-core/gitconfig"));
     }
     for name in shims {
-        if let Some(tool) = canonical_executable(&bin.join(name), resolver) {
-            if let Some(version) = framework_version(&tool) {
+        if let Some(tool) = executable(&bin.join(name)) {
+            if let Some(version) = framework_version(&tool).filter(|version| in_root(version)) {
                 read.push(version.to_owned());
+                exec.extend(
+                    framework_helpers(&tool, resolver)
+                        .iter()
+                        .filter_map(|path| executable(path)),
+                );
             } else if !tool.starts_with(&bin) {
                 let parent = tool.parent().expect("an executable has a parent");
                 if parent != root && parent.starts_with(&root) {
@@ -493,7 +635,7 @@ fn developer_tools_at(
             exec.push(tool);
             if *name == OsStr::new("python3") {
                 let app = root.join("Library/Frameworks/Python3.framework/Versions/Current/Resources/Python.app/Contents/MacOS/Python");
-                if let Some(app) = canonical_executable(&app, resolver) {
+                if let Some(app) = executable(&app) {
                     exec.push(app);
                 }
             }
@@ -501,19 +643,20 @@ fn developer_tools_at(
     }
     // Command Line Tools can service an Apple shim without a bundled xcrun.
     let xcrun = shim_bin.join("xcrun");
-    if exec.is_empty() && !resolver.is_file(&xcrun) {
-        return None;
-    }
-    if let Some(resolved_xcrun) = canonical_executable(&xcrun, resolver) {
+    if let Some(resolved_xcrun) = executable(&xcrun) {
         // The Apple shim invokes the usr/bin spelling even when it is a symlink.
         read_files.extend([xcrun.clone(), resolved_xcrun.clone()]);
         exec.extend([xcrun, resolved_xcrun]);
     }
+    if exec.is_empty() {
+        return None;
+    }
     // Xcode can supply xcrun as a library loaded by the system shim.
     let libxcrun = root.join("usr/lib/libxcrun.dylib");
-    let resolved_libxcrun = resolver
-        .canonicalize(&libxcrun)
-        .filter(|path| valid_rooted_path(path) && resolver.is_file(path));
+    let resolved_libxcrun = in_root(&libxcrun)
+        .then(|| resolver.canonicalize(&libxcrun))
+        .flatten()
+        .filter(|path| in_root(path) && resolver.is_file(path));
     let opens_root = resolved_libxcrun.is_some();
     if let Some(resolved_libxcrun) = resolved_libxcrun {
         if resolved_libxcrun != libxcrun {
@@ -530,7 +673,7 @@ fn developer_tools_at(
     });
     let xcodebuild = shim_bin.join("xcodebuild");
     if let Some(contents) = bundle_contents
-        && let Some(resolved_xcodebuild) = canonical_executable(&xcodebuild, resolver)
+        && let Some(resolved_xcodebuild) = executable(&xcodebuild)
     {
         // Full Xcode's libxcrun starts its bundled xcodebuild during tool lookup.
         if resolved_xcodebuild != xcodebuild {
@@ -563,12 +706,25 @@ fn developer_tools_at(
                 valid_rooted_path(resolved)
                     && resolved != contents
                     && resolved.starts_with(contents)
+                    && !is_protected(&path)
+                    && !is_protected(resolved)
             }) {
                 if resolved != path {
                     read.push(resolved);
                 }
                 read.push(path);
             }
+        }
+    }
+    if root == Path::new(CLT) {
+        let sdks = root.join("SDKs");
+        if in_root(&sdks)
+            && let Some(resolved) = resolver.canonicalize(&sdks).filter(|path| in_root(path))
+        {
+            if resolved != sdks {
+                read.push(resolved);
+            }
+            read.push(sdks);
         }
     }
     read.push(bin);

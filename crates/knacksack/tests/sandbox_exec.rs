@@ -322,6 +322,36 @@ mod macos {
         })
     }
 
+    const CLT: &str = "/Library/Developer/CommandLineTools";
+
+    fn selected_developer_dir() -> PathBuf {
+        fs::canonicalize("/var/db/xcode_select_link").unwrap_or_else(|_| CLT.into())
+    }
+
+    fn apple_tools_available(root: &Path, paths: &[&str], full_xcode: bool) -> bool {
+        if (!full_xcode || root.ends_with("Contents/Developer"))
+            && paths.iter().all(|path| root.join(path).is_file())
+        {
+            return true;
+        }
+        let required = std::env::var("KS_REQUIRE_SANDBOX").as_deref() == Ok("1")
+            && (!full_xcode || std::env::var("KS_REQUIRE_XCODE").as_deref() == Ok("1"));
+        let installation = if full_xcode {
+            "a selected full Xcode installation"
+        } else {
+            "selected developer tools"
+        };
+        let selected = root.display();
+        assert!(
+            !required,
+            "Apple shim test requires {installation} with {paths:?}. The selected path is {selected}."
+        );
+        eprintln!(
+            "Skipping Apple shim test that requires {installation} with {paths:?}. The selected path is {selected}."
+        );
+        false
+    }
+
     fn check_runtime(
         fixture: &Fixture,
         program: &Path,
@@ -345,9 +375,7 @@ mod macos {
         let Some(fixture) = Fixture::new() else {
             return;
         };
-        let clt_git = Path::new("/Library/Developer/CommandLineTools/usr/bin/git");
-        if !clt_git.is_file() {
-            eprintln!("Skipping Apple git shim test because Command Line Tools git is unavailable");
+        if !apple_tools_available(&selected_developer_dir(), &["usr/bin/git"], false) {
             return;
         }
         check_runtime(
@@ -376,10 +404,7 @@ mod macos {
         let Some(fixture) = Fixture::new() else {
             return;
         };
-        if !Path::new("/Library/Developer/CommandLineTools/usr/bin/python3").is_file() {
-            eprintln!(
-                "Skipping Apple python3 shim test because Command Line Tools python3 is unavailable"
-            );
+        if !apple_tools_available(&selected_developer_dir(), &["usr/bin/python3"], false) {
             return;
         }
         check_runtime(
@@ -396,21 +421,17 @@ mod macos {
         let Some(fixture) = Fixture::new() else {
             return;
         };
-        let clt = Path::new("/Library/Developer/CommandLineTools");
+        let root = selected_developer_dir();
         let shims = [("git", "git version "), ("python3", "Python 3.")];
-        if !shims
-            .iter()
-            .all(|(name, _)| clt.join("usr/bin").join(name).is_file())
-        {
-            eprintln!("Skipping Apple shim alias tests because Command Line Tools are unavailable");
+        if !apple_tools_available(&root, &["usr/bin/git", "usr/bin/python3"], false) {
             return;
         }
 
         let root_link = fixture.data.join("developer-link");
         let parent_link = fixture.data.join("developer-parent-link");
-        std::os::unix::fs::symlink(clt, &root_link).unwrap();
-        std::os::unix::fs::symlink(clt.parent().unwrap(), &parent_link).unwrap();
-        for developer_dir in [root_link, parent_link.join("CommandLineTools")] {
+        std::os::unix::fs::symlink(&root, &root_link).unwrap();
+        std::os::unix::fs::symlink(root.parent().unwrap(), &parent_link).unwrap();
+        for developer_dir in [root_link, parent_link.join(root.file_name().unwrap())] {
             for (name, expected) in shims {
                 fixture
                     .exec(&PowerTable::default())
@@ -419,32 +440,59 @@ mod macos {
                     .assert()
                     .success()
                     .stdout(contains(expected))
-                    .stderr("");
+                    .stderr(apple_shim_stderr());
             }
         }
     }
 
     #[test]
-    fn apple_git_shim_runs_xcrun_through_developer_tool_symlinks() {
+    fn apple_git_shim_ignores_a_writable_developer_directory() {
         let Some(fixture) = Fixture::new() else {
             return;
         };
+        let selected = selected_developer_dir();
+        if !apple_tools_available(&selected, &["usr/bin/git"], false) {
+            return;
+        }
         let root = fixture.data.join("Developer");
-        let bin = root.join("Tools/bin");
-        let libexec = root.join("Tools/libexec");
-        fs::create_dir_all(root.join("usr")).unwrap();
+        let bin = root.join("usr/bin");
         fs::create_dir_all(&bin).unwrap();
-        fs::create_dir_all(&libexec).unwrap();
-        fs::copy("/usr/bin/true", libexec.join("xcrun")).unwrap();
-        std::os::unix::fs::symlink(libexec.join("xcrun"), bin.join("xcrun")).unwrap();
-        std::os::unix::fs::symlink(&bin, root.join("usr/bin")).unwrap();
+        fs::copy("/usr/bin/true", bin.join("git")).unwrap();
+        let table = PowerTable {
+            fs: knacksack::powers::FsTable {
+                write: vec!["~/data".into()],
+                ..Default::default()
+            },
+            exec: vec!["git".into()],
+            ..PowerTable::default()
+        };
 
         fixture
-            .exec(&PowerTable::default())
+            .exec(&table)
             .env("DEVELOPER_DIR", &root)
-            .args(["--", "/usr/bin/git", "--version"])
+            .args([
+                "--",
+                "/bin/sh",
+                "-c",
+                "printf '%s\n' \"$DEVELOPER_DIR\"; git --version",
+            ])
             .assert()
             .success()
+            .stdout(contains(format!("{}\ngit version ", selected.display())))
+            .stderr(apple_shim_stderr());
+    }
+
+    #[test]
+    fn unlisted_system_utility_does_not_receive_developer_dir() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        fixture
+            .exec(&PowerTable::default())
+            .env("DEVELOPER_DIR", &fixture.data)
+            .args(["--", "/usr/bin/printenv", "DEVELOPER_DIR"])
+            .assert()
+            .code(1)
             .stdout("")
             .stderr("");
     }
@@ -454,37 +502,28 @@ mod macos {
         let Some(fixture) = Fixture::new() else {
             return;
         };
-        let clt = Path::new("/Library/Developer/CommandLineTools");
-        let files = ["usr/bin/git", "usr/lib/libxcrun.dylib"];
-        if !files.iter().all(|file| clt.join(file).is_file()) {
-            eprintln!(
-                "Skipping libxcrun test because Command Line Tools git or libxcrun is unavailable"
-            );
+        let root = selected_developer_dir();
+        if !apple_tools_available(&root, &["usr/bin/git", "usr/lib/libxcrun.dylib"], true) {
             return;
         }
 
-        let app = fixture.data.join("Xcode.app");
-        let root = app.join("Contents/Developer");
-        for file in files {
-            let dest = root.join(file);
-            fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            fs::copy(clt.join(file), dest).unwrap();
-        }
-        let alias = fixture.data.join("Xcode-alias.app");
-        std::os::unix::fs::symlink(&app, &alias).unwrap();
-
         let table = PowerTable {
-            exec: vec!["git".into()],
+            exec: vec!["git".into(), "xcrun".into()],
             ..PowerTable::default()
         };
         fixture
             .exec(&table)
-            .env("DEVELOPER_DIR", &alias)
-            .args(["--", "/usr/bin/xcrun", "--version"])
+            .env("DEVELOPER_DIR", &root)
+            .args([
+                "--",
+                "/bin/sh",
+                "-c",
+                "printf '%s\n' \"$DEVELOPER_DIR\"; /usr/bin/xcrun --version",
+            ])
             .assert()
             .success()
-            .stdout(contains("xcrun version "))
-            .stderr("");
+            .stdout(contains(format!("{}\nxcrun version ", root.display())))
+            .stderr(apple_shim_stderr());
     }
 
     #[test]
