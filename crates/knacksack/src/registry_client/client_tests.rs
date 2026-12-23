@@ -255,7 +255,7 @@ fn no_registry_provider_error_precedes_http_and_state() {
     let path = temp.path().join("state");
     let memory = Memory::default();
     let client = RegistryClient::new(
-        RegistryConfig::load_with(&scope, None, None).unwrap(),
+        RegistryConfig::load_with(&scope, None, Some("")).unwrap(),
         memory.clone(),
         path.clone(),
         temp.path().join("cache"),
@@ -694,7 +694,7 @@ fn an_unconfigured_registry_refuses_write_commands() {
         knacksack_config_dir: Some(temp.path().into()),
         ..ScopeEnv::default()
     };
-    let config = RegistryConfig::load_with(&scope, None, None).unwrap();
+    let config = RegistryConfig::load_with(&scope, None, Some("")).unwrap();
     let (client, posts) = writer(&memory, config, temp.path());
     let called = std::cell::Cell::new(false);
     let error = yank(&client, &called, &memory).unwrap_err();

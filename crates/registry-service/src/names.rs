@@ -1,6 +1,6 @@
 use std::fmt;
 
-use knacksack::registry::PackageKey;
+use knacksack_index::registry::PackageKey;
 
 use crate::config::ServiceConfig;
 

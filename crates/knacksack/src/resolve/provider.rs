@@ -928,7 +928,10 @@ fn unavailable(
 fn catalog_failure(state: &State, error: CatalogError, reference: &SourceRef) -> ProviderError {
     let source = match &error {
         CatalogError::Diagnostic(_) => {
-            return ProviderError::Failed(SolveError::Catalog { error, fetch: None });
+            return ProviderError::Failed(SolveError::Catalog {
+                error: Box::new(error),
+                fetch: None,
+            });
         }
         CatalogError::Source { source, .. } | CatalogError::Candidate { source, .. } => source,
     };
@@ -941,7 +944,10 @@ fn catalog_failure(state: &State, error: CatalogError, reference: &SourceRef) ->
             .get(source)
             .and_then(|facts| facts.fetch.clone())
     };
-    ProviderError::Failed(SolveError::Catalog { error, fetch })
+    ProviderError::Failed(SolveError::Catalog {
+        error: Box::new(error),
+        fetch,
+    })
 }
 
 fn name_version(index: usize) -> V {

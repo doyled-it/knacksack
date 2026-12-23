@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, de};
 use super::RegistryError;
 use crate::{names::validate_package_name, source::SourceId};
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct PackageKey {
     pub owner: String,
     pub name: String,

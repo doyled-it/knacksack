@@ -39,6 +39,7 @@ ureq.workspace = true
 flate2.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 signal-hook.workspace = true
+rustix = { version = "1", features = ["process"] }
 tar.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

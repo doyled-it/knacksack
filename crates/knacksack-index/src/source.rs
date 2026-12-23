@@ -8,7 +8,8 @@ const HTTPS_GIT_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org", 
 const SUBDIR: &str = "?subdir=";
 
 /// A canonical Git or path identity suitable for the lockfile.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[serde(transparent)]
 pub struct SourceId(String);
 
 impl SourceId {
@@ -138,6 +139,41 @@ pub enum SourceError {
     InvalidSubdir,
     InvalidPath,
     NonCanonical(Option<SourceId>),
+}
+
+impl SourceError {
+    /// Return the error headline and how to correct the source declaration.
+    pub fn guidance(&self) -> (&'static str, Cow<'static, str>) {
+        let (headline, help) = match self {
+            Self::InsecureGitUrl => (
+                "invalid Git source",
+                "change `http://` to `https://` in the Git URL",
+            ),
+            Self::InvalidGitUrl => (
+                "invalid Git source",
+                "set the Git URL to `https://<host>/<owner>/<repo>` or `ssh://<host>/<owner>/<repo>`",
+            ),
+            Self::InvalidSubdir => (
+                "invalid Git source subdirectory",
+                "set `subdir` to a path inside the repository, such as `plugins/my-plugin`, or omit it",
+            ),
+            Self::InvalidPath => (
+                "invalid path dependency",
+                "set `path` to a path inside the manifest directory, such as `plugins/my-plugin`",
+            ),
+            Self::NonCanonical(Some(id)) => {
+                return (
+                    "invalid source identifier",
+                    format!("use the canonical source identifier `{id}`").into(),
+                );
+            }
+            Self::NonCanonical(None) => (
+                "invalid source identifier",
+                "run `ks lock` to regenerate the lockfile",
+            ),
+        };
+        (headline, help.into())
+    }
 }
 
 impl fmt::Display for SourceError {
