@@ -244,6 +244,10 @@ impl Adapter for ClaudeAdapter {
             stage = (!next.packages.is_empty()).then_some(marketplace);
         }
 
+        let registration = market(env, scope, next.generation);
+        if !desired.packages.is_empty() {
+            registration_needs_refresh(env, scope, &registration)?;
+        }
         let target = files::target(env, scope, next.generation, &next.packages)?;
         if !target.is_empty() {
             add_shared_file_ownership(self, env, scope, &mut old)?;
@@ -340,7 +344,7 @@ impl Adapter for ClaudeAdapter {
             drop(scope_lock);
             finish_scope_removal(&dir)?;
         } else {
-            refresh_registration(env, scope, &market(env, scope, next.generation))?;
+            refresh_registration(env, scope, &registration)?;
             next.write(&owner_path)?;
         }
 
@@ -593,16 +597,16 @@ impl Adapter for ClaudeAdapter {
     }
 }
 
-fn refresh_registration(
+fn registration_needs_refresh(
     env: &AgentEnv,
     scope: &ScopeId,
     target: &Path,
-) -> Result<(), AdapterError> {
+) -> Result<bool, AdapterError> {
     let Some(current) = files::registered_directory(env, scope)? else {
-        return Ok(());
+        return Ok(false);
     };
     if current == target {
-        return Ok(());
+        return Ok(false);
     }
     if !files::managed_generation(&current, target.parent()) {
         return Err(AdapterError::Conflict {
@@ -611,6 +615,17 @@ fn refresh_registration(
                 scope.marketplace_name()
             ),
         });
+    }
+    Ok(true)
+}
+
+fn refresh_registration(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    target: &Path,
+) -> Result<(), AdapterError> {
+    if !registration_needs_refresh(env, scope, target)? {
+        return Ok(());
     }
     // Claude Code can load hooks from its registered directory before it
     // reconciles extraKnownMarketplaces. Ask its CLI to switch the source now.
