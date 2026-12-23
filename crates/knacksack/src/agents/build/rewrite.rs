@@ -25,6 +25,18 @@ pub(crate) struct SandboxRewrite<'a> {
 
 const HEADER_HELPERS: [&str; 2] = ["headersHelper", "http_headers_helper"];
 
+/// Identify the executable field emitted by this rewriter in an already parsed loader.
+pub(crate) fn uses_launcher(command: &str, launcher: &Path) -> bool {
+    launcher.to_str().is_some_and(|launcher| {
+        command == launcher
+            || command.starts_with(&shell_prefix(
+                launcher,
+                &["exec".into(), "--powers".into()],
+                false,
+            ))
+    })
+}
+
 fn needs_encoded_user_config(part: &ExecPart) -> bool {
     part.definitions.iter().any(|(_, definition)| {
         let handler = if part.kind == PartKind::Hook {

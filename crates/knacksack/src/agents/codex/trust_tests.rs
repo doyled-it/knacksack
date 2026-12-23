@@ -2314,6 +2314,7 @@ fn sync_wraps_codex_commands_and_verifies_the_cached_wrapper() {
                     trust: true,
                     locked: true,
                     no_sandbox: off,
+                    sandbox_probe: Some(&NotProbed),
                     launcher_exe: Some(&launcher),
                     ..Request::default()
                 },

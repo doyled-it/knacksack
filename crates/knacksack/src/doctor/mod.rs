@@ -2,6 +2,7 @@
 
 mod inventory;
 mod registry;
+mod sandbox;
 mod scoped;
 mod stale;
 
@@ -18,6 +19,8 @@ use crate::{
 };
 
 pub(crate) use registry::check_registry;
+pub(crate) use sandbox::DENIALS;
+pub(crate) use sandbox::repair_launcher;
 pub(crate) use stale::StaleProject;
 
 /// How a finding affects the result of doctor.
@@ -128,6 +131,9 @@ pub(crate) struct Selected<'a> {
 pub(crate) struct Scoped {
     pub findings: Vec<Finding>,
     pub repair: Vec<Agent>,
+    pub repair_launcher: bool,
+    launcher_links: std::collections::BTreeSet<std::path::PathBuf>,
+    sandbox_probe: Option<bool>,
 }
 
 impl Scoped {
@@ -168,6 +174,8 @@ impl Doctor<'_> {
         }
         scoped::skipped(selected, &mut result.findings);
         scoped::codex_gap(self, selected, &mut result.findings);
+        #[cfg(target_os = "linux")]
+        sandbox::missing_paths(self, selected, &mut result.findings);
         result
     }
 
@@ -175,6 +183,7 @@ impl Doctor<'_> {
     pub(crate) fn machine(&self, selected: Option<&Selected<'_>>) -> Machine {
         crate::progress::phase("Reading agent inventory", Some(self.adapters.len()));
         let mut result = Machine::default();
+        sandbox::storage(self, &mut result.findings);
         let mut versions = Vec::new();
         for adapter in self.adapters {
             crate::progress::step(adapter.agent().as_str());

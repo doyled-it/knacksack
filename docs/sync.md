@@ -135,6 +135,20 @@ A successful self-update refreshes an existing or recorded link. If the link
 or its target is missing, a shell hook exits 127 and a blocking hook can let
 the action proceed. Run `ks sync` to restore the link.
 
+When sync needs to generate a copy with eligible commands, it checks that the
+launcher can start the system `true` command with an empty powers table. The
+probe uses the current working directory and environment and has a five-second
+deadline. It uses a temporary launcher and state directory, which sync removes
+after the probe. Sync updates the live launcher only after approval, when
+applying changes. Audits of unchanged installations, dry runs, and runs with
+`--no-sandbox` skip the probe. A successful probe applies to sync's environment.
+Agents may impose additional restrictions when launching commands.
+
+If the probe fails, sync warns and leaves newly generated commands unwrapped.
+Previously wrapped packages with unchanged inputs keep their wrappers. The
+warning also appears in JSON output. Run sync again from an environment that
+can start the sandbox to wrap commands from the failed run.
+
 Use `ks sync --no-sandbox` to rebuild a scope without wrappers. You can also
 pass the flag to `add`, `update`, `remove`, `adopt`, and `doctor --fix` when
 those commands build plugin copies. A later sync without the flag restores

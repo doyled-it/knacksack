@@ -28,7 +28,7 @@ pub(super) use upstream::Upstreams;
 mod tests;
 
 const HEAD_LIMIT: usize = 16 * 1024;
-const LOG_LIMIT: u64 = 256 * 1024;
+use super::DENIAL_LOG_LIMIT as LOG_LIMIT;
 const MAX_CONNECTIONS: usize = 64;
 const TIMEOUT: Duration = Duration::from_secs(30);
 

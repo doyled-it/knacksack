@@ -17,7 +17,7 @@ pub(crate) struct Outcome {
 /// Run the part in place or supervise it when it uses the network. Only failures
 /// before starting the launcher can use the blocking exit status. The OS
 /// launcher reports later failures itself, for example
-/// exit 71 if the calling agent is sandboxed. Sync and doctor probes are planned.
+/// exit 71 if the calling agent is sandboxed.
 ///
 /// Per-part temporary directories persist. Seatbelt may deny fstat on inherited
 /// stdout redirected to a regular file outside the grants. Inherited descriptors
@@ -466,7 +466,10 @@ mod unix {
         let result = (|| -> io::Result<PathBuf> {
             fs::create_dir_all(state)?;
             let mut dir = state.canonicalize()?;
-            for name in ["sandbox", "tmp", &hash[..32]] {
+            for name in super::super::TEMP_COMPONENTS
+                .into_iter()
+                .chain([&hash[..32]])
+            {
                 dir.push(name);
                 match DirBuilder::new().mode(0o700).create(&dir) {
                     Ok(()) => (),

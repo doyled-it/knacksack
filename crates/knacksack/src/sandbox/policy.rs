@@ -190,7 +190,10 @@ impl Policy {
             read.push(resolve_path(lexical_path(path), resolver)?);
         }
         for entry in &table.fs.read {
-            read.push(resolve_path(expand_path(entry, ctx)?, resolver)?);
+            read.push(resolve_path(
+                expand_path(entry, &ctx.home, &ctx.cwd)?,
+                resolver,
+            )?);
         }
 
         let mut write = write_paths(table, ctx, resolver)?;
@@ -211,7 +214,7 @@ impl Policy {
         for program in &table.exec {
             let path = program
                 .contains('/')
-                .then(|| expand_path(program, ctx))
+                .then(|| expand_path(program, &ctx.home, &ctx.cwd))
                 .transpose()?;
             exec.push(resolve_program(program, path, ctx, resolver)?);
         }
@@ -301,7 +304,7 @@ pub(super) fn write_paths(
         .fs
         .write
         .iter()
-        .map(|entry| resolve_path(expand_path(entry, ctx)?, resolver))
+        .map(|entry| resolve_path(expand_path(entry, &ctx.home, &ctx.cwd)?, resolver))
         .collect::<Result<Vec<_>, _>>()?;
     write.push(resolve_path(lexical_path(&ctx.state_tmp), resolver)?);
     Ok(write)
@@ -333,12 +336,12 @@ fn runtime_paths(os: Os) -> &'static [&'static str] {
     }
 }
 
-fn expand_path(entry: &str, ctx: &Context) -> Result<PathBuf, PolicyError> {
+pub(crate) fn expand_path(entry: &str, home: &Path, cwd: &Path) -> Result<PathBuf, PolicyError> {
     let path = match entry {
-        "~" => ctx.home.clone(),
-        "." => ctx.cwd.clone(),
-        _ if entry.starts_with("~/") => ctx.home.join(entry[2..].trim_start_matches('/')),
-        _ if entry.starts_with("./") => ctx.cwd.join(entry[2..].trim_start_matches('/')),
+        "~" => home.to_owned(),
+        "." => cwd.to_owned(),
+        _ if entry.starts_with("~/") => home.join(entry[2..].trim_start_matches('/')),
+        _ if entry.starts_with("./") => cwd.join(entry[2..].trim_start_matches('/')),
         _ => PathBuf::from(entry),
     };
     if !valid_rooted_path(&path) {
