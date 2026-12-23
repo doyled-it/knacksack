@@ -359,10 +359,9 @@ fn search<T: Transport>(client: &RegistryClient<T>, query: &str) -> Result<Match
     keys.sort_unstable();
     let omitted = keys.len().saturating_sub(SEARCH_LIMIT);
     keys.truncate(SEARCH_LIMIT);
-    Ok(Matches {
-        packages: read_packages(client, keys)?,
-        omitted,
-    })
+    let mut packages = read_packages(client, keys)?;
+    packages.retain(|package| !package.file.is_delisted());
+    Ok(Matches { packages, omitted })
 }
 
 fn info<T: Transport>(
@@ -764,27 +763,53 @@ mod tests {
     #[test]
     fn search_limits_results_and_info_exposes_yanks_and_sanitizes_human_text() {
         let temp = tempfile::tempdir().unwrap();
-        let original = include_str!("../../tests/fixtures/registry/good.jsonl")
+        let fixture = include_str!("../../tests/fixtures/registry/good.jsonl");
+        let original = fixture
             .replace("Test package", r"Test\u001b package")
             .replace("malware found", r"malware\u202e found");
+        let listed = fixture
+            .split_inclusive('\n')
+            .filter(|line| !line.contains(r#""type":"delist""#))
+            .collect::<String>()
+            .replace(r#""name":"alpha""#, r#""name":"tool00""#);
         let mut sparse = vec![(
             "v1/s/alpha.json".into(),
             br#"{"v":1,"short":"alpha","candidates":[{"owner":"team","name":"alpha"}]}"#.to_vec(),
         )];
         sparse.push(("v1/p/team/alpha.jsonl".into(), original.into_bytes()));
-        for index in 0..21 {
+        sparse.push(("v1/p/team/tool00.jsonl".into(), listed.into_bytes()));
+        for index in 1..21 {
             let name = format!("tool{index:02}");
-            sparse.push((
-                format!("v1/p/team/{name}.jsonl"),
-                format!(r#"{{"v":1,"type":"identity","owner":"team","name":"{name}","owner_id":11,"repo_id":22,"created_at":"2026-12-11T11:00:00Z"}}"#).into_bytes(),
-            ));
+            let contents = if index == 20 {
+                "invalid package file".to_owned()
+            } else {
+                format!(
+                    r#"{{"v":1,"type":"identity","owner":"team","name":"{name}","owner_id":11,"repo_id":22,"created_at":"2026-12-11T11:00:00Z"}}"#
+                )
+            };
+            sparse.push((format!("v1/p/team/{name}.jsonl"), contents.into_bytes()));
         }
         let client = signed_client(&temp.path().join("state"), sparse);
         let matches = search(&client, "TEAM/TOOL").unwrap();
         assert_eq!(matches.omitted, 1);
         assert_eq!(matches.packages.len(), 20);
+        let listed = &matches.packages[0];
+        let mut search_line = Vec::new();
+        listed.write_search(&mut search_line).unwrap();
+        let search_line = String::from_utf8(search_line).unwrap();
+        assert!(
+            search_line.starts_with("team/tool00 1.0.0 [malware] [hook]"),
+            "{search_line}"
+        );
+        let search_row = listed.search_json();
+        assert_eq!(search_row["hooks"], true);
+        assert_eq!(search_row["mcp"], false);
+        assert!(matches.packages[1].cooling);
+        let matches = search(&client, "team/").unwrap();
+        assert_eq!(matches.omitted, 2);
+        assert_eq!(matches.packages.len(), 19);
         assert_eq!(matches.packages[0].file.key.to_string(), "team/tool00");
-        assert!(matches.packages[0].cooling);
+        assert_eq!(matches.packages[18].file.key.to_string(), "team/tool18");
         let direct = info(&client, "team/alpha").unwrap();
         let short = info(&client, "alpha").unwrap();
         assert_eq!(short[0].file, direct[0].file);
@@ -798,6 +823,7 @@ mod tests {
             .unwrap();
         let human = String::from_utf8(human).unwrap();
         assert!(human.contains("Test package"));
+        assert!(human.starts_with("team/alpha [delisted] [malware]\n"));
         assert!(human.contains("malware found"));
         assert!(human.contains("hook: setup"));
         assert!(!human.contains(['\x1b', '\u{202e}']));
@@ -830,14 +856,5 @@ mod tests {
             json["versions"][0]["executables"][0]["declared"]["exec"][0],
             "git"
         );
-        let mut search = Vec::new();
-        short[0].write_search(&mut search).unwrap();
-        let search = String::from_utf8(search).unwrap();
-        assert!(
-            search.starts_with("team/alpha 1.0.0 [delisted] [malware] [hook]"),
-            "{search}"
-        );
-        assert_eq!(short[0].search_json()["hooks"], true);
-        assert_eq!(short[0].search_json()["mcp"], false);
     }
 }
