@@ -53,6 +53,7 @@ pub mod registry {
 mod doctor;
 pub mod registry_client;
 pub mod resolve;
+mod sandbox;
 pub mod scope;
 pub mod store;
 pub mod sync;

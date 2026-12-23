@@ -1,0 +1,940 @@
+use std::ffi::{OsStr, OsString};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+use crate::powers::PowerTable;
+
+use super::capability::{Capability, Enforcement, Mode, Os};
+use super::env::{REMOVE_WITH_PROXY, filter_env, proxy_env, tmpdir_override};
+use super::hosts::{Allowlist, HostRule, is_internal_address};
+use super::policy::{Context, Policy, Resolver};
+use super::seatbelt::{SANDBOX_EXEC, profile, sandbox_exec_args};
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).into()).collect()
+}
+
+#[test]
+fn enforcement_matrix() {
+    use Mode::{Enforced as Yes, NotEnforced as No};
+
+    for (os, abi, sandbox_exec, modes, missing) in [
+        (Os::Macos, None, true, [Yes; 5], &[][..]),
+        (
+            Os::Macos,
+            Some(4),
+            false,
+            [No; 5],
+            &["fs", "exec", "env", "net"],
+        ),
+        (
+            Os::Linux,
+            Some(4),
+            false,
+            [Yes, Yes, Yes, No, Yes],
+            &["net"],
+        ),
+        (
+            Os::Linux,
+            Some(8),
+            false,
+            [Yes, Yes, Yes, No, Yes],
+            &["net"],
+        ),
+        (Os::Linux, Some(1), false, [Yes, Yes, Yes, No, No], &["net"]),
+        (Os::Linux, Some(2), false, [Yes, Yes, Yes, No, No], &["net"]),
+        (Os::Linux, Some(3), false, [Yes, Yes, Yes, No, No], &["net"]),
+        (
+            Os::Linux,
+            Some(0),
+            false,
+            [No, No, Yes, No, No],
+            &["fs", "exec", "net"],
+        ),
+        (
+            Os::Linux,
+            None,
+            false,
+            [No, No, Yes, No, No],
+            &["fs", "exec", "net"],
+        ),
+        (
+            Os::Windows,
+            Some(8),
+            true,
+            [No; 5],
+            &["fs", "exec", "env", "net"],
+        ),
+        (
+            Os::Other,
+            None,
+            false,
+            [No; 5],
+            &["fs", "exec", "env", "net"],
+        ),
+    ] {
+        let result = Enforcement::for_capability(&Capability {
+            os,
+            landlock_abi: abi,
+            sandbox_exec,
+        });
+        assert_eq!(
+            [
+                result.fs,
+                result.exec,
+                result.env,
+                result.net_when_declared,
+                result.net_when_none
+            ],
+            modes,
+            "{os:?} {abi:?}"
+        );
+        assert_eq!(result.not_enforced(), missing);
+        assert_eq!(result.is_full(), missing.is_empty());
+        assert_eq!(result.is_none(), missing.len() == 4);
+        assert_eq!(result.udp_open, os == Os::Linux);
+        assert_eq!(result.fs_sockets_open, os == Os::Linux);
+    }
+}
+
+#[test]
+fn hosts_match_exact_names_subdomains_and_ports() {
+    let exact = HostRule::parse("API.Example.org.").unwrap();
+    assert!(exact.allows("api.example.ORG.", 80));
+    assert!(exact.allows("API.EXAMPLE.ORG", 443));
+    assert!(!exact.allows("x.api.example.org", 443));
+    assert!(!exact.allows("api.example.org", 8080));
+
+    let subdomains = HostRule::parse("*.example.org:8443").unwrap();
+    assert!(subdomains.broad);
+    assert!(subdomains.allows("a.b.EXAMPLE.ORG.", 8443));
+    for host in [
+        "example.org",
+        "badexample.org",
+        "x.example.org.evil.org",
+        ".example.org",
+    ] {
+        assert!(!subdomains.allows(host, 8443), "{host}");
+    }
+    assert!(!subdomains.allows("a.example.org", 443));
+
+    let any = HostRule::parse("*").unwrap();
+    assert!(any.broad);
+    assert!(any.allows("example.org", 443));
+    assert!(!any.allows("192.0.2.1", 443));
+
+    let v4 = HostRule::parse("192.0.2.1:8443").unwrap();
+    assert!(v4.allows("192.0.2.1", 8443));
+    assert!(!v4.allows("192.0.2.2", 8443));
+    assert!(!v4.allows("192.0.2.1", 443));
+    let v6 = HostRule::parse("[2001:db8::1]:8443").unwrap();
+    assert!(v6.allows("2001:db8:0::1", 8443));
+    assert!(!v6.allows("[2001:db8::2]", 8443));
+    assert!(
+        HostRule::parse("2001:db8::1")
+            .unwrap()
+            .allows("[2001:db8::1]", 443)
+    );
+}
+
+#[test]
+fn invalid_host_rules_name_the_invalid_entry() {
+    for input in [
+        "",
+        "example .org",
+        "https://example.org",
+        "example.org:",
+        ":443",
+        "example.org:0",
+        "example.org:65536",
+        "example.org:+443",
+        "a.*.org",
+        "*.192.0.2.1",
+        "example..org",
+        "[example.org]",
+        "192.0.2.1:443:80",
+        "example.org\u{a0}",
+    ] {
+        assert_eq!(
+            HostRule::parse(input).unwrap_err(),
+            format!("invalid network entry {input:?}")
+        );
+    }
+    assert!(Allowlist::new(&strings(&["example.org", ":443"])).is_err());
+}
+
+#[test]
+fn internal_address_guard_requires_an_explicit_matching_literal() {
+    let list = Allowlist::new(&strings(&[
+        "*",
+        "api.example.org",
+        "localhost",
+        "10.0.0.1",
+        "[::1]",
+    ]))
+    .unwrap();
+    assert!(list.allows("api.example.org", 443));
+    for internal in [
+        "127.0.0.1",
+        "0.0.0.0",
+        "0.255.255.255",
+        "192.0.0.1",
+        "192.0.0.255",
+        "198.18.0.0",
+        "198.19.255.255",
+        "240.0.0.1",
+        "255.255.255.255",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "100.127.255.255",
+        "224.0.0.1",
+        "::",
+        "::1",
+        "fc00::1",
+        "fd00::1",
+        "fe80::1",
+        "ff02::1",
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+        "::192.0.2.1",
+        "64:ff9b::169.254.169.254",
+        "2002:7f00:1::1",
+        "fec0::1",
+        "64:ff9b:1::a9fe:a9fe",
+        "feff::1",
+    ] {
+        let ip = internal.parse::<IpAddr>().unwrap();
+        assert!(is_internal_address(ip), "{internal}");
+        assert!(
+            !list.allows_resolved("api.example.org", 443, ip),
+            "{internal}"
+        );
+    }
+    for public in [
+        "1.0.0.1",
+        "100.63.255.255",
+        "100.128.0.0",
+        "192.0.1.1",
+        "192.0.2.1",
+        "198.20.0.1",
+        "2001:db8::1",
+        "64:ff9b::192.0.2.1",
+        "2002:c000:201::1",
+    ] {
+        let ip = public.parse().unwrap();
+        assert!(!is_internal_address(ip), "{public}");
+        assert!(list.allows_resolved("api.example.org", 443, ip), "{public}");
+    }
+    assert!(list.allows_resolved("LOCALHOST.", 443, "127.0.0.1".parse().unwrap()));
+    assert!(!list.allows_resolved("localhost", 443, "10.0.0.1".parse().unwrap()));
+    assert!(list.allows_resolved("10.0.0.1", 80, "10.0.0.1".parse().unwrap()));
+    assert!(!list.allows_resolved("10.0.0.1", 80, "10.0.0.2".parse().unwrap()));
+    assert!(!list.allows_resolved("10.0.0.1", 80, "192.0.2.1".parse().unwrap()));
+    assert!(list.allows_resolved("::1", 443, "::1".parse().unwrap()));
+}
+
+#[test]
+fn environment_keeps_only_base_and_declared_names() {
+    let base = [
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "TERM",
+        "TZ",
+        "PWD",
+        "LC_CTYPE",
+        "__CF_USER_TEXT_ENCODING",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "CLAUDECODE",
+        "AI_AGENT",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_PLUGIN_ROOT",
+        "CLAUDE_PLUGIN_DATA",
+        "CLAUDE_PROJECT_DIR",
+        "CLAUDE_ENV_FILE",
+        "CLAUDE_PID",
+        "PLUGIN_ROOT",
+        "PLUGIN_DATA",
+        "EXTRA",
+    ];
+    let rejected = [
+        "TMPDIR",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_CHILD_TOKEN",
+        "CODEX_HOME",
+        "AWS_SECRET_ACCESS_KEY",
+        "GITHUB_TOKEN",
+        "LANGUAGE",
+        "CLAUDE",
+        "CODEX",
+        "PLUGIN_ROOT_EXTRA",
+        "LCALL",
+        "path",
+    ];
+    let pairs = |names: &[&str]| -> Vec<(OsString, OsString)> {
+        names
+            .iter()
+            .map(|&name| (name.into(), format!("value for {name}").into()))
+            .collect()
+    };
+    assert_eq!(
+        filter_env(
+            pairs(&base).into_iter().chain(pairs(&rejected)),
+            &strings(&["EXTRA", "TMPDIR"])
+        ),
+        pairs(&base)
+    );
+}
+
+#[test]
+fn proxy_environment_matches_the_proxy_listener() {
+    assert_eq!(
+        proxy_env(12345)
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>(),
+        [
+            "HTTP_PROXY=http://127.0.0.1:12345",
+            "HTTPS_PROXY=http://127.0.0.1:12345",
+            "ALL_PROXY=http://127.0.0.1:12345",
+            "http_proxy=http://127.0.0.1:12345",
+            "https_proxy=http://127.0.0.1:12345",
+            "all_proxy=http://127.0.0.1:12345",
+            "NODE_USE_ENV_PROXY=1"
+        ]
+    );
+    assert_eq!(REMOVE_WITH_PROXY, ["NO_PROXY", "no_proxy"]);
+}
+
+#[test]
+fn tmpdir_override_uses_the_private_state_directory() {
+    let state_tmp = Path::new("/state/part temp");
+    assert_eq!(
+        tmpdir_override(state_tmp),
+        ("TMPDIR".into(), state_tmp.as_os_str().to_owned())
+    );
+}
+
+struct FakeResolver;
+
+impl Resolver for FakeResolver {
+    fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+        [
+            ("/usr/bin/runner", "/opt/runner/bin/runner"),
+            ("/bin/sh", "/bin/bash"),
+            ("/work/project/tool", "/real/tools/tool"),
+            ("/work/project/subdir/script", "/real/tools/tool"),
+            (
+                "/interpreters/python/bin/python",
+                "/resolved/python/bin/python",
+            ),
+            ("/work/project/alias", "/real/data"),
+            ("/work/project/root-tool", "/root-tool"),
+            ("/opt/node/bin/node", "/users/local/runtime/bin/node"),
+            ("/work/project/home-tool", "/users/local/bin/home-tool"),
+            ("/work/project/parent-tool", "/users/bin/parent-tool"),
+            ("/work/project/bin-tool", "/bin/bin-tool"),
+        ]
+        .into_iter()
+        .find_map(|(alias, target)| (path == Path::new(alias)).then(|| target.into()))
+    }
+
+    fn which(&self, name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+        assert_eq!(path, Some(OsStr::new("test-path")));
+        match name {
+            "runner" => Some("/usr/bin/runner".into()),
+            "node" => Some("/opt/node/bin/node".into()),
+            "bad-lookup" => Some("bin/bad".into()),
+            "sh" => Some("/bin/sh".into()),
+            _ => None,
+        }
+    }
+}
+
+fn context() -> Context {
+    Context {
+        home: "/users/local".into(),
+        cwd: "/work/project".into(),
+        plugin_dir: "/packages/example".into(),
+        state_tmp: "/state/part-tmp".into(),
+        path: Some("test-path".into()),
+    }
+}
+
+#[test]
+fn policy_resolves_paths_and_limits_implicit_install_reads() {
+    let table = PowerTable::canonical(
+        &strings(&["./alias", "./alias/.", ".", "~/input", "/outside//read/."]),
+        &strings(&["./out", "./out/"]),
+        &strings(&["example.org"]),
+        &strings(&["EXTRA"]),
+        &strings(&[
+            "./tool",
+            "node",
+            "./home-tool",
+            "./parent-tool",
+            "./root-tool",
+            "./bin-tool",
+        ]),
+    );
+    let result = Policy::resolve_for_os(
+        &table,
+        "runner",
+        &context(),
+        &FakeResolver,
+        vec![],
+        Os::Linux,
+    )
+    .unwrap();
+    assert_eq!(
+        result.read,
+        [
+            "/bin",
+            "/etc",
+            "/lib",
+            "/lib64",
+            "/opt",
+            "/opt/runner",
+            "/outside/read",
+            "/packages/example",
+            "/real/data",
+            "/real/tools",
+            "/sbin",
+            "/state/part-tmp",
+            "/users/local/input",
+            "/users/local/runtime",
+            "/usr",
+            "/work/project",
+            "/work/project/out",
+        ]
+        .map(PathBuf::from)
+    );
+    assert_eq!(
+        result.write,
+        ["/state/part-tmp", "/work/project/out"].map(PathBuf::from)
+    );
+    assert_eq!(
+        result.exec,
+        [
+            "/bin/bin-tool",
+            "/opt/runner/bin/runner",
+            "/real/tools/tool",
+            "/root-tool",
+            "/users/bin/parent-tool",
+            "/users/local/bin/home-tool",
+            "/users/local/runtime/bin/node",
+        ]
+        .map(PathBuf::from)
+    );
+    assert_eq!(result.hosts, ["example.org"]);
+    assert_eq!(result.env, ["EXTRA"]);
+    assert!(result.proxy);
+}
+
+#[test]
+fn policy_selects_the_macos_runtime_and_expands_bare_home() {
+    let table = PowerTable::canonical(&strings(&["~"]), &[], &[], &[], &[]);
+    let result = Policy::resolve_for_os(
+        &table,
+        "runner",
+        &context(),
+        &FakeResolver,
+        vec![],
+        Os::Macos,
+    )
+    .unwrap();
+    assert_eq!(
+        result.read,
+        [
+            "/Library/Apple",
+            "/Library/Developer/CommandLineTools",
+            "/Library/Preferences/Logging",
+            "/System",
+            "/bin",
+            "/etc",
+            "/opt/homebrew/Cellar",
+            "/opt/homebrew/bin",
+            "/opt/homebrew/lib",
+            "/opt/homebrew/opt",
+            "/opt/runner",
+            "/packages/example",
+            "/private/etc",
+            "/private/var/db/dyld",
+            "/private/var/db/timezone",
+            "/private/var/select",
+            "/sbin",
+            "/state/part-tmp",
+            "/users/local",
+            "/usr",
+        ]
+        .map(PathBuf::from)
+    );
+    assert_eq!(result.write, [PathBuf::from("/state/part-tmp")]);
+    assert!(!result.proxy);
+}
+
+#[test]
+fn additional_executables_and_shell_variants_are_granted() {
+    let table = PowerTable::default();
+    let extra_exec = vec!["/interpreters/python/bin/python".into()];
+    let macos = Policy::resolve_for_os(
+        &table,
+        "sh",
+        &context(),
+        &FakeResolver,
+        extra_exec.clone(),
+        Os::Macos,
+    )
+    .unwrap();
+    let linux = Policy::resolve_for_os(
+        &table,
+        "sh",
+        &context(),
+        &FakeResolver,
+        extra_exec,
+        Os::Linux,
+    )
+    .unwrap();
+    assert_eq!(
+        macos.exec,
+        ["/bin/bash", "/bin/sh", "/resolved/python/bin/python"].map(PathBuf::from),
+    );
+    assert_eq!(
+        linux.exec,
+        ["/bin/bash", "/resolved/python/bin/python"].map(PathBuf::from),
+    );
+    assert!(macos.read.contains(&PathBuf::from("/resolved/python")));
+    let declared = PowerTable::canonical(&[], &[], &[], &[], &strings(&["/bin/sh"]));
+    let macos = Policy::resolve_for_os(
+        &declared,
+        "runner",
+        &context(),
+        &FakeResolver,
+        vec![],
+        Os::Macos,
+    )
+    .unwrap();
+    assert_eq!(
+        macos.exec,
+        ["/bin/bash", "/bin/sh", "/opt/runner/bin/runner"].map(PathBuf::from)
+    );
+}
+
+#[test]
+fn expanded_paths_keep_their_base_with_repeated_separators() {
+    let table = PowerTable::canonical(&[], &strings(&[".//out", "~//out"]), &[], &[], &[]);
+    let result = Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![]).unwrap();
+    assert_eq!(
+        result.write,
+        ["/state/part-tmp", "/users/local/out", "/work/project/out"].map(PathBuf::from),
+    );
+}
+
+#[test]
+fn missing_paths_are_rooted_at_the_canonical_existing_ancestor() {
+    let table = PowerTable::canonical(
+        &strings(&["./alias/missing/read"]),
+        &strings(&["./alias/missing/write"]),
+        &[],
+        &[],
+        &[],
+    );
+    let result = Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![]).unwrap();
+    assert!(
+        result
+            .read
+            .contains(&PathBuf::from("/real/data/missing/read"))
+    );
+    assert!(
+        result
+            .read
+            .contains(&PathBuf::from("/real/data/missing/write"))
+    );
+    assert!(
+        result
+            .write
+            .contains(&PathBuf::from("/real/data/missing/write"))
+    );
+}
+
+#[test]
+fn policy_rejects_invalid_paths_and_names_missing_executables() {
+    for input in ["./a/../b", "/a/../b", "~/../x", "relative/path", "~other/x"] {
+        let table = PowerTable::canonical(&strings(&[input]), &[], &[], &[], &[]);
+        assert_eq!(
+            Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![])
+                .unwrap_err()
+                .to_string(),
+            format!("invalid sandbox path {input:?}"),
+        );
+    }
+    let table = PowerTable::default();
+    for input in ["missing", "./missing", "/missing"] {
+        assert_eq!(
+            Policy::resolve(&table, input, &context(), &FakeResolver, vec![])
+                .unwrap_err()
+                .to_string(),
+            format!("sandbox executable {input:?} was not found"),
+        );
+    }
+    let table = PowerTable::canonical(&[], &[], &[], &[], &strings(&["another-missing"]));
+    assert_eq!(
+        Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![])
+            .unwrap_err()
+            .to_string(),
+        "sandbox executable \"another-missing\" was not found",
+    );
+}
+
+const PROFILE_PREFIX: &str = concat!(
+    "(version 1)\n",
+    "(deny default)\n",
+    "(allow process-exec (literal (param \"X0\")))\n",
+    "(allow process-fork)\n",
+    "(allow signal (target self))\n",
+    "(allow sysctl-read)\n",
+    "(allow mach-lookup\n",
+    "  (global-name \"com.apple.system.opendirectoryd.libinfo\")\n",
+    "  (global-name \"com.apple.logd\")\n",
+    "  (global-name \"com.apple.system.notification_center\")\n",
+    "  (global-name \"com.apple.trustd.agent\")\n",
+    "  (global-name \"com.apple.SecurityServer\"))\n",
+    "(allow ipc-posix-shm-read-data)\n",
+    "(allow file-read* (subpath (param \"R0\")))\n",
+    "(allow file-read* (literal (param \"R1\")))\n",
+    "(allow file-read* (literal (param \"R2\")))\n",
+    "(allow file-read* (literal (param \"R3\")))\n",
+    "(allow file-write* (subpath (param \"W0\")))\n",
+    "(allow file-write* (literal (param \"W1\")))\n",
+    "(allow file-write* (literal (param \"W2\")))\n",
+    "(allow file-read-data (literal \"/\"))\n",
+    "(allow file-read-metadata (literal \"/tmp\"))\n",
+    "(allow file-read-metadata (literal \"/var\"))\n",
+    "(allow file-read-metadata (literal (param \"M0\")))\n",
+    "(allow file-read-metadata (literal (param \"M1\")))\n",
+    "(allow file-read-metadata (literal (param \"M2\")))\n",
+    "(allow file-read-metadata (literal (param \"M3\")))\n",
+    "(allow file-read-metadata (literal (param \"M4\")))\n",
+);
+
+fn sample_policy(read: &str) -> Policy {
+    Policy {
+        read: vec![read.into()],
+        write: vec!["/write/out".into()],
+        exec: vec!["/bin/runner".into()],
+        hosts: Vec::new(),
+        env: Vec::new(),
+        proxy: false,
+    }
+}
+
+#[test]
+fn seatbelt_profile_denies_network_without_a_proxy() {
+    let profile = profile(&sample_policy("/tree/read"), None);
+    assert_eq!(profile.text, format!("{PROFILE_PREFIX}(deny network*)\n"));
+    assert_eq!(
+        profile.params,
+        [
+            ("X0", "/bin/runner"),
+            ("R0", "/tree/read"),
+            ("R1", "/dev/null"),
+            ("R2", "/dev/zero"),
+            ("R3", "/dev/urandom"),
+            ("W0", "/write/out"),
+            ("W1", "/dev/null"),
+            ("W2", "/dev/dtracehelper"),
+            ("M0", "/"),
+            ("M1", "/bin"),
+            ("M2", "/dev"),
+            ("M3", "/tree"),
+            ("M4", "/write"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    );
+}
+
+#[test]
+fn seatbelt_profile_allows_only_the_proxy_port() {
+    let mut policy = sample_policy("/tree/read");
+    policy.hosts = strings(&["example.org"]);
+    policy.proxy = true;
+    assert_eq!(
+        profile(&policy, Some(12345)).text,
+        format!("{PROFILE_PREFIX}(allow network-outbound (remote ip \"localhost:12345\"))\n"),
+    );
+}
+
+#[test]
+fn seatbelt_paths_are_parameters_and_argv_is_preserved() {
+    let path = "/tree/read\" (quoted)";
+    let profile = profile(&sample_policy(path), None);
+    assert_eq!(profile.text, format!("{PROFILE_PREFIX}(deny network*)\n"));
+    assert_eq!(profile.params[1], ("R0".into(), path.into()));
+    assert_eq!(SANDBOX_EXEC, "/usr/bin/sandbox-exec");
+    assert_eq!(
+        sandbox_exec_args(&profile, &["/bin/runner".into(), "two words".into()]),
+        [
+            "-D",
+            "X0=/bin/runner",
+            "-D",
+            "R0=/tree/read\" (quoted)",
+            "-D",
+            "R1=/dev/null",
+            "-D",
+            "R2=/dev/zero",
+            "-D",
+            "R3=/dev/urandom",
+            "-D",
+            "W0=/write/out",
+            "-D",
+            "W1=/dev/null",
+            "-D",
+            "W2=/dev/dtracehelper",
+            "-D",
+            "M0=/",
+            "-D",
+            "M1=/bin",
+            "-D",
+            "M2=/dev",
+            "-D",
+            "M3=/tree",
+            "-D",
+            "M4=/write",
+            "-p",
+            &profile.text,
+            "/bin/runner",
+            "two words"
+        ]
+        .map(OsString::from),
+    );
+}
+
+#[test]
+fn seatbelt_permits_dyld_to_read_root_data() {
+    assert!(
+        profile(&sample_policy("/tree/read"), None)
+            .text
+            .lines()
+            .any(|line| line == "(allow file-read-data (literal \"/\"))")
+    );
+}
+
+#[test]
+fn seatbelt_permits_metadata_for_system_path_aliases() {
+    let profile = profile(&sample_policy("/tree/read"), None);
+    for alias in ["/tmp", "/var"] {
+        let expected = format!("(allow file-read-metadata (literal \"{alias}\"))");
+        assert!(profile.text.lines().any(|line| line == expected), "{alias}");
+    }
+}
+
+#[test]
+fn original_commands_are_normalized_without_declaration_rules() {
+    let table = PowerTable::default();
+    let result = Policy::resolve(&table, "subdir/./script", &context(), &FakeResolver, vec![]);
+    assert_eq!(result.unwrap().exec, [PathBuf::from("/real/tools/tool")]);
+}
+
+#[test]
+fn unsafe_original_commands_and_unrooted_lookups_name_the_command() {
+    for command in ["subdir/../tool", "/work/../tool", "bad-lookup"] {
+        let error = Policy::resolve(
+            &PowerTable::default(),
+            command,
+            &context(),
+            &FakeResolver,
+            vec![],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("invalid sandbox command {command:?}")
+        );
+    }
+}
+
+#[test]
+fn context_paths_must_be_rooted() {
+    for select in [
+        (|ctx: &mut Context| &mut ctx.home) as fn(&mut Context) -> &mut PathBuf,
+        |ctx| &mut ctx.cwd,
+        |ctx| &mut ctx.plugin_dir,
+        |ctx| &mut ctx.state_tmp,
+    ] {
+        let mut ctx = context();
+        *select(&mut ctx) = "relative".into();
+        let result = Policy::resolve(
+            &PowerTable::default(),
+            "runner",
+            &ctx,
+            &FakeResolver,
+            vec![],
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "invalid sandbox path \"relative\""
+        );
+    }
+}
+
+#[test]
+fn extra_executable_paths_reject_relative_and_parent_components() {
+    for path in ["bin/tool", "/bin/../tool"] {
+        let result = Policy::resolve(
+            &PowerTable::default(),
+            "runner",
+            &context(),
+            &FakeResolver,
+            vec![path.into()],
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!("invalid sandbox path {path:?}")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_rejects_non_utf8_paths() {
+    use super::policy::PolicyError;
+    use std::os::unix::ffi::OsStringExt;
+
+    let invalid = PathBuf::from(OsString::from_vec(b"/bad\xff".to_vec()));
+    let mut ctx = context();
+    ctx.state_tmp = invalid.clone();
+    for result in [
+        Policy::resolve(
+            &PowerTable::default(),
+            "runner",
+            &ctx,
+            &FakeResolver,
+            vec![],
+        ),
+        Policy::resolve(
+            &PowerTable::default(),
+            "runner",
+            &context(),
+            &FakeResolver,
+            vec![invalid],
+        ),
+    ] {
+        assert!(matches!(result, Err(PolicyError::InvalidPath(_))));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_macos_smoke() {
+    use std::process::Command;
+
+    if !Path::new(SANDBOX_EXEC).is_file() {
+        assert_ne!(
+            std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
+            Ok("1"),
+            "{SANDBOX_EXEC} is required"
+        );
+        eprintln!("Skipping Seatbelt smoke test because {SANDBOX_EXEC} is missing");
+        return;
+    }
+
+    struct TestResolver;
+
+    impl Resolver for TestResolver {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            path.canonicalize().ok()
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let read = root.join("read");
+    let write = root.join("write");
+    let temp = root.join("temp");
+    let outside = root.join("outside.txt");
+    for directory in [&read, &write, &temp] {
+        std::fs::create_dir(directory).unwrap();
+    }
+    std::fs::write(&outside, "outside\n").unwrap();
+    let ctx = Context {
+        home: root.clone(),
+        cwd: read.clone(),
+        plugin_dir: read.clone(),
+        state_tmp: temp,
+        path: None,
+    };
+    let launch = |program: &str, args: &[&OsStr], programs: &[&str]| {
+        let table = PowerTable::canonical(
+            &[],
+            &[write.to_str().unwrap().into()],
+            &[],
+            &[],
+            &strings(programs),
+        );
+        let resolved = Policy::resolve(&table, program, &ctx, &TestResolver, vec![]).unwrap();
+        let profile = profile(&resolved, None);
+        let argv: Vec<_> = std::iter::once(OsStr::new(program))
+            .chain(args.iter().copied())
+            .map(OsStr::to_owned)
+            .collect();
+        Command::new(SANDBOX_EXEC)
+            .args(sandbox_exec_args(&profile, &argv))
+            .env_clear()
+            .env("HOME", &ctx.home)
+            .envs([tmpdir_override(&ctx.state_tmp)])
+            .current_dir(&ctx.cwd)
+            .output()
+            .unwrap()
+    };
+
+    let output = launch("/usr/bin/true", &[], &[]);
+    assert!(output.status.success(), "{output:?}");
+    let created = write.join("created");
+    let run_shell = |script: &str, path: &Path, programs: &[&str]| {
+        launch(
+            "/bin/sh",
+            &[
+                OsStr::new("-c"),
+                OsStr::new(script),
+                OsStr::new("sh"),
+                path.as_os_str(),
+            ],
+            programs,
+        )
+    };
+    let output = run_shell(
+        "/usr/bin/true && /usr/bin/touch \"$1\"",
+        &created,
+        &["/usr/bin/true", "/usr/bin/touch"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(created.is_file());
+    let read_attempt = run_shell("read -r line < \"$1\"", &outside, &[]);
+    assert!(!read_attempt.status.success(), "{read_attempt:?}");
+    let forbidden_write = read.join("forbidden");
+    let write_attempt = run_shell(
+        "/usr/bin/touch \"$1\"",
+        &forbidden_write,
+        &["/usr/bin/touch"],
+    );
+    assert!(!write_attempt.status.success(), "{write_attempt:?}");
+    assert!(!forbidden_write.exists());
+    let exec_attempt = run_shell("/bin/date", &root, &[]);
+    assert!(!exec_attempt.status.success(), "{exec_attempt:?}");
+}
