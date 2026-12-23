@@ -14,7 +14,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -57,6 +57,13 @@ jobs:
             fi
           fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Check built-in registry pins
+        if: github.ref_type == 'tag'
+        env:
+          KS_FORBIDDEN_KEYS: ${{ vars.KS_FORBIDDEN_KEYS }}
+        run: |
+          scripts/check-pinned-roots.sh
+          sh scripts/check-compiled-registry-pins.sh
 
   build:
     needs: check

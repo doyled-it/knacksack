@@ -484,6 +484,7 @@ fn explains_unreachable_git_and_missing_sources() {
     project.write("ks.toml", "[dependencies]\nunknown = '*'\n");
     project
         .command()
+        .env("KNACKSACK_REGISTRY_ROOT_KEYS", "")
         .assert()
         .code(1)
         .stderr(contains("`unknown` has no source"))
@@ -502,11 +503,14 @@ fn explicit_registry_dependency_reports_how_to_configure_the_registry() {
     project
         .command()
         .args(["--json", "--locked"])
+        .env("KNACKSACK_REGISTRY_ROOT_KEYS", "")
         .assert()
         .code(1)
         .stdout(contains("\"headline\":\"no registry is configured\""))
-        .stderr(contains("registry.toml"))
-        .stderr(contains("root_keys"));
+        .stdout(contains(
+            "\"help\":[\"`unset KNACKSACK_REGISTRY_ROOT_KEYS`\"",
+        ))
+        .stderr(contains("help: `unset KNACKSACK_REGISTRY_ROOT_KEYS`"));
     assert!(!project.root.join("ks.lock").exists());
 }
 
