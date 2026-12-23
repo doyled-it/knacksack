@@ -1,4 +1,5 @@
 mod key_files;
+mod meta;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,6 +58,8 @@ enum Command {
         #[arg(long)]
         allow_expired: bool,
     },
+    /// Verify signed metadata and report mirror alerts.
+    VerifyMeta(meta::VerifyMetaArgs),
     /// Sign the exact operator action and body for one deployment.
     OperatorSign {
         #[arg(long)]
@@ -209,6 +212,7 @@ fn run(command: Command) -> Result<u8> {
         } => {
             return verify_keys(&root, &file, clock(now)?, allow_expired);
         }
+        Command::VerifyMeta(args) => return meta::verify(args),
         Command::OperatorSign {
             seed,
             key_id,
