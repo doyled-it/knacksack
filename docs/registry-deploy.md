@@ -215,8 +215,11 @@ That result leaves the GitHub slash-tag lookup unexercised.
 Each invocation requires a fresh output path. Use `--only` with `health`,
 `oidc`, `install`, `device`, `yank`, `takedown`, `takedown-check`,
 `kill-switch`, or `slash-tag`. Every live invocation checks staging health
-before its selected step. The takedown step reads the signed index before
-writing and resumes from the state found there. The read-only
+before its selected step. If the ordinary yank stops before unyank,
+`--only yank` checks the signed index and resumes at unyank. Run the full
+yank step again if you still need the refusal or locked-install evidence.
+The takedown step reads the signed index before writing and resumes from
+the state found there. It requires the saved lock before delisting. The read-only
 `takedown-check` step repeats the client checks without publishing or signing
 anything. Use a transcript path in the same directory on retries to reuse the
 pre-takedown lock in `.staging-proof-locks/`. Preserve the first failure.
@@ -259,8 +262,13 @@ proof steps have finished.
 6. Send the signed `unfreeze` action with body `{}` under the
    [operator procedure](#operator-requests-and-takedowns). Verify that health
    reports `frozen: false` and the pinned client reads the index.
-7. Run `scripts/registry/kill-switch.sh off staging`. Verify health again
-   after the next successful scheduled maintenance run clears any drill failure.
+7. Keep publishing paused until the next successful daily maintenance run
+   clears the drill failure. A re-sign alone leaves `index_inconsistent`
+   recorded, so health continues to return HTTP 503. Allow up to 24 hours
+   for the next daily run. Expect mirror failure emails during this window.
+   Confirm that health reports `last_cron_failure: null` after the daily run.
+8. Run `scripts/registry/kill-switch.sh off staging` and verify that health
+   returns HTTP 200 after the edge cache refreshes.
 
 The native service test `operator_unfreeze_requires_a_consistent_repaired_store`
 exercises this package-object change and recovery against a memory store.

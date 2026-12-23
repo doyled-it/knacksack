@@ -55,8 +55,9 @@ if tool == 'curl':
 elif tool == 'git':
     if 'clone' in args:
         Path(args[-1]).mkdir()
-    if 'merge-base' in args and (root / 'no-pr-144').exists():
-        sys.exit(1)
+    if 'merge-base' in args and (root / 'search-fix-ancestor').exists():
+        ancestor = (root / 'search-fix-ancestor').read_text()
+        sys.exit(0 if args[2] == ancestor else 1)
     if 'rev-parse' in args:
         print('a' * 40)
     if 'config' in args:
@@ -197,8 +198,8 @@ class StagingProof(unittest.TestCase):
                 "list",
                 "publish",
                 "info",
-                "add",
                 "info",
+                "add",
                 "yank",
                 "info",
                 "add",
@@ -328,6 +329,42 @@ class StagingProof(unittest.TestCase):
         token = self.env["GH_TOKEN"]
         self.assert_redaction("environment " + token, "environment [redacted]", token)
 
+    def test_redacts_github_token(self):
+        token = "opaque-github-token-value"
+        self.env["GITHUB_TOKEN"] = token
+        self.assert_redaction(f"environment {token}", "environment [redacted]", token)
+
+    def test_redacts_cloudflare_api_token(self):
+        token = "opaque-cloudflare-api-value"
+        self.env["CLOUDFLARE_API_TOKEN"] = token
+        self.assert_redaction(f"environment {token}", "environment [redacted]", token)
+
+    def test_redacts_oidc_request_token(self):
+        token = "opaque-oidc-request-value"
+        self.env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = token
+        self.assert_redaction(f"environment {token}", "environment [redacted]", token)
+
+    def test_redacts_github_token_header(self):
+        token = "header-secret-78af"
+        self.assert_redaction(f"X-GitHub-Token: {token}", "[redacted]", token)
+
+    def test_redacts_fine_grained_pat(self):
+        token = "github_pat_fixtureSecret84"
+        self.assert_redaction(f"credential {token}", "credential [redacted]", token)
+
+    def test_redacts_jwt(self):
+        token = "eyJfixture.claims_31.signature-17"
+        self.assert_redaction(f"credential {token}", "credential [redacted]", token)
+
+    def test_redacts_long_bare_token(self):
+        token = "bareOpaqueTokenValue12345"
+        self.assert_redaction(f"token {token}", "[redacted]", token)
+
+    def test_preserves_device_token_expired_diagnostic(self):
+        self.assert_redaction(
+            "device token expired", "device token expired", "[redacted]"
+        )
+
     def test_redacts_bearer(self):
         self.assert_redaction(
             "Authorization: Bearer abc123opaque", "[redacted]", "abc123opaque"
@@ -404,11 +441,74 @@ class StagingProof(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     def test_takedown_requires_deployed_search_fix(self):
-        (self.root / "no-pr-144").touch()
+        (self.root / "search-fix-ancestor").touch()
         result = self.run_proof("--only", "takedown")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("deploy PR 144 to staging first", result.stderr)
         self.assertFalse(any("publish" in row for row in self.calls()))
+
+    def assert_takedown_accepts_search_fix(self, ancestor):
+        (self.root / "search-fix-ancestor").write_text(ancestor)
+        result = self.run_proof("--only", "takedown", answers="stop\n")
+        self.assertIn("Confirmation failed", result.stderr)
+        self.assertIn(
+            [
+                "git",
+                "merge-base",
+                "--is-ancestor",
+                ancestor,
+                self.env["KS_STAGING_REF"],
+            ],
+            self.calls(),
+        )
+
+    def test_takedown_accepts_original_search_fix(self):
+        self.assert_takedown_accepts_search_fix(
+            "5741460fc16835bfd9b71b48fc7795fe191d6b82"
+        )
+
+    def test_takedown_accepts_search_fix_pr_head(self):
+        self.assert_takedown_accepts_search_fix(
+            "4cff36fc1815c83659d237cf4ee4977e7a5d117f"
+        )
+
+    def test_missing_saved_lock_prevents_delist_after_malware_yank(self):
+        (self.root / "state").write_text(
+            json.dumps({"third": True, "malware-yank": True})
+        )
+        result = self.run_proof("--only", "takedown", answers="takedown staging\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pre-takedown lock is missing", result.stderr)
+        self.assertFalse(any("operator-sign" in row for row in self.calls()))
+        self.assertFalse(any("/v1/operator/" in row[-1] for row in self.calls()))
+
+        saved = self.root / ".staging-proof-locks" / PACKAGE.replace("/", "-")
+        saved.mkdir(parents=True)
+        (saved / "ks.toml").write_text("[dependencies]\n")
+        (saved / "ks.lock").write_text(f"{SHORT}@=0.1.2")
+        self.out = self.root / "resume-with-lock.md"
+        (self.root / "calls").unlink()
+        result = self.run_proof("--only", "takedown", answers="takedown staging\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [
+                row[-1].rsplit("/", 1)[-1]
+                for row in self.calls()
+                if "/v1/operator/" in row[-1]
+            ],
+            ["delist"],
+        )
+
+    def test_resumes_yank_from_signed_yanked_state(self):
+        (self.root / "state").write_text(json.dumps({"yanked": True}))
+        result = self.run_proof("--only", "yank")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already yanked", self.out.read_text())
+        self.assertEqual(
+            [arg for row in self.calls() if row[0] == "ks" for arg in row[1:2]],
+            ["--version", "--json", "unyank", "--json"],
+        )
+        self.assertFalse(json.loads((self.root / "state").read_text())["yanked"])
 
     def test_declining_takedown_prevents_writes(self):
         result = self.run_proof("--only", "takedown", answers="stop\n")
@@ -438,18 +538,19 @@ class StagingProof(unittest.TestCase):
                 self.assertIn("no registry candidate matched", self.out.read_text())
 
     def test_stub_refusals_match_client_source(self):
-        # resolve/explain.rs:946, resolve/lockgen.rs:595, resolve/lockgen/roots.rs:292,
-        # registry_client/publish.rs:186. The lock and fresh-add formats include versions.
+        # The client prints fresh-add refusals in resolve/explain.rs:949 and
+        # locked refusals and warnings in resolve/lockgen.rs:595 and :622.
+        # The local and service tag refusals are in registry_client/publish.rs:186 and :431.
         source = REPO / "crates/knacksack/src"
         for file, template, message in (
             (
                 "resolve/explain.rs",
-                "{name} has no versions matching `{requirement}` other than {exceptions}",
+                "{name} has no versions matching `{text}`",
                 "`knacksack-registry-sample` has no versions matching `=0.1.1`;",
             ),
             (
                 "resolve/explain.rs",
-                "{name} has no versions matching `{requirement}` other than {exceptions}",
+                "{name} has no versions matching `{text}`",
                 "`knacksack-registry-sample` has no versions matching `=0.1.2`;",
             ),
             (
@@ -471,6 +572,18 @@ class StagingProof(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertIn(template, (source / file).read_text())
                 self.assertIn(f"refuse({message!r})", STUB)
+
+        runner = (RUNNER.parent / "staging_proof.py").read_text()
+        warning = "locked version {version} of {} is yanked"
+        self.assertIn(f'"{warning}"', (source / "resolve/lockgen.rs").read_text())
+        self.assertIn(
+            warning.replace("{version}", "{DEVICE}").replace("{}", "{SAMPLE}"), runner
+        )
+        service_tag = "the Git tag does not match the package"
+        self.assertIn(
+            f'"{service_tag}"', (source / "registry_client/publish.rs").read_text()
+        )
+        self.assertIn(f"|{service_tag}", runner)
 
     def test_production_rejected_even_in_dry_run(self):
         for flags in ([], ["--dry-run"]):

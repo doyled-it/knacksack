@@ -23,8 +23,11 @@ SCRATCH = REPO / "docs/superpowers/registry-live"
 SAMPLE = "knacksack-registry-sample"
 FIRST, DEVICE, TAKEDOWN = "0.1.0", "0.1.1", "0.1.2"
 SLASH_TAG = "release/0.2.0"
-# The client change reviewed in PR 144. The deployed revision must contain it.
-DELIST_SEARCH_FIX = "5741460fc16835bfd9b71b48fc7795fe191d6b82"
+# Accept the search fix or the PR 144 head. Add the new commit after a squash or rebase merge.
+DELIST_SEARCH_FIX_COMMITS = (
+    "5741460fc16835bfd9b71b48fc7795fe191d6b82",
+    "4cff36fc1815c83659d237cf4ee4977e7a5d117f",
+)
 PACKAGE = re.compile(rf"[a-z0-9](?:[a-z0-9-]{{0,38}})/{SAMPLE}")
 GITHUB_ORIGIN = re.compile(
     r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
@@ -37,7 +40,8 @@ DEVICE_PROMPT = re.compile(
 TOKEN = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|"
     r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"
-    r"(?:Authorization:[ \t]*)?(?:Bearer|token)[ \t]+[^\s\"',]+|"
+    r"(?:Authorization:[ \t]*(?:Bearer|token)|Bearer)[ \t]+[^\s\"',]+|"
+    r"token[ \t]+[^\s\"',]{20,}|"
     r"X-GitHub-Token:[ \t]*[^\s\"',]+)",
     re.IGNORECASE,
 )
@@ -226,19 +230,22 @@ class Proof:
                 "set KS_STAGING_REF to the full deployed staging commit",
             )
             self.write(f"Staging deployment commit: {revision}")
-            _, status = self.run(
-                "git",
-                "merge-base",
-                "--is-ancestor",
-                DELIST_SEARCH_FIX,
-                revision,
-                cwd=REPO,
-                expected=(0, 1, 128),
-            )
-            require(
-                not status,
-                "deploy PR 144 to staging first and fetch the deployed commit",
-            )
+            for commit in DELIST_SEARCH_FIX_COMMITS:
+                _, status = self.run(
+                    "git",
+                    "merge-base",
+                    "--is-ancestor",
+                    commit,
+                    revision,
+                    cwd=REPO,
+                    expected=(0, 1, 128),
+                )
+                if status == 0:
+                    break
+            else:
+                raise ProofError(
+                    "deploy PR 144 to staging first and fetch the deployed commit"
+                )
         self.ready_health()
         if only is None:
             self.verify_operator_keys()
@@ -567,9 +574,29 @@ class Proof:
         self.publish_version(DEVICE)
 
     def yank(self):
+        info = self.package_info()
+        version = next(
+            (row for row in info["versions"] if row["version"] == DEVICE), None
+        )
+        require(
+            self.dry
+            or (
+                not info["delisted"]
+                and version is not None
+                and version["yank"] in (None, "yank")
+            ),
+            f"the signed index does not have a usable sample version {DEVICE}",
+        )
+        if version is not None and version["yank"] == "yank":
+            self.write(f"{DEVICE} is already yanked. Resuming at unyank.")
+        else:
+            self.check_ordinary_yank()
+        self.ks(self.scratch, "unyank", self.package, DEVICE, device=True)
+        self.info(DEVICE)
+
+    def check_ordinary_yank(self):
         path = self.project("before-yank")
         self.add(path, DEVICE)
-        self.info(DEVICE)
         self.ks(
             self.scratch,
             "yank",
@@ -593,8 +620,6 @@ class Proof:
             self.dry or f"locked version {DEVICE} of {SAMPLE} is yanked" in output,
             "ordinary locked yank was not reported",
         )
-        self.ks(self.scratch, "unyank", self.package, DEVICE, device=True)
-        self.info(DEVICE)
 
     def operator_keys(self):
         directory = self.keys or Path("<operator-media>")
@@ -687,6 +712,15 @@ class Proof:
             for name in ("ks.toml", "ks.lock"):
                 shutil.copyfile(locked / name, saved / name)
 
+    def require_saved_lock(self):
+        saved = self.saved_lock()
+        require(
+            self.dry
+            or all((saved / name).is_file() for name in ("ks.toml", "ks.lock")),
+            "pre-takedown lock is missing; use a transcript path in the original proof directory",
+        )
+        return saved
+
     def takedown(self):
         info = self.package_info()
         version = next(
@@ -715,6 +749,7 @@ class Proof:
         if version is None or version["yank"] != "malware":
             self.save_lock()
             self.operator("malware-yank", {**body, "version": TAKEDOWN})
+        self.require_saved_lock()
         self.operator("delist", body)
 
     def takedown_check(self):
@@ -726,12 +761,7 @@ class Proof:
             expected=(1,),
             diagnostic=self.no_version(TAKEDOWN),
         )
-        saved = self.saved_lock()
-        require(
-            self.dry
-            or all((saved / name).is_file() for name in ("ks.toml", "ks.lock")),
-            "pre-takedown lock is missing; use a transcript path in the original proof directory",
-        )
+        saved = self.require_saved_lock()
         self.ks(
             self.project("locked-malware", saved),
             "sync",
