@@ -97,7 +97,8 @@ read-only size estimates. On Linux, it notes locked packages with declared
 filesystem paths missing in the current environment. Landlock skips these
 paths at launch. Use `-v` for up to three paths per package and the count of
 connections the sandbox proxy logged in the last seven days. JSON includes
-these details.
+these details and reports each installed part's
+[sandbox status](sandbox.md#reading-json) in `executables`.
 
 Stale-project cleanup removes the project's ks-owned settings before discarding
 its ownership record. If cleanup fails, doctor keeps the record and reports the
@@ -126,6 +127,11 @@ name) and `folder` (the cache folder path relative to the plugin root).
 | `sandbox_temporary_folders` | Temporary storage exceeds an age or size threshold, or the scan reached a limit. |
 | `sandbox_missing_paths` | On Linux, a package declares filesystem paths unavailable in the current scope. |
 | `sandbox_denials` | The sandbox proxy log records recent blocked connections. |
+| `sandbox_active` | Counts hooks and MCP servers configured to start inside the sandbox. |
+| `sandbox_partial` | Shows a part affected by platform limits. |
+| `sandbox_observation` | A note when the sandbox limits the observed access or you turned it off with `--no-sandbox`. A problem when the access is unrestricted for another reason. |
+| `sandbox_off` | The scope was synced with `--no-sandbox`. |
+| `sandbox_probe_failed` | The launcher could not start a sandboxed command during the probe. |
 
 ## `ks adopt`
 

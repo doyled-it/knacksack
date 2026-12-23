@@ -68,7 +68,7 @@ fn wide_review() -> Vec<Section> {
         section(
             "What the code does",
             &[
-                "Not declared. The publisher does not say, and nothing limits it yet.",
+                "Not declared. The publisher does not say, and ks does not limit it.",
                 "ks cannot verify this code.",
             ],
         ),
@@ -131,7 +131,7 @@ fn narrow_review(plain: bool) -> Vec<Section> {
             "What the code does",
             &[
                 "Not declared. The publisher does not say,",
-                "and nothing limits it yet.",
+                "and ks does not limit it.",
                 "ks cannot verify this code.",
             ],
         ),
@@ -569,7 +569,7 @@ const FRAME_2: &str = r"│     can answer permission prompts for you, and chang
 │   For all capabilities, events and arguments, run again with -v.                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ What the code does ─────────────────────────────────────────────────────────────────────────────╮
-│ Not declared. The publisher does not say, and nothing limits it yet.                             │
+│ Not declared. The publisher does not say, and ks does not limit it.                              │
 │ ks cannot verify this code.                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Decision ────────────────────────────────────────────────────────────────────────── ↑ 10 above ─╮

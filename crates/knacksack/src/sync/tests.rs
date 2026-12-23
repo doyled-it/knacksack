@@ -2688,7 +2688,13 @@ fn interrupted_recovering_hook_resumes_exact_evidence_without_a_second_prompt() 
     let hook_id = &package.codex_hook_ids[0];
     assert_eq!(
         entries,
-        json!([{"scope":"global","plugin":package.plugin_key,"hook":hook_id,"checksum":package.store_checksum}])
+        json!([{
+            "scope": "global",
+            "plugin": package.plugin_key,
+            "hook": hook_id,
+            "checksum": package.store_checksum,
+            "fingerprint": package.fingerprint
+        }])
     );
     let hook = json!({"key":format!("{}:{hook_id}", package.plugin_key),"pluginId":package.plugin_key,"source":"plugin","sourcePath":cache.join("hooks/hooks.json"),"handlerType":"command","command":"echo fixture","trustStatus":"untrusted","currentHash":format!("sha256:{}/sha256:{}", "1".repeat(64), "2".repeat(64))});
     let reply = json!({"id":2,"result":{"data":[{"hooks":[hook]}]}});
@@ -2845,6 +2851,8 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
     let calls = Cell::new(0);
     let usable = Cell::new(true);
     let probe = Probe(&calls, &usable);
+    use crate::sandbox::capability::{Capability, Os};
+    let abi = Cell::new(8);
     let run = |off| {
         let result = engine
             .sync(
@@ -2853,6 +2861,12 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
                     trust: true,
                     no_sandbox: off,
                     sandbox_probe: Some(&probe),
+                    sandbox_capability: Some(Capability {
+                        os: Os::Linux,
+                        landlock_abi: Some(abi.get()),
+                        sandbox_exec: false,
+                    }),
+                    raw_hook_ids: true,
                     launcher_exe: Some(&launcher),
                     ..Request::default()
                 },
@@ -2919,6 +2933,29 @@ fn sandbox_generation_tracks_launcher_and_off_mode_without_changing_the_lock() {
     assert_eq!(fs::read_link(&link).unwrap(), launcher);
     let count = runner.calls().len();
     assert!(run(false).0.audited);
+    assert_eq!(runner.calls().len(), count);
+    assert_eq!(calls.get(), 1);
+    abi.set(3);
+    let audited = run(false).0;
+    assert!(audited.audited);
+    let mcp = audited
+        .sandbox
+        .iter()
+        .find(|row| row["id"] == "stdio")
+        .unwrap();
+    assert_eq!(mcp["sandbox"]["reason"], "linux_tcp_unavailable");
+    let stamp_path = session.stamp_path();
+    let mut old: Value = serde_json::from_slice(&fs::read(&stamp_path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("sandbox_inputs");
+    old.as_object_mut().unwrap().remove("sandbox_agents");
+    old["sandbox_status"] = json!([{"sandbox": {"mode":"enforced"}}]);
+    fs::write(&stamp_path, serde_json::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(run(false).0.sandbox, audited.sandbox);
+    old.as_object_mut().unwrap().remove("sandbox_status");
+    fs::write(&stamp_path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let migrated = run(false).0;
+    assert!(migrated.audited);
+    assert_eq!(migrated.sandbox, audited.sandbox);
     assert_eq!(runner.calls().len(), count);
     assert_eq!(calls.get(), 1);
     let replaced = root.join("replacement");

@@ -19,7 +19,10 @@ use crate::{
     lock::{Approval, Lock},
     output::diagnostic::Diagnostic,
     resolve::lockgen::paths_match,
-    sandbox::generation::{NotProbed, SandboxMode},
+    sandbox::{
+        generation::{NotProbed, SandboxMode},
+        part::Run,
+    },
     scope::ScopePaths,
 };
 
@@ -132,6 +135,13 @@ pub struct Stamp {
     pub(crate) sandbox_mode: SandboxMode,
     #[serde(default)]
     pub(super) sandbox_packages: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sandbox_inputs: Option<Vec<super::trust::PartStatus>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) sandbox_agents: BTreeSet<String>,
+    // Accept the old rendered field without retaining platform-specific claims.
+    #[serde(default, rename = "sandbox_status", skip_serializing)]
+    _legacy_sandbox_status: Option<serde::de::IgnoredAny>,
 
     #[serde(default)]
     approvals: BTreeMap<String, StampedApprovals>,
@@ -164,6 +174,9 @@ impl Stamp {
             skipped: Skips::new(),
             sandbox_mode: SandboxMode::select(false, &NotProbed),
             sandbox_packages: BTreeMap::new(),
+            sandbox_inputs: None,
+            sandbox_agents: BTreeSet::new(),
+            _legacy_sandbox_status: None,
 
             approvals: lock
                 .packages
@@ -182,10 +195,17 @@ impl Stamp {
         }
     }
 
-    pub(super) fn read(path: &Path, scope: &ScopeId) -> Option<Self> {
+    pub(crate) fn read(path: &Path, scope: &ScopeId) -> Option<Self> {
         let bytes = fs::read(path).ok()?;
         let stamp: Self = serde_json::from_slice(&bytes).ok()?;
         (stamp.schema == SCHEMA && stamp.scope == scope.key()).then_some(stamp)
+    }
+
+    /// Read installation facts for the same lock, even after a manifest edit.
+    /// An audit still requires the full input checks in `matching`.
+    pub(crate) fn for_lock(session: &Session, lock_bytes: &str) -> Option<Self> {
+        Self::read(&session.stamp_path(), &session.scope)
+            .filter(|stamp| stamp.matches_lock(lock_bytes))
     }
 
     pub(super) fn matches_lock(&self, bytes: &str) -> bool {
@@ -234,9 +254,13 @@ impl Stamp {
         mut self,
         mode: SandboxMode,
         packages: BTreeMap<String, BTreeSet<String>>,
+        inputs: Vec<super::trust::PartStatus>,
+        agents: BTreeSet<String>,
     ) -> Self {
         self.sandbox_mode = mode;
         self.sandbox_packages = packages;
+        self.sandbox_inputs = Some(inputs);
+        self.sandbox_agents = agents;
         self
     }
 
@@ -245,6 +269,19 @@ impl Stamp {
         self.skipped
             .get(agent.as_str())
             .is_some_and(|skips| skips.contains_key(name))
+    }
+
+    pub(crate) fn probe_failures(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut failed = BTreeMap::<String, BTreeSet<String>>::new();
+        for part in self.sandbox_inputs.iter().flatten() {
+            if part.run == Run::ProbeFailed {
+                failed
+                    .entry(part.agent.clone())
+                    .or_default()
+                    .insert(part.package.clone());
+            }
+        }
+        failed
     }
 
     /// Atomically replace the stamp after a successful full sync.

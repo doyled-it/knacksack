@@ -95,6 +95,7 @@ pub(super) fn run_operation(
             error,
             Map::from_iter([
                 ("needed".into(), json!(report.needed)),
+                ("executables".into(), json!(report.sandbox)),
                 ("diff".into(), json!(report.diff)),
             ]),
         );
@@ -243,6 +244,7 @@ fn report_fields(report: &crate::sync::engine::Report) -> serde_json::Value {
         "warnings": report.warnings.iter().map(output::sync::diagnostic).collect::<Vec<_>>(),
         "notes": report.notes,
         "needed": report.needed,
+        "executables": report.sandbox,
         "hook_trust_pending": report.hook_trust_pending,
         "diff": report.diff,
     })

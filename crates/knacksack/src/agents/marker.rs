@@ -23,6 +23,13 @@ pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Revision of the generated marketplace layout and staged hook IDs.
 pub const GENERATOR_VERSION: u32 = 5;
 
+const fn marketplace_generator_version(agent: Agent) -> u32 {
+    match agent {
+        Agent::Claude => 6,
+        Agent::Codex => GENERATOR_VERSION,
+    }
+}
+
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;
 
@@ -255,6 +262,11 @@ pub enum Current {
 }
 
 impl Owner {
+    pub(crate) fn uses_current_generator(&self) -> bool {
+        self.ks_version == KS_VERSION
+            && self.generator_version == marketplace_generator_version(self.agent)
+    }
+
     /// Create an empty v1 marker for the agent and scope.
     pub fn new(agent: Agent, scope: &ScopeId) -> Self {
         Self {
@@ -265,7 +277,7 @@ impl Owner {
             marketplace: scope.marketplace_name(),
             claude_settings: None,
             ks_version: KS_VERSION.into(),
-            generator_version: GENERATOR_VERSION,
+            generator_version: marketplace_generator_version(agent),
             generation: 0,
             pending: None,
             packages: Vec::new(),
@@ -406,7 +418,7 @@ impl Owner {
         if desired.packages.is_empty() && !self.external.is_empty() {
             return Current::No("owned settings remain".into());
         }
-        if self.ks_version != KS_VERSION || self.generator_version != GENERATOR_VERSION {
+        if !self.uses_current_generator() {
             return Current::No("marketplace generator changed".into());
         }
         let mut found: BTreeMap<_, _> = self
@@ -454,6 +466,13 @@ impl Owner {
 }
 
 impl OwnedPackage {
+    pub(crate) fn changes_wrapping(&self, desired: &DesiredPackage) -> bool {
+        self.name == desired.name
+            && self.source == desired.source
+            && self.store_checksum == desired.checksum
+            && self.launcher.is_some() != desired.sandbox.launcher.is_some()
+    }
+
     /// Prepare a package marker entry before the generated tree has been built.
     pub fn from_desired(
         scope: &ScopeId,
@@ -518,7 +537,7 @@ pub(super) fn timestamp(time: SystemTime) -> i64 {
     }
 }
 
-fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
+pub(super) fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
     if let Some(fingerprint) = &package.sandbox.retained_fingerprint {
         return fingerprint.clone();
     }

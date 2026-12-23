@@ -38,12 +38,11 @@ pub(super) fn reusable_layout(
     desired: &Desired,
     owner: &Owner,
 ) -> Result<bool, AdapterError> {
-    use crate::agents::marker::{GENERATOR_VERSION, KS_VERSION};
+    use crate::agents::marker::KS_VERSION;
     if desired.repair
         || owner.pending.is_some()
         || owner.failures.is_empty()
-        || owner.generator_version != GENERATOR_VERSION
-        || owner.ks_version != KS_VERSION
+        || !owner.uses_current_generator()
     {
         return Ok(false);
     }
@@ -664,8 +663,12 @@ pub(super) fn apply(
                 .any(|failure| failure.package.fingerprint == package.fingerprint)
         })
         .collect();
-    next.revoked = retain_hook_records(revoked, &next.packages);
-    next.user_trusted = retain_hook_records(owner.user_trusted, &next.packages);
+    next.revoked = retain_hook_records(revoked, &next.packages, |_| true);
+    next.user_trusted = retain_hook_records(owner.user_trusted, &next.packages, |new| {
+        owner.packages.iter().any(|old| {
+            old.plugin_key == new.plugin_key && old.generated_checksum == new.generated_checksum
+        })
+    });
     next.failures = failures;
     next.write(&marker)?;
     if !desired.repair {
@@ -677,11 +680,13 @@ pub(super) fn apply(
 fn retain_hook_records(
     mut records: Vec<crate::agents::marker::TrustedRecord>,
     packages: &[OwnedPackage],
+    current: impl Fn(&OwnedPackage) -> bool,
 ) -> Vec<crate::agents::marker::TrustedRecord> {
     records.retain_mut(|record| {
         let Some(package) = packages.iter().find(|package| {
             package.plugin_key == record.plugin_key
                 && package.store_checksum == record.store_checksum
+                && current(package)
         }) else {
             return false;
         };

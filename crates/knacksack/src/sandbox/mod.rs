@@ -15,6 +15,8 @@ pub(crate) mod hosts;
 #[cfg(target_os = "linux")]
 mod landlock;
 pub(crate) mod launch;
+pub(crate) mod observed;
+pub(crate) mod part;
 pub(crate) const TEMP_COMPONENTS: [&str; 2] = ["sandbox", "tmp"];
 pub(crate) const DENIAL_LOG_LIMIT: u64 = 256 * 1024;
 /// Resolution of declared powers into a launch policy.

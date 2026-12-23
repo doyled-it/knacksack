@@ -943,10 +943,16 @@ fn hook_generation_preserves_the_hook_asset_and_has_a_stable_manifest() {
     f.confirm(&desired);
     f.sync(&scope, &desired).unwrap();
     let plugin = f.marketplace(&scope, 1).join("plugins/hook-demo");
-    assert_eq!(
-        fs::read_to_string(plugin.join(".claude-plugin/plugin.json")).unwrap(),
-        "{\n  \"name\": \"hook-demo\",\n  \"version\": \"1.0.0\"\n}\n"
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(plugin.join(".claude-plugin/plugin.json")).unwrap())
+            .unwrap();
+    assert!(
+        manifest["version"]
+            .as_str()
+            .unwrap()
+            .starts_with("1.0.0+ks.")
     );
+    assert_eq!(manifest["name"], "hook-demo");
     assert_eq!(
         fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap(),
         r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"printf observed > \"$HOME/ks-hook\""}]}]}}"#
@@ -1085,6 +1091,103 @@ impl Fixture {
 }
 
 #[test]
+fn foreign_marketplace_registration_leaves_settings_and_generation_untouched() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let registry = f.env.claude_dir().join("plugins/known_marketplaces.json");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let data = r#"{"ks-global":{"source":{"source":"github","repo":"example/plugins"},"installLocation":"/foreign"}}"#;
+    fs::write(&registry, data).unwrap();
+    let error = f.sync(&scope, &f.desired("1.0.0")).unwrap_err();
+    assert!(matches!(error, AdapterError::Foreign { file, entry }
+            if file == registry && entry == "ks-global"));
+    assert_eq!(
+        fs::read_to_string(files::user_settings(&f.env)).unwrap(),
+        START_USER
+    );
+    assert_eq!(fs::read_to_string(&registry).unwrap(), data);
+    assert!(ClaudeAdapter.owned(&f.env, &scope).unwrap().is_none());
+    assert!(!f.marketplace(&scope, 1).exists());
+}
+
+#[test]
+fn sandbox_wrap_changes_version_the_generated_plugin() {
+    use crate::sandbox::generation::{Generation, Launcher, SandboxMode};
+
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let mut desired = f.hook_desired();
+    f.confirm(&desired);
+    let launcher_path = f.scratch.path().join("ks");
+    fs::write(&launcher_path, "").unwrap();
+    let wrapped = Generation {
+        mode: SandboxMode::Enforced,
+        launcher: Some(Launcher::inspect(&f.env.state_dir, &launcher_path).unwrap()),
+        tables: [(
+            desired.packages[0].parts.hooks[0].clone(),
+            Default::default(),
+        )]
+        .into(),
+        ..Generation::default()
+    };
+    desired.packages[0].sandbox = wrapped.clone();
+    f.sync(&scope, &desired).unwrap();
+    let first = f.marketplace(&scope, 1).join("plugins/hook-demo");
+    let registry = f.env.claude_dir().join("plugins/installed_plugins.json");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let records = serde_json::json!({"version": 2, "plugins": {
+        "hook-demo@ks-global": [
+            {"scope": "user", "installPath": first},
+            {"scope": "project", "projectPath": "/another/project", "installPath": first}
+        ],
+        "other@native": [{"scope": "user", "installPath": "/another/plugin"}]
+    }});
+    fs::write(&registry, records.to_string()).unwrap();
+    let version = |market: &Path| {
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(market.join("plugins/hook-demo/.claude-plugin/plugin.json")).unwrap(),
+        )
+        .unwrap();
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(market.join(marketplace::MANIFEST)).unwrap()).unwrap();
+        assert_eq!(catalog["plugins"][0]["version"], manifest["version"]);
+        manifest["version"].as_str().unwrap().to_owned()
+    };
+    let wrapped_version = version(&f.marketplace(&scope, 1));
+    for (generation, sandbox, is_wrapped) in [
+        (
+            2,
+            Generation {
+                mode: SandboxMode::Off,
+                ..Generation::default()
+            },
+            false,
+        ),
+        (3, wrapped, true),
+    ] {
+        desired.packages[0].sandbox = sandbox;
+        f.sync(&scope, &desired).unwrap();
+        let market = f.marketplace(&scope, generation);
+        let plugin = market.join("plugins/hook-demo");
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(files::user_settings(&f.env)).unwrap()).unwrap();
+        assert_eq!(
+            settings["extraKnownMarketplaces"]["ks-global"]["source"]["path"],
+            serde_json::json!(market)
+        );
+        let actual: serde_json::Value =
+            serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+        assert_eq!(actual, records);
+        let hooks = fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
+        assert_eq!(hooks.contains("exec --powers"), is_wrapped, "{hooks}");
+        assert_eq!(version(&market) == wrapped_version, is_wrapped);
+        assert!(!f.sync(&scope, &desired).unwrap().needs_restart);
+        assert_eq!(version(&market) == wrapped_version, is_wrapped);
+        assert!(f.marketplace(&scope, generation - 1).is_dir());
+    }
+}
+
+#[test]
 fn settings_only_global_apply_generates_golden_manifests_and_restores_settings() {
     let f = Fixture::new();
     let scope = ScopeId::global();
@@ -1094,8 +1197,15 @@ fn settings_only_global_apply_generates_golden_manifests_and_restores_settings()
     assert_eq!(applied.warnings, [AdapterWarning::NeedsRestart]);
     assert_eq!(applied.outcomes[0].result, Ok(()));
     let market = f.marketplace(&scope, 1);
+    let manifest =
+        fs::read_to_string(market.join("plugins/demo/.claude-plugin/plugin.json")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    let version = parsed["version"].as_str().unwrap();
+    assert!(version.starts_with("1.0.0+ks."));
     assert_eq!(
-        fs::read_to_string(market.join(".claude-plugin/marketplace.json")).unwrap(),
+        fs::read_to_string(market.join(".claude-plugin/marketplace.json"))
+            .unwrap()
+            .replace(version, "1.0.0"),
         concat!(
             "{\n",
             "  \"name\": \"ks-global\",\n",
@@ -1114,7 +1224,7 @@ fn settings_only_global_apply_generates_golden_manifests_and_restores_settings()
         )
     );
     assert_eq!(
-        fs::read_to_string(market.join("plugins/demo/.claude-plugin/plugin.json")).unwrap(),
+        manifest.replace(version, "1.0.0"),
         "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"description\": \"A demo skill\"\n}\n"
     );
     assert_eq!(

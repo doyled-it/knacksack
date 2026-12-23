@@ -130,10 +130,12 @@ pub(crate) struct Selected<'a> {
 #[derive(Default)]
 pub(crate) struct Scoped {
     pub findings: Vec<Finding>,
+    pub sandbox_status: Vec<serde_json::Value>,
     pub repair: Vec<Agent>,
     pub repair_launcher: bool,
     launcher_links: std::collections::BTreeSet<std::path::PathBuf>,
     sandbox_probe: Option<bool>,
+    claude_stale: std::collections::BTreeSet<String>,
 }
 
 impl Scoped {
@@ -174,6 +176,7 @@ impl Doctor<'_> {
         }
         scoped::skipped(selected, &mut result.findings);
         scoped::codex_gap(self, selected, &mut result.findings);
+        sandbox::summarize(self, selected, &mut result);
         #[cfg(target_os = "linux")]
         sandbox::missing_paths(self, selected, &mut result.findings);
         result

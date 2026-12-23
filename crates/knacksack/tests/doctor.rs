@@ -347,6 +347,99 @@ esac
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
+    fn doctor_counts_shared_hooks_once_without_a_generic_partial_warning() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        wrapped_fixture(root);
+        agent(root, "codex", CODEX);
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin' }\n",
+        )
+        .unwrap();
+        command(root).args(["sync", "--trust"]).assert().success();
+        if !root.join("state/bin/ks").is_symlink() {
+            assert_ne!(std::env::var("KS_REQUIRE_SANDBOX").as_deref(), Ok("1"));
+            return;
+        }
+        let report = command(root)
+            .args(["doctor", "--json", "--offline"])
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&report.get_output().stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert_eq!(
+            report["executables"].as_array().unwrap().len(),
+            2,
+            "{report}"
+        );
+        assert!(
+            findings.iter().any(|finding| {
+                finding["id"] == "sandbox_active"
+                    && finding["headline"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("sandbox: 1 hook and")
+            }),
+            "{report}"
+        );
+        let expected_warning = report["executables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["sandbox"]["reason"] == "linux_tcp_unavailable");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "sandbox_partial"),
+            expected_warning,
+            "{report}"
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn doctor_notes_a_found_host_when_the_scope_turns_sandboxing_off() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        wrapped_fixture(root);
+        fs::write(
+            root.join("plugin/hooks/hooks.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"curl https://example.org"}]}]}}"#,
+        ).unwrap();
+        command(root)
+            .args(["sync", "--trust", "--no-sandbox"])
+            .assert()
+            .success();
+        let result = command(root)
+            .args(["doctor", "--json", "--offline"])
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "sandbox_off")
+        );
+        let observation = findings
+            .iter()
+            .find(|finding| finding["id"] == "sandbox_observation")
+            .unwrap();
+        assert_eq!(observation["severity"], "note");
+        assert!(
+            observation["causes"][0]
+                .as_str()
+                .unwrap()
+                .contains("`example.org`")
+        );
+        assert_eq!(report["executables"][0]["sandbox"]["reason"], "disabled");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
     fn sandbox_launcher_accepts_both_binaries_from_one_install() {
         use std::os::unix::fs::MetadataExt;
         let scratch = tempfile::tempdir().unwrap();
@@ -365,7 +458,23 @@ esac
                 .assert()
                 .success()
         };
-        via_long(&["doctor", "--offline", "--json"]).stdout(contains("sandbox_").not());
+        let doctor = via_long(&["doctor", "--offline", "--json"])
+            .stdout(contains("sandbox_launcher").not())
+            .stdout(contains("sandbox_wrapper_mismatch").not());
+        let report: serde_json::Value =
+            serde_json::from_slice(&doctor.get_output().stdout).unwrap();
+        assert_eq!(
+            report["executables"][0]["id"],
+            "hooks/hooks.json:session_start:0:0"
+        );
+        assert_eq!(
+            report["executables"][0]["sandbox"]["mode"],
+            if cfg!(target_os = "macos") {
+                "enforced"
+            } else {
+                "partial"
+            }
+        );
         via_long(&["sync", "--trust"]);
         assert!(generated.is_dir());
         assert!(
@@ -416,9 +525,10 @@ esac
         use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
-        if sandbox_installed(root).is_none() {
+        let Some(installed) = sandbox_installed(root) else {
             return;
-        }
+        };
+        let original = fs::read(installed.join("hooks/hooks.json")).unwrap();
         let link = root.join("state/bin/ks");
         let doctor = |fix, exit_code: i32| {
             let mut cmd = command(root);
@@ -439,6 +549,15 @@ esac
         assert_eq!(finding["fix"], serde_json::json!(["run `ks sync`"]));
         doctor(true, 0);
         assert!(link.is_file());
+        command(root)
+            .arg("sync")
+            .assert()
+            .success()
+            .stderr(predicates::str::contains("Audited 1 package"));
+        assert_eq!(
+            fs::read(installed.join("hooks/hooks.json")).unwrap(),
+            original
+        );
 
         fs::remove_file(&link).unwrap();
         symlink(root.join("gone"), &link).unwrap();
@@ -520,6 +639,105 @@ esac
                 .join("plugins/demo");
         fs::write(current.join(path), wrapped).unwrap();
         mismatch("`hooks/hooks.json:session_start:0:0` still uses the sandbox launcher");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn doctor_reports_stale_claude_hook_commands_in_the_native_copy() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let Some(generated) = sandbox_installed(&root) else {
+            return;
+        };
+        let scope = ScopeId::project(&root).unwrap();
+        let native = root.join("home/.claude/plugins");
+        let cache = native
+            .join("cache")
+            .join(scope.marketplace_name())
+            .join("demo/1.0.0");
+        fs::create_dir_all(cache.join(".claude-plugin")).unwrap();
+        fs::create_dir_all(cache.join("hooks")).unwrap();
+        fs::copy(
+            generated.join(".claude-plugin/plugin.json"),
+            cache.join(".claude-plugin/plugin.json"),
+        )
+        .unwrap();
+        fs::copy(
+            generated.join("hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        let registry = native.join("installed_plugins.json");
+        let data = serde_json::json!({"version": 2, "plugins": {
+            (scope.plugin_key("demo").unwrap()): [{"scope":"local","projectPath":root,"installPath":cache}]
+        }}).to_string();
+        fs::write(&registry, &data).unwrap();
+        command(&root)
+            .args(["doctor", "--offline"])
+            .assert()
+            .success();
+        fs::copy(
+            root.join("plugin/hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        let result = command(&root)
+            .args(["doctor", "--offline", "--json"])
+            .assert()
+            .code(1);
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|finding| finding["id"] != "sandbox_active")
+        );
+        let finding = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| finding["id"] == "claude_stale_sandbox_copy")
+            .unwrap();
+        assert_eq!(finding["severity"], "problem");
+        assert!(finding.to_string().contains(cache.to_str().unwrap()));
+        assert!(
+            finding
+                .to_string()
+                .contains("hooks/hooks.json:session_start:0:0")
+        );
+        assert_eq!(fs::read_to_string(registry).unwrap(), data);
+
+        let note = |reason: &str| {
+            let result = command(&root)
+                .args(["doctor", "--offline", "--json"])
+                .assert()
+                .success();
+            let report: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            let finding = report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|finding| finding["id"] == "claude_sandbox_copy_unchecked")
+                .unwrap();
+            assert_eq!(finding["severity"], "note");
+            assert!(finding.to_string().contains(cache.to_str().unwrap()));
+            assert!(finding.to_string().contains(reason), "{finding}");
+        };
+        fs::write(cache.join("hooks/hooks.json"), "{malformed").unwrap();
+        note("hooks/hooks.json");
+        fs::copy(
+            generated.join("hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        fs::File::create(cache.join("too-large"))
+            .unwrap()
+            .set_len(128 * 1024 * 1024)
+            .unwrap();
+        note("exceeds the size limit");
     }
 
     #[cfg(target_os = "macos")]

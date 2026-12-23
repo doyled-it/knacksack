@@ -18,6 +18,27 @@ use crate::{
 pub(super) const PARTS_UNREADABLE: &str =
     "could not read this package to list the parts that run code";
 
+pub(super) fn sandbox_status(
+    globals: &Globals,
+    paths: &ScopePaths,
+) -> Result<crate::sandbox::part::ScopeStatus, Diagnostic> {
+    use crate::{
+        agents::AgentEnv,
+        sync::session::{Session, Stamp},
+    };
+    let scope = scope_id(globals, paths)?;
+    let env = AgentEnv::from_process_with_real_runner()?;
+    let session = Session::new(paths.clone(), scope, &env.state_dir);
+    let stamp = fs::read_to_string(&paths.lock)
+        .ok()
+        .and_then(|lock_bytes| Stamp::for_lock(&session, &lock_bytes));
+    Ok(crate::sandbox::part::ScopeStatus::read(
+        &env.state_dir,
+        &session.scope,
+        stamp.as_ref(),
+    ))
+}
+
 pub(super) fn scope_id(globals: &Globals, paths: &ScopePaths) -> Result<ScopeId, Diagnostic> {
     if globals.global {
         Ok(ScopeId::global())

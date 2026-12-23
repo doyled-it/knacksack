@@ -37,6 +37,54 @@ const ROOT_TOKENS: [(&str, &str); 2] = [
 ];
 
 impl HookTrust for CodexAdapter {
+    fn wrapping_grants(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        owner: &Owner,
+        desired: &crate::agents::Desired,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+        let changing: Vec<_> = owner
+            .packages
+            .iter()
+            .filter(|old| {
+                !old.codex_hook_ids.is_empty()
+                    && desired
+                        .packages
+                        .iter()
+                        .any(|package| old.changes_wrapping(package))
+            })
+            .collect();
+        if changing.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let user = Settings::read(settings::user_path(env))?;
+        let project = settings::project_path(scope)
+            .map(Settings::read_project)
+            .transpose()?;
+        let mut grants = BTreeSet::new();
+        for package in changing {
+            if project
+                .as_ref()
+                .unwrap_or(&user)
+                .plugin_disabled(&package.plugin_key)
+            {
+                continue;
+            }
+            for id in &package.codex_hook_ids {
+                let key = format!("{}:{id}", package.plugin_key);
+                if owner.external.iter().any(|entry| {
+                    matches!(entry.path.as_slice(), [hooks, state, owned_key, _]
+                        if hooks == "hooks" && state == "state" && owned_key == &key)
+                        && user.matches(entry)
+                }) {
+                    grants.insert((key, package.store_checksum.clone()));
+                }
+            }
+        }
+        Ok(grants)
+    }
+
     fn missing_grants(
         &self,
         env: &AgentEnv,

@@ -1660,3 +1660,133 @@ fn seatbelt_macos_smoke() {
     let exec_attempt = run_shell("/bin/date", &root, &[]);
     assert!(!exec_attempt.status.success(), "{exec_attempt:?}");
 }
+
+#[test]
+fn sandbox_state_reports_limits_for_the_actual_declaration() {
+    use super::part::{Launch, Run, state};
+    use crate::powers::PowerTable;
+    use serde_json::json;
+
+    let mac = Capability {
+        os: Os::Macos,
+        landlock_abi: None,
+        sandbox_exec: true,
+    };
+    let linux = |abi| Capability {
+        os: Os::Linux,
+        landlock_abi: abi,
+        sandbox_exec: false,
+    };
+    let empty = PowerTable::default();
+    let connected = PowerTable {
+        net: vec!["example.org".into()],
+        ..PowerTable::default()
+    };
+    let render = |capability, run, launch, table| {
+        serde_json::to_value(state(capability, run, launch, table)).unwrap()
+    };
+    assert_eq!(
+        render(mac, Run::On, Launch::Command, Some(&empty)),
+        json!({"mode": "enforced", "not_enforced": [], "reason": null})
+    );
+    assert_eq!(
+        render(linux(Some(4)), Run::On, Launch::Command, Some(&empty)),
+        json!({"mode": "partial", "not_enforced": ["udp", "unix_sockets", "exec_ceiling"], "reason": null})
+    );
+    assert_eq!(
+        render(linux(Some(2)), Run::On, Launch::Command, Some(&connected)),
+        json!({"mode": "partial", "not_enforced": ["net", "udp", "unix_sockets", "truncate", "exec_ceiling"], "reason": "linux_host_allowlist"})
+    );
+    assert_eq!(
+        render(linux(None), Run::On, Launch::Command, Some(&empty)),
+        json!({"mode": "none", "not_enforced": ["fs", "exec", "env", "net"], "reason": "no_landlock"})
+    );
+    assert_eq!(
+        render(mac, Run::Off, Launch::Command, Some(&empty))["reason"],
+        "disabled"
+    );
+    assert_eq!(
+        render(mac, Run::ProbeFailed, Launch::Command, Some(&empty))["reason"],
+        "probe_failed"
+    );
+    assert_eq!(
+        render(mac, Run::On, Launch::Command, None)["mode"],
+        "unsandboxed"
+    );
+    assert_eq!(
+        render(mac, Run::On, Launch::UserConfig, Some(&empty))["mode"],
+        "declared_only"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn sandbox_cross_check_uses_only_supported_observations() {
+    use super::observed::outside_write_roots;
+    use std::path::Path;
+
+    let paths = [
+        Path::new("/project/granted"),
+        Path::new("/private/sandbox/tmp"),
+    ];
+    for (observed, outside) in [
+        ("/project/granted/nested/file", false),
+        ("/project/granted-sibling/file", true),
+        ("/private/sandbox/tmp/part/file", false),
+        ("relative-to-an-unknown-cwd", false),
+        ("/dev/null", false),
+        ("/dev/dtracehelper", false),
+        ("/dev/stderr", false),
+        ("/dev/stdout", false),
+        ("/dev/tty", false),
+    ] {
+        assert_eq!(outside_write_roots(observed, &paths), outside, "{observed}");
+    }
+}
+
+#[test]
+fn sandbox_review_remote_mcp_limits_only_the_header_helper() {
+    use super::part::{Launch, Run, state};
+    use crate::{
+        agents::Agent,
+        checksum::{Entry, EntryKind},
+        executable::{EntryFiles, executable_parts},
+        output::sandbox::wording,
+        powers::PowerTable,
+    };
+
+    let entries = [Entry {
+        path: ".mcp.json".into(),
+        kind: EntryKind::File,
+        bytes: br#"{"remote":{"type":"http","url":"https://example.org/api","headersHelper":"echo headers"}}"#.to_vec(),
+    }];
+    let executable = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    let launch = Launch::for_part(&executable.parts[0], Agent::Claude);
+    let expected = [
+        "ks limits only the header helper command.",
+        "The agent reaches the server itself. ks only shows its address: `https://example.org/api`",
+    ];
+    for (os, landlock_abi, sandbox_exec) in [(Os::Macos, None, true), (Os::Linux, Some(3), false)] {
+        let status = state(
+            Capability {
+                os,
+                landlock_abi,
+                sandbox_exec,
+            },
+            Run::On,
+            launch,
+            Some(&PowerTable::default()),
+        );
+        let rendered = wording(
+            &status,
+            Some("https://user:secret@example.org/api?token=secret#secret"),
+        );
+        assert_eq!(rendered, expected);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["mode"],
+            "helper_only"
+        );
+        assert!(status.not_enforced.contains(&"net"));
+        println!("{os:?}: {}", rendered.join(" "));
+    }
+}

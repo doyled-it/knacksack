@@ -171,6 +171,14 @@ To declare powers, add a table keyed by the part's ID.
 | Command setting | `[setting.<key>]`, such as `[setting.statusLine]`. |
 
 Each table accepts `fs.read`, `fs.write`, `net`, `env` and `exec` lists.
+Declare a table for every command hook, stdio MCP server, remote MCP header
+helper, LSP command, monitor and command setting. Empty lists ask for no
+permissions beyond the base profile. On macOS and Linux, `fs.read` and
+`fs.write` add file grants, `env` adds names to the inherited environment,
+and `exec` adds direct program grants. macOS applies `net` as a proxy host
+allowlist. Linux distinguishes empty and nonempty lists for TCP, with effects
+that depend on the Landlock ABI. Windows displays declarations. See
+[platform restrictions](sandbox.md#what-each-platform-enforces).
 `ks check` warns when a supported agent runs a part that has no powers table.
 A table naming a missing part or a part that all supported agents ignore fails
 the check. The registry rejects those tables with `unknown_executable`.

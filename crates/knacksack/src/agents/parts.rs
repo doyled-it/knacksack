@@ -19,7 +19,10 @@ pub use executable::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES};
 pub(super) use executable::{JsonObject, valid_server_name};
 use serde_json::Value;
 
-use super::types::{PartId, Parts, codex_hook_event_supported};
+use super::{
+    Agent,
+    types::{PartId, Parts, codex_hook_event_supported},
+};
 use crate::ExitCode;
 use crate::manifest::normalize_plugin_path;
 use crate::output::{capabilities, diagnostic::Diagnostic};
@@ -114,6 +117,8 @@ pub(crate) struct ExecutableCommand {
     pub(crate) review_detail: Option<String>,
     pub(crate) hook_launch: Vec<HookLaunch>,
     pub(crate) launch_warnings: Vec<capabilities::Capability>,
+    pub(crate) sandbox_launch: [(Agent, crate::sandbox::part::Launch); 2],
+    pub(crate) agent_address: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -196,6 +201,9 @@ impl From<&executable::ExecPart> for ExecutableCommand {
                 Vec::new()
             },
             launch_warnings: launch_warnings(part),
+            sandbox_launch: [Agent::Claude, Agent::Codex]
+                .map(|agent| (agent, crate::sandbox::part::Launch::for_part(part, agent))),
+            agent_address: crate::sandbox::part::agent_address(part).map(str::to_owned),
         }
     }
 }
@@ -558,6 +566,9 @@ fn collect_hooks(
             review_detail: None,
             hook_launch: Vec::new(),
             launch_warnings: Vec::new(),
+            sandbox_launch: [Agent::Claude, Agent::Codex]
+                .map(|agent| (agent, crate::sandbox::part::Launch::Unknown)),
+            agent_address: None,
         });
     }
     Ok(commands)
