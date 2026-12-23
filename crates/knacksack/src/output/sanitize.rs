@@ -15,6 +15,26 @@ pub fn entry(input: &str) -> String {
         .collect()
 }
 
+/// Show a URL without the parts that can carry secrets: the user name and
+/// password, the query and the fragment. A value that is not a `scheme://` URL
+/// is returned unchanged.
+pub fn display_url(value: &str) -> String {
+    let Some((scheme, tail)) = value.split_once("://") else {
+        return value.to_owned();
+    };
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+    {
+        return value.to_owned();
+    }
+    let (authority, rest) = tail.split_at(tail.find(['/', '?', '#']).unwrap_or(tail.len()));
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    format!("{scheme}://{host}{path}")
+}
+
 pub fn text(input: &str) -> Cow<'_, str> {
     if !input.chars().any(is_unsafe) {
         return Cow::Borrowed(input);
@@ -53,6 +73,28 @@ pub(crate) fn diagnostic(value: &Diagnostic) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
+
+    #[test]
+    fn display_url_drops_credentials_query_and_fragment() {
+        for (input, shown) in [
+            (
+                "https://user:pw@example.org:8443/a/b?token=1#frag",
+                "https://example.org:8443/a/b",
+            ),
+            ("http://user@example.org", "http://example.org"),
+            ("HTTPS://u:p@[::1]:9/x?y", "HTTPS://[::1]:9/x"),
+            ("https://example.org?token=1", "https://example.org"),
+            ("https://example.org#frag", "https://example.org"),
+            ("wss://u:p@example.org/s?k=v", "wss://example.org/s"),
+            ("https://example.org/a@b?c@d", "https://example.org/a@b"),
+            ("https://example.org/plain", "https://example.org/plain"),
+            ("serve --port 80", "serve --port 80"),
+            ("not a url://x@y", "not a url://x@y"),
+            ("", ""),
+        ] {
+            assert_eq!(super::display_url(input), shown, "{input}");
+        }
+    }
 
     #[test]
     fn removes_control_and_directional_characters_and_spaces_tabs_and_newlines() {

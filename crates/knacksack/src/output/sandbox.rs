@@ -98,18 +98,13 @@ pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
 }
 
 fn display_address(address: &str) -> Option<String> {
-    let (scheme, tail) = address.split_once("://")?;
+    let (scheme, _) = address.split_once("://")?;
     if !matches!(scheme, "http" | "https") {
         return None;
     }
-    let tail = tail.split(['?', '#']).next()?;
-    let (authority, path) = tail.split_once('/').unwrap_or((tail, ""));
-    let host = authority
-        .rsplit('@')
-        .next()
-        .filter(|host| !host.is_empty())?;
-    let suffix = if path.is_empty() { "" } else { "/" };
-    Some(sanitize::entry(&format!("{scheme}://{host}{suffix}{path}")))
+    let shown = sanitize::display_url(address);
+    let host = shown.strip_prefix(scheme)?.strip_prefix("://")?;
+    (!host.is_empty() && !host.starts_with('/')).then(|| sanitize::entry(&shown))
 }
 
 pub(crate) fn write_states(
