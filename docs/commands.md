@@ -288,7 +288,7 @@ Search the registry by package name.
 ks search <query>
 ```
 
-The search reads the signed registry snapshot and fetches at most 20 matching package files. The result marks executable parts with `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]` when a resolvable version has a declared record or an undeclared flag for that kind. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
+The search reads the signed registry snapshot and fetches at most 20 matching package files. It filters out delisted packages after fetching, so it can show fewer than 20 results even when more names match. The result marks executable parts with `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]` when a resolvable version has a declared record or an undeclared flag for that kind. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
 
 With `--json`, each result has the boolean keys `hooks`, `mcp`, `lsp`, `monitor`, `module` and `setting`. Each key is true when the corresponding mark would appear in the text result.
 
@@ -306,6 +306,7 @@ output shows the commit as seven characters and describes registered executable
 parts with the powers their publisher declared. By default, flags for
 undeclared powers name the kind of part. `-v` and `--json` add the full commit,
 numeric IDs, raw part IDs and digests, including the IDs in undeclared flags.
+Look up a delisted package by its full `owner/name` to see the `[delisted]` marker.
 Registry lookups need a configured registry, like `ks search`.
 
 | Option | Effect |
