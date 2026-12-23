@@ -1,5 +1,5 @@
-use knacksack::output::sanitize::{is_unsafe, is_unsafe_entry};
 use knacksack_index::registry::PublishRecord;
+use knacksack_index::text::{is_unsafe, is_unsafe_entry};
 
 use crate::traits::{ServiceError, Status};
 

@@ -20,8 +20,6 @@ fn url_canonicalizes_authority_and_preserves_path() {
             "https://example.org:444/a/%2f/../B",
         ),
         ("https://[2001:DB8::1]:443/a", "https://[2001:db8::1]/a"),
-        ("HtTp://127.0.0.1:80", "http://127.0.0.1/"),
-        ("http://[::1]:8080/a", "http://[::1]:8080/a"),
     ] {
         assert_eq!(MarketplaceUrl::parse(input).unwrap().key(), key);
     }
@@ -36,6 +34,8 @@ fn url_reports_invalid_components() {
         ("ftp://example.org/x", Scheme),
         ("http://example.org/x", Scheme),
         ("http://127.0.0.2/x", Scheme),
+        ("HtTp://127.0.0.1:80", Scheme),
+        ("http://[::1]:8080/a", Scheme),
         ("example.org/x", Scheme),
         ("https://user:secret@example.org/x", Credentials),
         ("https://example.org/x?q=secret", Query),
@@ -362,14 +362,13 @@ fn failed_request_diagnostic_mentions_url_and_cache_file() {
     assert!(causes.contains(manifest(root.path(), &url).to_str().unwrap()));
 }
 
-fn serve<F, R>(handler: F) -> (MarketplaceUrl, JoinHandle<R>)
+fn serve<F, R>(handler: F) -> (String, JoinHandle<R>)
 where
     F: FnOnce(&mut TcpStream, String) -> R + Send + 'static,
     R: Send + 'static,
 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = MarketplaceUrl::parse(&format!("http://{}/m.json", listener.local_addr().unwrap()))
-        .unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
     (
         url,
         thread::spawn(move || {
@@ -418,12 +417,20 @@ fn read_request(socket: &mut TcpStream) -> String {
     }
 }
 
+fn socket_get(origin: &str, etag: Option<&str>, timeout: Duration) -> Result<Response, HttpsError> {
+    let client = UreqTransport::for_test(timeout);
+    let url = MarketplaceUrl::parse("https://example.org/m.json").unwrap();
+    client.exchange(&url, etag, |current, etag, remaining| {
+        let uri: ureq::http::Uri = current.parse().unwrap();
+        let path = uri.path_and_query().unwrap();
+        client.request(&format!("{origin}{path}"), etag, remaining)
+    })
+}
+
 fn socket_error(reply: &str) -> String {
     let reply = reply.to_owned();
     let (url, server) = serve(move |socket, _| socket.write_all(reply.as_bytes()).unwrap());
-    let error = UreqTransport::for_test(Duration::from_secs(5))
-        .get(&url, None)
-        .unwrap_err();
+    let error = socket_get(&url, None, Duration::from_secs(5)).unwrap_err();
     server.join().unwrap();
     error.to_string()
 }
@@ -441,9 +448,7 @@ fn body_above_cap_without_content_length_is_rejected() {
             .unwrap();
         let _ = socket.write_all(&vec![b' '; 4 * 1024 * 1024]);
     });
-    let error = UreqTransport::for_test(Duration::from_secs(5))
-        .get(&url, None)
-        .unwrap_err();
+    let error = socket_get(&url, None, Duration::from_secs(5)).unwrap_err();
     server.join().unwrap();
     assert!(error.to_string().contains("4 MiB"), "{error}");
 }
@@ -461,9 +466,7 @@ fn slow_drip_body_hits_global_timeout() {
             }
         }
     });
-    let error = UreqTransport::for_test(Duration::from_secs(1))
-        .get(&url, None)
-        .unwrap_err();
+    let error = socket_get(&url, None, Duration::from_secs(1)).unwrap_err();
     server.join().unwrap();
     assert!(error.to_string().contains("timed out"), "{error}");
 }
@@ -603,9 +606,7 @@ fn sends_identity_and_etag_without_credentials() {
             .unwrap();
         request.to_ascii_lowercase()
     });
-    let response = UreqTransport::for_test(Duration::from_secs(5))
-        .get(&url, Some("\"v1\""))
-        .unwrap();
+    let response = socket_get(&url, Some("\"v1\""), Duration::from_secs(5)).unwrap();
     let request = server.join().unwrap();
     assert!(matches!(response, Response::NotModified));
     assert!(
@@ -634,9 +635,7 @@ fn rejects_bad_bodies_with_a_short_sanitized_preview() {
         .unwrap();
         socket.write_all(&[0xff]).unwrap();
     });
-    let error = UreqTransport::for_test(Duration::from_secs(5))
-        .get(&url, None)
-        .unwrap_err();
+    let error = socket_get(&url, None, Duration::from_secs(5)).unwrap_err();
     server.join().unwrap();
     let rendered = error.to_string();
     assert!(rendered.contains("UTF-8"));
@@ -656,9 +655,7 @@ fn accepts_bom_and_keeps_original_bytes() {
             )
             .unwrap();
     });
-    let response = UreqTransport::for_test(Duration::from_secs(5))
-        .get(&url, None)
-        .unwrap();
+    let response = socket_get(&url, None, Duration::from_secs(5)).unwrap();
     server.join().unwrap();
     let Response::Body { bytes, etag } = response else {
         panic!("expected a body");

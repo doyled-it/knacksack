@@ -372,6 +372,91 @@ fn project(root: &Path, name: &str, manifest: &str, lock: Option<&str>) -> PathB
 }
 
 #[test]
+fn search_hides_delisted_packages_in_text_and_json() {
+    const CHILD: &str = "KNACKSACK_TEST_SEARCH_DELISTED_CHILD";
+    if let Ok(args) = env::var(CHILD) {
+        let argv = std::iter::once("ks")
+            .chain(args.split_whitespace())
+            .map(OsString::from);
+        assert_eq!(crate::run(argv) as u8, 0);
+        return;
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let config = root.join("config");
+    let home = root.join("home");
+    fs::create_dir(&config).unwrap();
+    fs::create_dir(&home).unwrap();
+    let port = serve(sample_registry(), Replies::default());
+    fs::write(
+        config.join("registry.toml"),
+        format!(
+            "url = 'http://127.0.0.1:{port}'\nroot_keys = [{{ key_id = 'root', public = '{}' }}]\n",
+            public(1)
+        ),
+    )
+    .unwrap();
+    let run = |args: &str| {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .env_clear()
+            .env(CHILD, args)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("KNACKSACK_CONFIG_DIR", &config)
+            .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", root.join("state"))
+            .current_dir(root)
+            .args([
+                "--exact",
+                "registry_client::proof_tests::search_hides_delisted_packages_in_text_and_json",
+                "--nocapture",
+            ]);
+        #[cfg(windows)]
+        if let Some(system_root) = env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        (stdout, stderr)
+    };
+
+    let (text, _) = run("search le");
+    assert!(text.contains("team/example "), "{text}");
+    assert!(!text.contains("team/legacy"), "{text}");
+
+    let search_json = |args| {
+        let (stdout, stderr) = run(args);
+        assert!(stderr.is_empty(), "{stderr}");
+        let line = stdout.lines().find(|line| line.starts_with('[')).unwrap();
+        serde_json::from_str::<Value>(line).unwrap()
+    };
+    let results = search_json("search le --json");
+    let names: Vec<_> = results
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["package"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"team/example"), "{results}");
+    assert!(!names.contains(&"team/legacy"), "{results}");
+
+    let (text, stderr) = run("search legacy");
+    assert!(!text.contains("team/legacy"), "{text}");
+    assert_eq!(stderr, "No matching registry packages\n");
+    assert_eq!(search_json("search legacy --json"), json!([]));
+
+    let (info, _) = run("info team/legacy");
+    assert!(
+        info.lines().any(|line| line == "team/legacy [delisted]"),
+        "{info}"
+    );
+}
+
+#[test]
 fn doctor_checks_the_signed_loopback_registry() {
     const CHILD: &str = "KNACKSACK_TEST_DOCTOR_REGISTRY_CHILD";
     if let Ok(expected) = env::var(CHILD) {
