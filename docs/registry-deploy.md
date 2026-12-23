@@ -146,25 +146,38 @@ curl -fsS -H 'Content-Type: application/json' --data-binary @request.json \
 ## Staging proof
 
 Run the proof after [first deployment](#first-deployment) and owner approval.
+Follow the [owner checklist](registry-staging-checklist.md) to prepare the
+sample and push its tags one at a time. Merge PR 144 and deploy a commit
+containing its search fix before starting. The runner checks the operator's
+recorded deployment revision for that commit before a full run or takedown.
+The health response verifies the environment ID and writer state. Record the
+deployed Git SHA from the deployment itself, since health omits the Git SHA.
+Start after the first signed metadata is available and staging health returns
+HTTP 200. If health reports that the daily job has yet to run, wait for 04:00 UTC.
 Use a disposable public sample because the takedown changes its staging
 registry record permanently. Start with the unlisted
 [sample repository template](https://github.com/doyled-it/knacksack/tree/main/docs/registry-sample).
 Push the sample commits to the default branch before pushing the matching
-`v0.1.0`, `v0.1.1`, `v0.1.2`, and `release/0.2.0` tags. The first tag
-starts the OIDC workflow. Leave the other versions unpublished for the runner.
+tags. The `v0.1.0` tag starts the OIDC workflow. The runner prompts for
+`v0.1.1` before `device`, `v0.1.2` before the takedown publish, and
+`release/0.2.0` before `slash-tag`. Push each tag when prompted.
 
 From the knacksack checkout at the deployed revision, build both binaries and
 set the staging public pins and OAuth client ID. Set `operator_media` to a
 private directory outside Git with the `staging-operator-primary.seed`,
 `staging-operator-custodian.seed`, and corresponding tagged `.pub` files.
 Run this staging-only drill with both custodians present and their approval.
-Keep the keys on their respective media once the exercise is complete. Use
-Python 3.11 or later, curl, Git and an authenticated Wrangler session.
+Keep their keys on separate private media except during this agreed exercise.
+Use a dedicated operator-only directory. Never point `KS_OPERATOR_KEY_DIR`
+at the ceremony's staging directory, which also contains root and online
+seeds. Use Python 3.11 or later, curl 7.76 or later, Git and an authenticated
+Wrangler session.
 
 ```sh
 cargo build --locked --bin ks
 cargo build --locked -p registry-tools
 export KS_KS="$PWD/target/debug/ks"
+export KS_STAGING_REF="$deployed_staging_sha"
 export KS_REGISTRY_TOOLS="$PWD/target/debug/registry-tools"
 export KS_REGISTRY_ROOT_KEYS="$staging_public_roots"
 export KS_STAGING_OAUTH_CLIENT_ID="$staging_oauth_client_id"
@@ -186,6 +199,10 @@ step. Open the device verification URL and enter the code printed on the
 terminal for each device-flow prompt. The transcript records a redacted
 prompt and each command's output and exit status.
 
+Type `takedown staging` to authorize the permanent malware yank and delist.
+Type `staging` when the kill-switch script requests confirmation for each
+change. If Wrangler prompts for confirmation, complete that prompt on the terminal.
+
 The ordinary yank blocks new resolutions of the exact version. An existing
 lock can still sync with a warning. The malware yank must block both paths.
 The kill-switch drill verifies that `POST /v1/publish` returns HTTP 503
@@ -196,15 +213,17 @@ current client, `release/0.2.0` is refused by the local tag-to-version check.
 That result leaves the GitHub slash-tag lookup unexercised.
 
 Each invocation requires a fresh output path. Use `--only` with `health`,
-`oidc`, `install`, `device`, `yank`, `takedown`, `kill-switch`, or
-`slash-tag`. Check the signed index before retrying a step that stopped
-after a write. Preserve the first failure and resume at the next applicable
-step once the preceding state is verified. The takedown check stops if search
-still returns the delisted package. Keep that result as a failed gate and
-run the independent kill-switch and slash-tag steps separately.
+`oidc`, `install`, `device`, `yank`, `takedown`, `takedown-check`,
+`kill-switch`, or `slash-tag`. Every live invocation checks staging health
+before its selected step. The takedown step reads the signed index before
+writing and resumes from the state found there. The read-only
+`takedown-check` step repeats the client checks without publishing or signing
+anything. Use a transcript path in the same directory on retries to reuse the
+pre-takedown lock in `.staging-proof-locks/`. Preserve the first failure.
 
 ```sh
 scripts/registry/staging-proof.sh --only oidc staging "$sample" "$work/oidc-retry.md"
+scripts/registry/staging-proof.sh --only takedown-check staging "$sample" "$work/takedown-check.md"
 scripts/registry/staging-proof.sh --only kill-switch staging "$sample" "$work/kill-switch.md"
 ```
 
@@ -213,10 +232,38 @@ scripts/registry/staging-proof.sh --only kill-switch staging "$sample" "$work/ki
 Review the output for private data, then use the verified transcript for
 `docs/proof/registry-live.md`. Attach that transcript, any retry transcripts,
 the deployed commit SHA, and the sample Actions run link to the pull request.
-Mark the gate incomplete if any expected result is missing. Run the frozen
-writer drill manually on staging under the [frozen writer procedure](#frozen-writer).
-Attach the health, repair and recovery results. Keep seed files, device codes
-and signed operator request files out of the evidence.
+Mark the gate incomplete if any expected result is missing. Record GitHub's
+slash-tag lookup as unexercised when the client refuses the tag locally.
+Attach the frozen-writer drill's health, repair and recovery results. Keep
+seed files, device codes and signed operator request files out of the evidence.
+
+### Frozen-writer drill
+
+Use the staging bucket and an agreed maintenance window that covers the daily
+04:00 UTC run. Wait until the sample has been published and all automated
+proof steps have finished.
+
+1. Run `scripts/registry/kill-switch.sh on staging` and verify that the
+   health response reports the staging deployment and `paused: true`.
+2. Download the exact original bytes of
+   `v1/p/doyled-it/knacksack-registry-sample.jsonl` from staging R2 to private
+   scratch. Record its SHA-256 and verify it against the signed snapshot.
+   Keep that backup until recovery is verified.
+3. In the staging R2 dashboard, replace only that object with a file containing
+   the seven ASCII bytes `damaged`. Leave keys, metadata and snapshot intact.
+4. Wait for the scheduled consistency check. Save the health response that
+   reports `frozen: true` and HTTP 503. If the check does not run in the window,
+   restore the original bytes before ending the window.
+5. Upload the exact original bytes to the same object and compare its
+   SHA-256 with the saved digest.
+6. Send the signed `unfreeze` action with body `{}` under the
+   [operator procedure](#operator-requests-and-takedowns). Verify that health
+   reports `frozen: false` and the pinned client reads the index.
+7. Run `scripts/registry/kill-switch.sh off staging`. Verify health again
+   after the next successful scheduled maintenance run clears any drill failure.
+
+The native service test `operator_unfreeze_requires_a_consistent_repaired_store`
+exercises this package-object change and recovery against a memory store.
 
 ### Gate S screenshots
 
