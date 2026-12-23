@@ -174,7 +174,7 @@ fn without_trailing_dot(host: &str) -> &str {
     host.strip_suffix('.').unwrap_or(host)
 }
 
-fn valid_hostname(host: &str) -> bool {
+pub(super) fn valid_hostname(host: &str) -> bool {
     host.len() <= 253
         && host.split('.').all(|label| {
             !label.is_empty()

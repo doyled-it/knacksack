@@ -302,17 +302,17 @@ fn environment_keeps_only_base_and_declared_names() {
 #[test]
 fn proxy_environment_matches_the_proxy_listener() {
     assert_eq!(
-        proxy_env(12345)
+        proxy_env(12345, "secret")
             .iter()
             .map(|(name, value)| format!("{name}={value}"))
             .collect::<Vec<_>>(),
         [
-            "HTTP_PROXY=http://127.0.0.1:12345",
-            "HTTPS_PROXY=http://127.0.0.1:12345",
-            "ALL_PROXY=http://127.0.0.1:12345",
-            "http_proxy=http://127.0.0.1:12345",
-            "https_proxy=http://127.0.0.1:12345",
-            "all_proxy=http://127.0.0.1:12345",
+            "HTTP_PROXY=http://ks:secret@127.0.0.1:12345",
+            "HTTPS_PROXY=http://ks:secret@127.0.0.1:12345",
+            "ALL_PROXY=http://ks:secret@127.0.0.1:12345",
+            "http_proxy=http://ks:secret@127.0.0.1:12345",
+            "https_proxy=http://ks:secret@127.0.0.1:12345",
+            "all_proxy=http://ks:secret@127.0.0.1:12345",
             "NODE_USE_ENV_PROXY=1"
         ]
     );
