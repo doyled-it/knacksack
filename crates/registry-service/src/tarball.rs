@@ -5,7 +5,7 @@ use std::{
 };
 
 use flate2::read::MultiGzDecoder;
-use knacksack::{
+use knacksack_index::{
     checksum::{Entry, EntryKind},
     source::normalize_subdir,
 };

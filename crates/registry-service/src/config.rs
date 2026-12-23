@@ -32,6 +32,24 @@ impl ServiceConfig {
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
     }
+
+    /// Merge configuration tables before applying the normal service schema.
+    pub fn parse_overlay(base: &str, overlay: &str) -> Result<Self, toml::de::Error> {
+        fn merge(base: &mut toml::Table, overlay: toml::Table) {
+            for (key, value) in overlay {
+                match (base.get_mut(&key), value) {
+                    (Some(toml::Value::Table(base)), toml::Value::Table(new)) => merge(base, new),
+                    (_, value) => {
+                        base.insert(key, value);
+                    }
+                }
+            }
+        }
+
+        let mut base = toml::from_str(base)?;
+        merge(&mut base, toml::from_str(overlay)?);
+        toml::Value::Table(base).try_into()
+    }
 }
 
 impl Default for ServiceConfig {

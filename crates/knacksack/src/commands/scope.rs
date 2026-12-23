@@ -8,7 +8,7 @@ use crate::{
     checksum::{Entry, EntryKind, fold_package_path},
     executable::{EntryFiles, ExecPart, ExecutableError, ExecutableParts, executable_parts},
     lock::{Lock, LockedPackage},
-    manifest,
+    manifest::{self, ManifestScope},
     output::{diagnostic::Diagnostic, sync},
     resolve::lockgen::verified_path_entries,
     scope::{Scope, ScopeEnv, ScopeError, ScopePaths, paths_for},

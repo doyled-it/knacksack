@@ -1,4 +1,4 @@
-//! Manifest validation and actionable diagnostics.
+//! Manifest validation and structured errors.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,10 +14,8 @@ use super::{
     MarketplacePlugin, MarketplaceRemote, Powers,
 };
 use crate::{
-    ExitCode,
-    https_marketplace::{MarketplaceUrl, UrlError},
+    marketplace_url::{MarketplaceUrl, UrlError},
     names::validate_package_name,
-    output::diagnostic::Diagnostic,
     registry::PackageKey,
     source::{SourceError, SourceId, normalize_subdir, valid_git_tag},
 };
@@ -101,7 +99,8 @@ impl ManifestError {
         result
     }
 
-    pub(super) fn toml(text: &str, message: &str, span: Option<Range<usize>>) -> Self {
+    /// Describe a TOML error at a byte span in the original manifest.
+    pub fn toml(text: &str, message: &str, span: Option<Range<usize>>) -> Self {
         let location = span.and_then(|span| text.get(..span.start)).map(|prefix| {
             let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
             let column = prefix
@@ -162,21 +161,6 @@ impl fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-impl From<ManifestError> for Diagnostic {
-    fn from(error: ManifestError) -> Self {
-        let mut diagnostic = Self::new("invalid ks.toml manifest", ExitCode::Failure);
-        for problem in error.problems {
-            diagnostic = diagnostic
-                .cause(format!(
-                    "{}: {}: {}",
-                    problem.table, problem.headline, problem.cause
-                ))
-                .help(problem.help);
-        }
-        diagnostic
-    }
-}
-
 impl Manifest {
     /// Check semantic rules on a deserialized or manually constructed manifest.
     pub fn validate(&self) -> Result<(), ManifestError> {
@@ -230,7 +214,7 @@ impl Manifest {
     }
 }
 
-pub(crate) fn normalize_plugin_path(path: &str) -> Result<String, SourceError> {
+pub fn normalize_plugin_path(path: &str) -> Result<String, SourceError> {
     if path.contains(':') {
         return Err(SourceError::InvalidSubdir);
     }
@@ -284,15 +268,26 @@ pub(super) fn check_marketplace_form(
     error.finish()
 }
 
-pub(crate) fn absolute_marketplace_path(path: &str) -> bool {
+pub fn absolute_marketplace_path(path: &str) -> bool {
     path.starts_with('/')
         || matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
 }
 
-pub(crate) fn valid_marketplace_path(path: &str) -> bool {
+/// Reject control and Unicode format characters in marketplace source paths.
+pub fn invalid_path_character(character: char) -> bool {
+    character.is_control()
+        || matches!(character as u32,
+            0x00ad | 0x0600..=0x0605 | 0x061c | 0x06dd | 0x070f | 0x0890..=0x0891
+            | 0x08e2 | 0x180e | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064
+            | 0x2066..=0x206f | 0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd
+            | 0x13430..=0x1343f | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a
+            | 0xe0001 | 0xe0020..=0xe007f)
+}
+
+pub fn valid_marketplace_path(path: &str) -> bool {
     if path.starts_with("//")
         || path.contains(['\\', '~', '$', '%'])
-        || path.chars().any(crate::marketplace::invalid_path_character)
+        || path.chars().any(invalid_path_character)
     {
         return false;
     }
@@ -371,18 +366,12 @@ fn validate_marketplaces(
             if let MarketplaceLocation::Url(url) = location
                 && let Err(reason) = MarketplaceUrl::parse(url)
             {
-                let diagnostic = Diagnostic::from(reason);
                 let help = if reason == UrlError::Credentials {
                     MARKETPLACES_HELP.to_owned()
                 } else {
-                    diagnostic.help.join(" ")
+                    reason.help().to_owned()
                 };
-                error.push(
-                    &table,
-                    &diagnostic.headline,
-                    diagnostic.causes.join(" "),
-                    help,
-                );
+                error.push(&table, UrlError::HEADLINE, reason.cause(), help);
             }
             continue;
         };
@@ -710,13 +699,8 @@ fn validate_dependency(table: &str, name: &str, spec: &DependencySpec, error: &m
 }
 
 fn push_source_error(error: &mut ManifestError, table: &str, source: SourceError) {
-    let Diagnostic {
-        headline,
-        causes,
-        help,
-        ..
-    } = source.into();
-    error.push(table, &headline, causes.join("\n"), help.join("\n"));
+    let (headline, help) = source.guidance();
+    error.push(table, headline, source.to_string(), help);
 }
 
 fn validate_agents(table: &str, agents: &[Agent], error: &mut ManifestError) {
@@ -732,7 +716,7 @@ fn validate_agents(table: &str, agents: &[Agent], error: &mut ManifestError) {
     }
 }
 
-pub(crate) fn valid_without(entry: &str) -> bool {
+pub fn valid_without(entry: &str) -> bool {
     let valid_name = |name: &str| {
         !name.is_empty()
             && !matches!(name, "." | "..")
@@ -893,7 +877,7 @@ fn valid_powers_path(path: &str) -> bool {
 }
 
 pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> {
-    let sections = knacksack_index::ApprovalKind::ALL.map(Manifest::powers_section);
+    let sections = crate::ApprovalKind::ALL.map(Manifest::powers_section);
     let mut known = vec![
         "package",
         "marketplace",
