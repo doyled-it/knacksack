@@ -6,7 +6,7 @@ use super::{
     layout::{self, KeyHints, Mode, Section},
     session::{ScreenSession, Terminal},
 };
-use crate::output::{sanitize, theme::Theme, width::wrap};
+use crate::output::{sanitize, terminal_signal, theme::Theme, width::wrap};
 
 const PICKER_HINTS: KeyHints<'static> = KeyHints {
     wide: "↑↓ j k move   Space select or clear   Enter continue   Esc back   Ctrl-C cancel",
@@ -15,7 +15,6 @@ const PICKER_HINTS: KeyHints<'static> = KeyHints {
 };
 const CLEAR: &str = "\x1b[2J\x1b[H";
 const TOO_SMALL: &str = "Window too small. Enlarge it, or press n to decline.";
-const EVENT_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub(crate) trait ScreenModel {
     fn sections(&self, inner: usize, plain: bool) -> Vec<Section>;
@@ -73,8 +72,14 @@ pub(crate) fn run(
     model: &dyn ScreenModel,
     can_choose: bool,
 ) -> Result<Outcome, RunError> {
-    let size = dimensions(terminal.size().map_err(|_| RunError::BeforeFrame)?);
     let mut checked = vec![true; model.picker_rows()];
+    if terminal_signal::interrupted() {
+        return Ok(Outcome {
+            answer: Answer::No,
+            checked,
+        });
+    }
+    let size = dimensions(terminal.size().map_err(|_| RunError::BeforeFrame)?);
     if !window_fits(size)
         || fits_decision(
             size,
@@ -87,16 +92,30 @@ pub(crate) fn run(
     {
         return Err(RunError::BeforeFrame);
     }
+    let signals = terminal_signal::Guard::defer().map_err(|_| RunError::BeforeFrame)?;
+    if signals.is_none() || terminal_signal::interrupted() {
+        return Ok(Outcome {
+            answer: Answer::No,
+            checked,
+        });
+    }
     let mut session = ScreenSession::start(terminal).map_err(|_| RunError::BeforeFrame)?;
     let mut size = dimensions(terminal.size()?);
-    while let Some(event) = terminal.poll_event(Duration::ZERO)? {
-        if let Event::Resize(width, height) = event {
-            size = dimensions((width, height));
+    while !terminal_signal::interrupted() {
+        match terminal.poll_event(Duration::ZERO)? {
+            Some(Event::Resize(width, height)) => {
+                size = dimensions((width, height));
+            }
+            Some(_) => {}
+            None => break,
         }
     }
     let mut scroll = 0;
     let mut picker: Option<Picker> = None;
     let answer = 'review: loop {
+        if terminal_signal::interrupted() {
+            break Answer::No;
+        }
         let mut choose_offered = false;
         let mut viewport = 0;
         let mut max_scroll = 0;
@@ -124,7 +143,11 @@ pub(crate) fn run(
         terminal.write(format!("{CLEAR}{body}").as_bytes())?;
 
         loop {
-            let Some(event) = terminal.poll_event(EVENT_TIMEOUT)? else {
+            let event = terminal.poll_event(terminal_signal::POLL_INTERVAL);
+            if terminal_signal::interrupted() {
+                break 'review Answer::No;
+            }
+            let Some(event) = event? else {
                 let current = dimensions(terminal.size()?);
                 if current != size {
                     size = current;
@@ -191,6 +214,12 @@ pub(crate) fn run(
         }
     };
     session.finish()?;
+    drop(signals);
+    let answer = if terminal_signal::interrupted() {
+        Answer::No
+    } else {
+        answer
+    };
     Ok(Outcome { answer, checked })
 }
 

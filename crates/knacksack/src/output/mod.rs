@@ -14,5 +14,6 @@ pub mod script;
 mod selector;
 pub mod status;
 pub mod sync;
+pub(crate) mod terminal_signal;
 pub mod theme;
 pub mod width;

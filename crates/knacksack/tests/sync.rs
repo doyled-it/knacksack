@@ -4436,6 +4436,49 @@ fn review_command(root: &Path, answer: &str, args: &[&str]) -> std::process::Com
 }
 
 #[cfg(unix)]
+macro_rules! terminal_signal_tests {
+    ($stage:literal, $($test:ident: $signal:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                review_fixture(root, &REVIEW_FIXTURES[4..]);
+                let mut pty = review_command(root, "n", &["sync", "--agent", "claude"]);
+                pty.env("KNACKSACK_TEST_PTY_SIGNAL", $signal)
+                    .env("KNACKSACK_TEST_PTY_STAGE", $stage);
+                assert_cmd::Command::from_std(pty).assert().success();
+                assert!(!root.join("ks.lock").exists());
+            }
+        )+
+    };
+}
+
+#[cfg(unix)]
+terminal_signal_tests!("screen",
+    terminal_signal_screen_term: "SIGTERM",
+    terminal_signal_screen_hup: "SIGHUP",
+    terminal_signal_screen_int: "SIGINT",
+);
+
+#[cfg(unix)]
+terminal_signal_tests!("question",
+    terminal_signal_question_term: "SIGTERM",
+    terminal_signal_question_hup: "SIGHUP",
+    terminal_signal_question_int: "SIGINT",
+);
+
+#[cfg(unix)]
+terminal_signal_tests!("picker",
+    terminal_signal_picker_term: "SIGTERM",
+    terminal_signal_picker_hup: "SIGHUP",
+    terminal_signal_picker_int: "SIGINT",
+);
+
+#[cfg(unix)]
+terminal_signal_tests!("line", terminal_signal_line_term: "SIGTERM");
+
+#[cfg(unix)]
 #[test]
 fn a_short_terminal_uses_the_line_picker() {
     let dir = tempfile::tempdir().unwrap();
