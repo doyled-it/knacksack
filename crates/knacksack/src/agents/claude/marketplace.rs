@@ -142,12 +142,21 @@ impl Stage {
         if !packages.is_empty() {
             let entries: Vec<_> = packages
                 .iter()
-                .map(|package| MarketplaceEntry {
-                    name: package.name.clone(),
-                    version: package.version.clone(),
-                    relative_dir: Path::new("plugins").join(&package.name),
+                .map(|package| {
+                    let relative_dir = Path::new("plugins").join(&package.name);
+                    let manifest = self.0.join(&relative_dir).join(PLUGIN_MANIFEST);
+                    let generated = read_manifest(&manifest)
+                        .map_err(|error| AdapterError::io(&manifest, error))?;
+                    let version = generated["version"]
+                        .as_str()
+                        .and_then(|value| value.parse().ok());
+                    Ok(MarketplaceEntry {
+                        name: package.name.clone(),
+                        version: version.or_else(|| package.version.clone()),
+                        relative_dir,
+                    })
                 })
-                .collect();
+                .collect::<Result<_, AdapterError>>()?;
             build::write_marketplace(Agent::Claude, &scope.marketplace_name(), &self.0, &entries)
                 .map_err(|error| AdapterError::io(&self.0, error))?;
         }
@@ -244,11 +253,26 @@ fn verify_staged_files(
         }
     }
     let mut actual = entries_from_dir(dest).map_err(|error| AdapterError::io(dest, error))?;
-    let manifest = crate::agents::parts::MANIFESTS[0];
-    if !expected.iter().any(|entry| entry.path == manifest) {
+    if let Some(source) = expected.iter().find(|entry| entry.path == PLUGIN_MANIFEST) {
+        if let Some(generated) = actual
+            .iter_mut()
+            .find(|entry| entry.path == PLUGIN_MANIFEST && entry.kind == EntryKind::File)
+        {
+            let without_version = |bytes: &[u8]| {
+                let mut manifest = crate::executable::read_loader_json(bytes).ok()?;
+                manifest.as_object_mut()?.shift_remove("version");
+                Some(manifest)
+            };
+            if let Some(source_manifest) = without_version(&source.bytes)
+                && without_version(&generated.bytes) == Some(source_manifest)
+            {
+                generated.bytes.clone_from(&source.bytes);
+            }
+        }
+    } else {
         // A generated manifest contributes no executable configuration.
         actual.retain(|entry| {
-            !(entry.path == manifest
+            !(entry.path == PLUGIN_MANIFEST
                 && entry.kind == EntryKind::File
                 && serde_json::from_slice::<serde_json::Value>(&entry.bytes).is_ok_and(|value| {
                     value.as_object().is_some_and(|object| {
@@ -281,7 +305,7 @@ fn build_spec<'a>(package: &'a DesiredPackage, rewrite: &'a dyn CommandRewrite) 
         tree: &package.tree,
         without: &package.without,
         rewrite,
-        finish: &validate_manifest,
+        finish: &version_manifest,
     }
 }
 
@@ -295,24 +319,62 @@ pub(crate) fn build_expected(package: &DesiredPackage, dest: &Path) -> Result<()
         .map_err(|error| AdapterError::io(dest, error))
 }
 
-fn validate_manifest(ctx: FinishCtx<'_>) -> Result<(), BuildError> {
-    let path = ctx.dir.join(".claude-plugin/plugin.json");
-    let bytes = fs::read(&path).map_err(|source| BuildError::Io {
-        path: path.clone(),
+const PLUGIN_MANIFEST: &str = ".claude-plugin/plugin.json";
+
+fn read_manifest(path: &Path) -> Result<serde_json::Value, BuildError> {
+    let bytes = fs::read(path).map_err(|source| BuildError::Io {
+        path: path.to_owned(),
         source,
     })?;
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| BuildError::InvalidTree {
-            path: path.clone(),
-            cause: error.to_string(),
-        })?;
-    if manifest["name"].as_str() != Some(ctx.name) {
+    crate::executable::read_loader_json(&bytes).map_err(|error| BuildError::InvalidTree {
+        path: path.to_owned(),
+        cause: error.to_string(),
+    })
+}
+
+fn checked_manifest(dir: &Path, name: &str) -> Result<serde_json::Value, BuildError> {
+    let path = dir.join(PLUGIN_MANIFEST);
+    let manifest = read_manifest(&path)?;
+    if manifest["name"].as_str() != Some(name) {
         return Err(BuildError::InvalidTree {
             path,
-            cause: format!("plugin name must match package name {:?}", ctx.name),
+            cause: format!("plugin name must match package name {name:?}"),
         });
     }
-    Ok(())
+    Ok(manifest)
+}
+
+fn validate_manifest(ctx: FinishCtx<'_>) -> Result<(), BuildError> {
+    checked_manifest(ctx.dir, ctx.name).map(|_| ())
+}
+
+fn version_manifest(ctx: FinishCtx<'_>) -> Result<(), BuildError> {
+    let mut manifest = checked_manifest(ctx.dir, ctx.name)?;
+    let entries = entries_from_dir(ctx.dir).map_err(|source| BuildError::Io {
+        path: ctx.dir.into(),
+        source,
+    })?;
+    let contents = checksum(Domain::Tree, &entries)
+        .map_err(BuildError::Checksum)?
+        .to_string();
+    let digest = contents
+        .strip_prefix("sha256:")
+        .expect("canonical tree checksum");
+    let mut version: semver::Version = manifest["version"]
+        .as_str()
+        .and_then(|value| value.parse().ok())
+        .or_else(|| ctx.version.cloned())
+        .unwrap_or_else(|| semver::Version::new(0, 0, 0));
+    let metadata = if version.build.is_empty() {
+        format!("ks.{digest}")
+    } else {
+        format!("{}.ks.{digest}", version.build)
+    };
+    version.build = semver::BuildMetadata::new(&metadata).expect("valid version metadata");
+    manifest["version"] = serde_json::json!(version.to_string());
+    let path = ctx.dir.join(PLUGIN_MANIFEST);
+    fs::write(&path, build::json_bytes(&path, &manifest)?)
+        .map_err(|source| BuildError::Io { path, source })
 }
 
 fn retain(

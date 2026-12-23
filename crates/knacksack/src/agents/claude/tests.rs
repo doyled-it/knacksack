@@ -943,10 +943,16 @@ fn hook_generation_preserves_the_hook_asset_and_has_a_stable_manifest() {
     f.confirm(&desired);
     f.sync(&scope, &desired).unwrap();
     let plugin = f.marketplace(&scope, 1).join("plugins/hook-demo");
-    assert_eq!(
-        fs::read_to_string(plugin.join(".claude-plugin/plugin.json")).unwrap(),
-        "{\n  \"name\": \"hook-demo\",\n  \"version\": \"1.0.0\"\n}\n"
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(plugin.join(".claude-plugin/plugin.json")).unwrap())
+            .unwrap();
+    assert!(
+        manifest["version"]
+            .as_str()
+            .unwrap()
+            .starts_with("1.0.0+ks.")
     );
+    assert_eq!(manifest["name"], "hook-demo");
     assert_eq!(
         fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap(),
         r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"printf observed > \"$HOME/ks-hook\""}]}]}}"#
@@ -1085,7 +1091,7 @@ impl Fixture {
 }
 
 #[test]
-fn sandbox_wrap_changes_repoint_the_installed_plugin() {
+fn sandbox_wrap_changes_version_the_generated_plugin() {
     use crate::sandbox::generation::{Generation, Launcher, SandboxMode};
 
     let f = Fixture::new();
@@ -1109,7 +1115,7 @@ fn sandbox_wrap_changes_repoint_the_installed_plugin() {
     let first = f.marketplace(&scope, 1).join("plugins/hook-demo");
     let registry = f.env.claude_dir().join("plugins/installed_plugins.json");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    let mut records = serde_json::json!({"version": 2, "plugins": {
+    let records = serde_json::json!({"version": 2, "plugins": {
         "hook-demo@ks-global": [
             {"scope": "user", "installPath": first},
             {"scope": "project", "projectPath": "/another/project", "installPath": first}
@@ -1117,6 +1123,17 @@ fn sandbox_wrap_changes_repoint_the_installed_plugin() {
         "other@native": [{"scope": "user", "installPath": "/another/plugin"}]
     }});
     fs::write(&registry, records.to_string()).unwrap();
+    let version = |market: &Path| {
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(market.join("plugins/hook-demo/.claude-plugin/plugin.json")).unwrap(),
+        )
+        .unwrap();
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(market.join(marketplace::MANIFEST)).unwrap()).unwrap();
+        assert_eq!(catalog["plugins"][0]["version"], manifest["version"]);
+        manifest["version"].as_str().unwrap().to_owned()
+    };
+    let wrapped_version = version(&f.marketplace(&scope, 1));
     for (generation, sandbox, is_wrapped) in [
         (
             2,
@@ -1138,12 +1155,14 @@ fn sandbox_wrap_changes_repoint_the_installed_plugin() {
             settings["extraKnownMarketplaces"]["ks-global"]["source"]["path"],
             serde_json::json!(market)
         );
-        records["plugins"]["hook-demo@ks-global"][0]["installPath"] = serde_json::json!(plugin);
         let actual: serde_json::Value =
             serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
         assert_eq!(actual, records);
         let hooks = fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
         assert_eq!(hooks.contains("exec --powers"), is_wrapped, "{hooks}");
+        assert_eq!(version(&market) == wrapped_version, is_wrapped);
+        assert!(!f.sync(&scope, &desired).unwrap().needs_restart);
+        assert_eq!(version(&market) == wrapped_version, is_wrapped);
         assert!(f.marketplace(&scope, generation - 1).is_dir());
     }
 }
@@ -1158,8 +1177,15 @@ fn settings_only_global_apply_generates_golden_manifests_and_restores_settings()
     assert_eq!(applied.warnings, [AdapterWarning::NeedsRestart]);
     assert_eq!(applied.outcomes[0].result, Ok(()));
     let market = f.marketplace(&scope, 1);
+    let manifest =
+        fs::read_to_string(market.join("plugins/demo/.claude-plugin/plugin.json")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    let version = parsed["version"].as_str().unwrap();
+    assert!(version.starts_with("1.0.0+ks."));
     assert_eq!(
-        fs::read_to_string(market.join(".claude-plugin/marketplace.json")).unwrap(),
+        fs::read_to_string(market.join(".claude-plugin/marketplace.json"))
+            .unwrap()
+            .replace(version, "1.0.0"),
         concat!(
             "{\n",
             "  \"name\": \"ks-global\",\n",
@@ -1178,7 +1204,7 @@ fn settings_only_global_apply_generates_golden_manifests_and_restores_settings()
         )
     );
     assert_eq!(
-        fs::read_to_string(market.join("plugins/demo/.claude-plugin/plugin.json")).unwrap(),
+        manifest.replace(version, "1.0.0"),
         "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"description\": \"A demo skill\"\n}\n"
     );
     assert_eq!(
