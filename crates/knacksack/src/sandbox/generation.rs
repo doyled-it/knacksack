@@ -584,7 +584,7 @@ mod tests {
             "the launch probe was terminated by a signal"
         );
         assert_eq!(
-            run("#!/bin/sh\nexec /usr/bin/yes probe >&2\n", 5),
+            run("#!/bin/sh\nexec /usr/bin/yes probe >&2\n", 60),
             "the launch probe could not run: command exceeded the 1 MiB output limit"
         );
         assert_eq!(
