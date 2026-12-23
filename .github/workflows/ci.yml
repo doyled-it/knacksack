@@ -178,12 +178,17 @@ jobs:
         run: |
           actionlint
           actionlint docs/registry-mirror/.github/workflows/mirror.yml
+          actionlint docs/registry-sample/.github/workflows/publish.yml
           shellcheck -x scripts/*.sh scripts/registry/*.sh
       - name: Test the registry mirror workflow template
         run: ruby scripts/test-registry-mirror-workflow.rb
+      - name: Test the registry sample workflow template
+        run: ruby scripts/test-registry-sample-workflow.rb
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test the registry mirror checker
         run: sh scripts/test-registry-mirror.sh
+      - name: Test the registry staging proof runner
+        run: python3 -I scripts/test_registry_staging_proof.py
       - name: Build the index for WebAssembly on Rust 1.89
         run: |
           rustup toolchain install 1.89.0 --profile minimal --target wasm32-unknown-unknown
