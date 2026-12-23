@@ -317,7 +317,7 @@ TOML
   fi
   endblock
 
-  if [ "$MODE" = real ] && [ "$OS" = Darwin ]; then
+  if [ "$MODE" = real ]; then
     heading "$OS sandbox restored"
     record text "$PYTHON" -I "$PROOF_DIR/pty-answer.py" y "$KS" -g sync
     expect_exit 0 "accepted the switch back to wrapped hooks"
