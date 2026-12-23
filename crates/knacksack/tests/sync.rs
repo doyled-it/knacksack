@@ -540,12 +540,13 @@ fn sandbox_wrap_changes_review_codex_trust_before_switching_both_installations()
         .args(["sync", "-g", "--trust"])
         .assert()
         .success();
-    if !root.join("state/bin/ks").is_file() {
-        assert_ne!(
-            std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
-            Ok("1"),
-            "{installed:?}"
+    let launcher = root.join("state/bin/ks");
+    if std::env::var("KS_REQUIRE_SANDBOX").as_deref() == Ok("1") {
+        assert!(
+            launcher.is_symlink() && launcher.is_file(),
+            "required sandbox launcher is missing or broken: {installed:?}"
         );
+    } else if !launcher.is_file() {
         return;
     }
     let state_dir = root.join("state");
@@ -625,6 +626,17 @@ esac
     };
     assert_installed(1, true);
     let lock = fs::read(root.join("config/ks.lock")).unwrap();
+    let pending = state_dir.join("commands/global/pending-hook-grants.json");
+    let protected = [
+        root.join("config/ks.toml"),
+        root.join("config/ks.lock"),
+        state_dir.join("trust/local-approvals.json"),
+        state::owner_path(&state_dir, Agent::Claude, &scope),
+        state::owner_path(&state_dir, Agent::Codex, &scope),
+        claude_settings.clone(),
+        codex_settings.clone(),
+    ];
+    let snapshot = || protected.each_ref().map(|path| fs::read(path).unwrap());
     for (generation, flags, wrapped) in [(2, &["--no-sandbox"][..], false), (3, &[][..], true)] {
         command(&root)
             .args(["sync", "-g", "--locked", "--dry-run"])
@@ -632,6 +644,9 @@ esac
             .assert()
             .success()
             .stdout(contains("this hook needs a Codex trust grant"));
+        let previous = snapshot();
+        let stale_grant = fs::read(root.join("home/reviewed")).unwrap();
+        fs::write(&pending, &stale_grant).unwrap();
         let deferred = command(&root)
             .args(["sync", "-g", "--locked"])
             .args(flags)
@@ -641,6 +656,25 @@ esac
         if !wrapped {
             deferred.stderr(contains("`ks sync -g --no-sandbox --trust`"));
         }
+        assert_eq!(
+            snapshot(),
+            previous,
+            "stale consent changed installed state"
+        );
+        assert_eq!(fs::read(&pending).unwrap(), stale_grant);
+        assert_installed(generation - 1, !wrapped);
+
+        let mut args = vec!["sync", "-g", "--locked"];
+        args.extend_from_slice(flags);
+        let mut decline = review_command(&root, "n", &args);
+        decline.env("KNACKSACK_NO_FULLSCREEN", "1");
+        assert_cmd::Command::from_std(decline)
+            .timeout(std::time::Duration::from_secs(30))
+            .assert()
+            .success()
+            .stdout(contains("Codex hook trust"));
+        assert_eq!(snapshot(), previous, "declining changed installed state");
+        assert_eq!(fs::read(&pending).unwrap(), stale_grant);
         assert_installed(generation - 1, !wrapped);
         command(&root)
             .args(["sync", "-g", "--locked", "--trust"])
