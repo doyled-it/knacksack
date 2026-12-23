@@ -8,8 +8,8 @@ use worker::{
 use crate::{
     clock::JsClock,
     http_response::{bounded_publish_body, error, method_not_allowed, not_found},
-    index_http::{cache_control, content_type, etag_matches},
-    pages::{IndexStatus, StatusData, configured_contact_domain, render_at_origin},
+    index_http::{cache_control, content_type, etag_matches, page_cache_key},
+    pages::{IndexStatus, StatusData, configured_contact_domain, render_at_origin, render_health},
     router::{CRONS, Page, Route, forward_method, route},
     writer::{INTERNAL_ORIGIN, WriterStatus},
 };
@@ -21,8 +21,19 @@ async fn fetch(request: Request, env: Env, context: Context) -> Result<Response>
     let head = method == "HEAD";
     let result = match route(&method, &path) {
         Route::Static(key) => serve_static(&env, &request, key, head).await,
-        Route::Page(Page::Status) => serve_cached_status(&env, &request, &context).await,
+        Route::Page(Page::Status) => {
+            serve_cached_page(
+                &request,
+                &context,
+                "/status",
+                serve_page(&env, &request, Page::Status),
+            )
+            .await
+        }
         Route::Page(page) => serve_page(&env, &request, page).await,
+        Route::Forward if path == "/v1/health" => {
+            serve_cached_page(&request, &context, "/v1/health", serve_health(&env)).await
+        }
         Route::Forward if method == "POST" => forward_post(&env, &request).await,
         Route::Forward => forward(&env, request).await,
         Route::NotFound => not_found(),
@@ -143,13 +154,18 @@ async fn serve_static(env: &Env, request: &Request, key: &str, head: bool) -> Re
     Ok(builder.body(body.response_body()?))
 }
 
-async fn serve_cached_status(env: &Env, request: &Request, context: &Context) -> Result<Response> {
-    // Use a GET cache key for both methods, without query strings or request headers.
-    let key = format!("{}/status", request.url()?.origin().ascii_serialization());
+async fn serve_cached_page(
+    request: &Request,
+    context: &Context,
+    path: &str,
+    render: impl std::future::Future<Output = Result<Response>>,
+) -> Result<Response> {
+    // Route-selected paths omit query strings. Cache lookups also omit request headers.
+    let key = page_cache_key(&request.url()?.origin().ascii_serialization(), path);
     if let Ok(Some(response)) = Cache::default().get(&key, false).await {
         return Ok(response);
     }
-    let mut response = serve_page(env, request, Page::Status).await?;
+    let mut response = render.await?;
     if let Ok(copy) = response.cloned() {
         context.wait_until(async move {
             let _ = Cache::default().put(&key, copy).await;
@@ -190,6 +206,28 @@ async fn serve_page(env: &Env, request: &Request, page: Page) -> Result<Response
         builder = builder.with_header(name, value)?;
     }
     Ok(builder.fixed(page.body.into_bytes()))
+}
+
+async fn serve_health(env: &Env) -> Result<Response> {
+    let deployment_id = env
+        .var("ENVIRONMENT")
+        .ok()
+        .map(|value| value.to_string())
+        .filter(|id| matches!(id.as_str(), "staging" | "production"))
+        .ok_or("Invalid or missing ENVIRONMENT")?;
+    let data = status_data(env).await;
+    let (status, body) = render_health(&deployment_id, &data, JsClock.now()).unwrap_or_else(|| {
+        (503, serde_json::json!({
+            "deployment_id": deployment_id,
+            "status": "error",
+            "error": {"kind": "writer_unavailable", "message": "Registry writer is unavailable"},
+        }))
+    });
+    let mut response = Response::from_json(&body)?.with_status(status);
+    response
+        .headers_mut()
+        .set("cache-control", cache_control("v1/health"))?;
+    Ok(response)
 }
 
 async fn status_data(env: &Env) -> StatusData {

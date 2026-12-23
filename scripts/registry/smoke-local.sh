@@ -163,12 +163,31 @@ request GET /robots.txt 200
 request GET /v1/meta.json 404
 kind not_found
 request GET /v1/health health
-header 'Cache-Control: no-store'
+header 'Cache-Control: public, max-age=30'
 header 'X-Content-Type-Options: nosniff'
-jq -e '.frozen as $f | (.last_consistency | type == "string") and
-    (($f == false and .status == "ok") or
-     ($f == true and .status == "error" and .error.kind == "index_frozen"))' \
-    "$run/body" >/dev/null || fail 'unexpected health response'
+jq -e '
+    .deployment_id == "staging" and (.frozen | type == "boolean") and .paused == false
+    and ((.status == "ok" and .reason == null)
+         or (.status == "attention" and (.reason | type == "string")))
+    and has("resign_age_hours") and has("last_cron_failure")
+' "$run/body" >/dev/null || fail 'unexpected health response'
+
+# Use the status cache as an independent probe for what local Wrangler exposes.
+request GET '/status?cache-probe=1' 200
+cache_observation=none
+if tr -d '\r' < "$run/headers" | grep -Fxi 'CF-Cache-Status: HIT' >/dev/null; then
+    cache_observation=hit
+elif grep -Ei '^Age: [0-9]+' "$run/headers" >/dev/null; then
+    cache_observation=age
+fi
+request GET '/v1/health?cache-probe=1' health
+header 'Cache-Control: public, max-age=30'
+case "$cache_observation" in
+    hit) header 'CF-Cache-Status: HIT' ;;
+    age) grep -Ei '^Age: [0-9]+' "$run/headers" >/dev/null || fail 'second health response missed the cache' ;;
+    none) note 'Local Wrangler did not expose a cache hit header. Native tests cover the health cache key and header.' ;;
+esac
+note "Health cache probe: $cache_observation"
 
 publish='{"repo":"owner/package","tag":"v1.0.0","commit":"0000000000000000000000000000000000000000"}'
 request POST /v1/publish 401 --header 'Content-Type: application/json' --data "$publish"
@@ -218,10 +237,19 @@ request GET /_state/fixture.json 404
 request GET /status 200
 grep -q 'smoke-key' "$run/body" || fail 'status is missing the R2 signing key ID'
 grep -q 'daily: keys_unavailable at ' "$run/body" || fail 'status is missing the persisted cron failure'
+request GET /v1/health 503
+jq -e '.reason == "daily job failed" and .last_cron_failure.job == "daily"
+    and .last_cron_failure.kind == "keys_unavailable"
+    and (.last_cron_failure.at | type == "string")' \
+    "$run/body" >/dev/null || fail 'health is missing the persisted daily failure'
 
 stop
 printf 'KILL_SWITCH=invalid-smoke-value\n' >> "$run/.dev.vars.staging"
 start paused 2
+request GET /v1/health 503
+jq -e '.paused == true and .status == "attention" and (.reason | type == "string")' \
+    "$run/body" >/dev/null || fail 'health is missing the paused state'
+
 for action in publish yank unyank; do
     request POST "/v1/$action" 503 --header 'Content-Type: application/json' \
         --header 'Authorization: Bearer unverified' --data "$publish"
@@ -246,6 +274,9 @@ grep -q 'Last cron failure</dt><dd>none</dd>' "$run/body" || fail 'hourly resign
 request GET '/cdn-cgi/local/scheduled?cron=0%204%20*%20*%20*' 200
 request GET /v1/meta.json 200
 jq -e '.serial == 2' "$run/body" >/dev/null || fail 'daily resign did not refresh the index'
+# A fresh local origin observes the recovered cron state without the cached response.
+stop
+start recovered 3
 request GET /status 200
 grep -q 'on (invalid value)' "$run/body" || fail 'status omitted the kill switch warning'
 grep -q 'invalid-smoke-value' "$run/body" && fail 'status exposed the invalid setting'
@@ -253,9 +284,12 @@ grep -Eq 'Last successful resign</dt><dd>[0-9]{4}-' "$run/body" || fail 'status 
 grep -Eq 'Last successful backup</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful backup'
 grep -q 'Last cron failure</dt><dd>none</dd>' "$run/body" || fail 'status reported a failure after the successful daily run'
 grep -Eq 'Last successful hourly run</dt><dd>[0-9]{4}-' "$run/body" || fail 'status omitted the successful hourly run'
+request GET /v1/health 503
+jq -e '.paused and .reason == "kill switch on (invalid value)" and .last_cron_failure == null
+    and .resign_age_hours == 0' "$run/body" >/dev/null || fail 'health did not clear the recovered daily failure'
 
 stop
-for log in "$run/dev-normal.log" "$run/dev-populated.log" "$run/dev-paused.log"; do
+for log in "$run/dev-normal.log" "$run/dev-populated.log" "$run/dev-paused.log" "$run/dev-recovered.log"; do
     if grep -Ei 'uncaught|\[ERROR\]' "$log" >/dev/null; then
         fail "uncaught Worker error in $log"
     fi

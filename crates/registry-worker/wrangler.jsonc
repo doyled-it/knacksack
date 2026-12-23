@@ -17,7 +17,7 @@
       "triggers": {"crons": ["0 4 * * *", "17 * * * *"]},
       // Alerts depend on the mirror job. Keep maintenance logs without request invocation logs.
       "observability": {"enabled": true, "head_sampling_rate": 1, "logs": {"enabled": true, "invocation_logs": false}},
-      // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put.
+      // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put. KILL_SWITCH is an optional secret.
       "vars": {
         "ENVIRONMENT": "staging",
         "ONLINE_KEY_ID": "UNSET",
@@ -41,7 +41,7 @@
       "triggers": {"crons": ["0 4 * * *", "17 * * * *"]},
       // Alerts depend on the mirror job. Keep maintenance logs without request invocation logs.
       "observability": {"enabled": true, "head_sampling_rate": 1, "logs": {"enabled": true, "invocation_logs": false}},
-      // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put.
+      // Set ONLINE_KEY_SEED, GITHUB_API_TOKEN and OAUTH_CLIENT_SECRET with wrangler secret put. KILL_SWITCH is an optional secret.
       "vars": {
         "ENVIRONMENT": "production",
         "ONLINE_KEY_ID": "UNSET",

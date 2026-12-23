@@ -18,7 +18,7 @@ Handlers take a request (method, path, headers, body) and return a status, heade
 | `POST /v1/yank` | Package owner | Append a `yank` line of kind `yank`. |
 | `POST /v1/unyank` | Package owner | Append an `unyank` line. Refused after a `malware` yank. |
 | `POST /v1/operator/<action>` | Operator | `malware-yank`, `delist`, `redact`, `transfer`, `reject-hold`, `clear-pin`, `unfreeze`. |
-| `GET /v1/health` | Anyone | Liveness, whether the writer is frozen, and the last consistency result. |
+| `GET /v1/health` | Anyone | Hosted health returns the frozen and paused states, the first attention reason, the latest unresolved cron failure, and hours since the last successful resign. It returns HTTP 503 when the status needs attention. |
 | `GET /v1/keys.json` | Anyone | The list of online signing keys, as uploaded by the operator. |
 
 ## Proving ownership
@@ -121,25 +121,20 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the `deplo
 
 ## Operator checklist
 
-Use the [key custody and ceremony reference](registry-keys.md) for key setup and rotation.
+Use the [deployment reference](registry-deploy.md) for owner setup and recovery, and the [key custody and ceremony reference](registry-keys.md) for key setup and rotation. The unchecked steps require a person with the relevant accounts and authority.
 
-These steps need a person with accounts and authority. None is done in this repository.
-
-- [ ] Choose the hosting platform and open the account. Plan: Cloudflare Workers Paid, about 5 US dollars a month, with R2 and one Durable Object. Set a spending alert and know where the kill switch is.
-- [ ] Decide custody of the root signing key. It stays offline, signs only `keys.json`, and its public half is pinned in the client. Decide who holds the backup.
-- [ ] Generate the online signing key and put it in the platform's secret store. Sign `keys.json` with the root key, with a short `not_after`, and upload it.
-- [ ] Write the rotation procedure. Online key: publish a new `keys.json` and retire the old key at its `not_after`. Root key: ship a client release that pins both keys, then switch.
-- [ ] Generate at least two operator keys, keep the second offline, and put the public keys in `operator_keys`.
-- [ ] Create the GitHub OAuth app for device flow and record its client id. Decide the OIDC audience string and tell authors.
-- [ ] Choose the domain, create the DNS records and the TLS certificate, and decide the index base URL the client pins.
-- [ ] Publish an abuse contact and a security contact, and decide the response times.
-- [ ] Mirror each signed `meta.json` somewhere outside the hosting account, so a compromised account cannot rewrite history unnoticed.
-- [ ] Verify that the sandbox and client use the shared executable-parts rule.
-- [ ] Review the hold period, the account age, the daily limits and the name policy before launch.
-- [ ] Schedule the daily `resign` and the hourly `release_due_holds`, and [set up the public registry mirror](registry-mirror.md) to alert on a frozen writer and a `meta.json` close to expiry.
-- [ ] Write the incident plan for a leaked online key: revoke it in `keys.json`, re-sign the index and tell clients.
+- [x] Provide Wrangler configuration with distinct staging and production Workers, buckets, writer namespaces, audiences, and cron triggers.
+- [x] Provide scripts for bootstrap, dry-run and gated deployment, verified keys upload, the kill switch, and backup.
+- [x] Document key rotation, frozen writer recovery, takedowns, and credential incidents.
+- [ ] Open the hosting account, enable Workers Paid and R2, and set billing notifications.
+- [ ] Decide custody of each offline root and its backup. Generate the online keys and distribute operator keys. Configure the public roots and operator keys and upload the online seed and verified key list.
+- [ ] Create the OAuth app and GitHub token for each environment and configure their secrets.
+- [ ] Attach both custom domains, set the client index URL, verify the monitored abuse and security contacts and response targets, and add a dashboard rate-limiting rule.
+- [ ] [Set up the public registry mirror](registry-mirror.md) and its expiry alerts, so a frozen writer and a `meta.json` close to expiry are reported outside the hosting account.
+- [ ] Verify the shared executable-parts rule and review hold, account age, daily limit, and name policies in staging.
+- [ ] Smoke-test staging, record the tested commit, and deploy production.
 
 ## Open items
 
-- Production credentials, routes and mirror alerts still need to be configured.
-- The service needs one writer for each store.
+- The owner must configure production credentials, custom domains, dashboard limits, and mirror alerts. Follow the [owner checklist](registry-deploy.md#first-deployment).
+- Prove both environments with live smoke checks after the owner authorizes first deployment.

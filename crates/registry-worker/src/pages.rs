@@ -1,6 +1,7 @@
 use std::fmt::Write;
 
 use knacksack_index::registry::Timestamp;
+use serde_json::{Value, json};
 
 use crate::cron_status::{CronFailure, CronJob};
 
@@ -234,6 +235,33 @@ fn status(data: &StatusData, now: Timestamp) -> String {
     }
     body.push_str("</dl>");
     document("Registry status", &body)
+}
+
+pub fn render_health(
+    deployment_id: &str,
+    data: &StatusData,
+    now: Timestamp,
+) -> Option<(u16, Value)> {
+    let frozen = data.frozen?;
+    let paused = data.kill_switch?;
+    let reason = attention_reason(data, now);
+    let attention = reason.is_some();
+    Some((
+        if attention { 503 } else { 200 },
+        json!({
+            "deployment_id": deployment_id,
+            "frozen": frozen,
+            "paused": paused,
+            "status": if attention { "attention" } else { "ok" },
+            "reason": reason,
+            "last_cron_failure": current_cron_failure(data),
+            "resign_age_hours": data.last_resign_ok_at.map(|at| age_hours(now, at)),
+        }),
+    ))
+}
+
+fn age_hours(now: Timestamp, at: Timestamp) -> i64 {
+    (now.unix_seconds() - at.unix_seconds()).max(0) / 3600
 }
 
 fn attention_reason(data: &StatusData, now: Timestamp) -> Option<&'static str> {

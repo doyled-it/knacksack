@@ -309,3 +309,89 @@ fn status_keeps_missing_data_unknown() {
     );
     assert!(page.body.contains("Last cron failure</dt><dd>none</dd>"));
 }
+
+#[test]
+fn health_json_matches_the_status_headline_and_reports_pause() {
+    use registry_worker::pages::render_health;
+    use serde_json::json;
+
+    let now = time("2026-12-22T06:00:00Z");
+    let mut data = healthy();
+    assert_eq!(
+        render_health("staging", &data, now).unwrap(),
+        (
+            200,
+            json!({
+                "deployment_id": "staging",
+                "frozen": false,
+                "paused": false,
+                "status": "ok",
+                "reason": null,
+                "last_cron_failure": null,
+                "resign_age_hours": 2,
+            })
+        )
+    );
+
+    data.kill_switch = Some(true);
+    data.invalid_kill_switch = true;
+    let (status, body) = render_health("staging", &data, now).unwrap();
+    assert_eq!(status, 503);
+    assert_eq!(body["paused"], true);
+    assert_eq!(body["status"], "attention");
+    assert_eq!(body["reason"], "kill switch on (invalid value)");
+    assert_eq!(
+        headline(&data),
+        format!("Needs attention: {}", body["reason"].as_str().unwrap())
+    );
+
+    data.frozen = Some(true);
+    let (status, body) = render_health("staging", &data, now).unwrap();
+    assert_eq!(status, 503);
+    assert_eq!(body["frozen"], true);
+    assert_eq!(body["reason"], "kill switch on (invalid value)");
+
+    assert!(render_health("staging", &StatusData::default(), now).is_none());
+}
+
+#[test]
+fn health_clears_a_failure_after_only_its_own_jobs_success() {
+    use registry_worker::pages::render_health;
+    use serde_json::json;
+
+    let now = time("2026-12-22T06:00:00Z");
+    let mut data = healthy();
+    data.last_cron_failure = Some(CronFailure {
+        job: CronJob::Daily,
+        kind: "index_busy".into(),
+        at: time("2026-12-22T05:00:00Z"),
+    });
+
+    let (status, body) = render_health("staging", &data, now).unwrap();
+    assert_eq!(status, 503);
+    assert_eq!(body["reason"], "daily job failed");
+    assert_eq!(
+        body["last_cron_failure"],
+        json!({
+            "job": "daily", "kind": "index_busy", "at": "2026-12-22T05:00:00Z"
+        })
+    );
+
+    data.last_daily_ok_at = Some(time("2026-12-22T05:00:00Z"));
+    let (status, body) = render_health("staging", &data, now).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body["reason"], json!(null));
+    assert_eq!(body["last_cron_failure"], json!(null));
+}
+
+#[test]
+fn health_reports_a_frozen_writer_with_no_other_problem() {
+    let now = time("2026-12-22T06:00:00Z");
+    let mut data = healthy();
+    data.frozen = Some(true);
+    let (status, body) = registry_worker::pages::render_health("production", &data, now).unwrap();
+    assert_eq!(status, 503);
+    assert_eq!(body["deployment_id"], "production");
+    assert_eq!(body["frozen"], true);
+    assert_eq!(body["reason"], "writer frozen");
+}

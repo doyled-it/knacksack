@@ -1225,3 +1225,44 @@ fn operator_assembly_checks_encoding_signatures_and_distinct_keys() {
         "two:two.pub",
     ]));
 }
+
+#[test]
+fn keys_verification_requires_every_requested_root_in_the_overlay() {
+    let dir = scratch();
+    let (_, root_public) = fixture(dir.path(), "root", 11);
+    let (_, second_public) = fixture(dir.path(), "second", 12);
+    fixture(dir.path(), "online", 13);
+    success(&sign_one(
+        dir.path(),
+        "1",
+        "online.pub",
+        NOW,
+        &["--initial"],
+    ));
+    let root = format!("root:{root_public}");
+    let second = format!("second:{second_public}");
+    let args = [
+        "verify-keys",
+        "--root",
+        &root,
+        "--root",
+        &second,
+        "--file",
+        "keys.json",
+        "--now",
+        NOW,
+        "--root-overlay",
+        "overlay.toml",
+    ];
+    let overlay = dir.path().join("overlay.toml");
+    fs::write(&overlay, "deployment_id = 'staging'").unwrap();
+    rejected(&run(dir.path(), &args), "configure root_keys");
+    fs::write(&overlay, format!("[root_keys]\nroot = '{root_public}'")).unwrap();
+    rejected(&run(dir.path(), &args), "second is not in root_keys");
+    fs::write(
+        &overlay,
+        format!("[root_keys]\nroot = '{root_public}'\nsecond = '{second_public}'"),
+    )
+    .unwrap();
+    success(&run(dir.path(), &args));
+}

@@ -7,7 +7,7 @@ The mirror keeps the registry's signed metadata, key list, and snapshot in Git h
 ## Configure the mirror
 
 1. Create the public GitHub repository `doyled-it/knacksack-registry-mirror` with `main` as its default branch.
-2. Copy the contents of [the mirror template](registry-mirror/), including the hidden `.github` directory, into the repository root.
+2. Copy the contents of [the mirror template](https://github.com/doyled-it/knacksack/tree/main/docs/registry-mirror), including the hidden `.github` directory, into the repository root.
 3. In **Settings → Secrets and variables → Actions → Variables**, add the repository variable `REGISTRY_URL` with the registry's HTTPS base URL, for example `https://registry.example.org`. The workflow needs only public reads from the registry.
 4. Put the registry's pinned root public keys in `pinned-roots.txt`, one `key_id:base64` pair per line. Use the base64 public value from the trusted client pin or the [root key ceremony](registry-keys.md). Leave the signing seed on its offline media.
 5. In `.github/workflows/mirror.yml`, set `KNACKSACK_REF` to the full commit SHA of a knacksack release that includes `verify-meta` and `scripts/registry/mirror-check.sh`. Commit the template and pins to `main`.
