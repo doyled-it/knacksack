@@ -708,6 +708,36 @@ esac
                 .contains("hooks/hooks.json:session_start:0:0")
         );
         assert_eq!(fs::read_to_string(registry).unwrap(), data);
+
+        let note = |reason: &str| {
+            let result = command(&root)
+                .args(["doctor", "--offline", "--json"])
+                .assert()
+                .success();
+            let report: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            let finding = report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|finding| finding["id"] == "claude_sandbox_copy_unchecked")
+                .unwrap();
+            assert_eq!(finding["severity"], "note");
+            assert!(finding.to_string().contains(cache.to_str().unwrap()));
+            assert!(finding.to_string().contains(reason), "{finding}");
+        };
+        fs::write(cache.join("hooks/hooks.json"), "{malformed").unwrap();
+        note("hooks/hooks.json");
+        fs::copy(
+            generated.join("hooks/hooks.json"),
+            cache.join("hooks/hooks.json"),
+        )
+        .unwrap();
+        fs::File::create(cache.join("too-large"))
+            .unwrap()
+            .set_len(128 * 1024 * 1024)
+            .unwrap();
+        note("exceeds the size limit");
     }
 
     #[cfg(target_os = "macos")]

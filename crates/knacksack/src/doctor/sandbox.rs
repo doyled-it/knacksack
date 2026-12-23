@@ -15,9 +15,10 @@ use crate::{
         AdapterError, Agent, Owned, PartId, build::uses_launcher, claude, codex,
         marker::OwnedPackage, state,
     },
-    executable::PartKind,
+    executable::{EntryFiles, ExecutableParts, PartKind, executable_parts},
     lock::LockedPackage,
     output::{diagnostic::Diagnostic, sanitize},
+    resolve::lockgen::read_path_entries_until,
     sandbox::generation::{
         Generation, LaunchProbe, Launcher, NotProbed, SandboxMode, SandboxProbe, same_install,
     },
@@ -126,7 +127,18 @@ type Commands = BTreeMap<PartId, Vec<[Value; 4]>>;
 fn commands(tree: &Path) -> Result<Commands, AdapterError> {
     let parts = crate::agents::build::executable_after_without(tree, &[])
         .map_err(|error| AdapterError::io(tree, error))?;
-    Ok(parts
+    Ok(command_definitions(&parts))
+}
+
+fn recorded_commands(tree: &Path, deadline: Instant) -> Result<Commands, String> {
+    let entries = read_path_entries_until(tree, deadline).map_err(|error| error.headline)?;
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries))
+        .map_err(|error| error.to_string())?;
+    Ok(command_definitions(&parts))
+}
+
+fn command_definitions(parts: &ExecutableParts) -> Commands {
+    parts
         .parts
         .iter()
         .filter(|part| crate::sandbox::held(part.kind))
@@ -146,7 +158,7 @@ fn commands(tree: &Path) -> Result<Commands, AdapterError> {
                 .collect();
             (PartId::from(part), definitions)
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Default)]
@@ -249,6 +261,7 @@ pub(super) fn check_wrappers(
         BTreeMap::new()
     };
     let supported = SandboxMode::select(false, &NotProbed) == SandboxMode::Enforced;
+    let mut copy_deadline = None;
     for package in owner
         .packages
         .iter()
@@ -286,7 +299,27 @@ pub(super) fn check_wrappers(
         };
         if let Some(copies) = claude_copies.get(&package.name) {
             for copy in copies {
-                let Ok(native) = commands(copy) else { continue };
+                let deadline =
+                    *copy_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
+                let native = match recorded_commands(copy, deadline) {
+                    Ok(native) => native,
+                    Err(error) => {
+                        result.claude_stale.insert(package.name.clone());
+                        result.findings.push(Finding::new(
+                            "claude_sandbox_copy_unchecked",
+                            Severity::Note,
+                            Some(agent),
+                            Some(scope),
+                            Diagnostic::note(format!(
+                                "could not check a recorded Claude Code plugin copy for {}",
+                                package.name
+                            ))
+                            .cause(sanitize::entry(&copy.to_string_lossy()))
+                            .cause(sanitize::entry(&error)),
+                        ));
+                        continue;
+                    }
+                };
                 let changed: BTreeSet<_> = actual
                     .keys()
                     .chain(native.keys())
