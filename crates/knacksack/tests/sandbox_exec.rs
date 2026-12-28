@@ -307,6 +307,42 @@ mod macos {
     }
 
     #[test]
+    fn here_document_names_do_not_open_link_targets() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let secret = fixture.scratch.path().join("secret");
+        fs::write(&secret, "secret").unwrap();
+        let link = format!("/private/tmp/sh-thd-9{}", std::process::id());
+        let link = Path::new(&link);
+        let _ = fs::remove_file(link);
+        let table = PowerTable {
+            exec: ["cat", "ln"].map(String::from).into(),
+            ..PowerTable::default()
+        };
+        let run = |script: &str| {
+            fixture
+                .exec(&table)
+                .args(["--", "/bin/sh", "-c", script, "test"])
+                .args([&secret, link])
+                .assert()
+        };
+        run(r#"ln -s "$1" "$2" && cat "$2""#)
+            .failure()
+            .stdout("")
+            .stderr(contains("Operation not permitted"));
+        run(r#"printf changed > "$2""#)
+            .failure()
+            .stderr(contains("Operation not permitted"));
+        let _ = fs::remove_file(link);
+        run(r#"ln "$1" "$2""#)
+            .failure()
+            .stderr(contains("Operation not permitted"));
+        let _ = fs::remove_file(link);
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "secret");
+    }
+
+    #[test]
     fn unavailable_declared_programs_do_not_prevent_launch() {
         let Some(fixture) = Fixture::new() else {
             return;

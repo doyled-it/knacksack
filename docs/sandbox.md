@@ -106,11 +106,14 @@ the status comes from the program or the system sandbox launcher.
 - The private temporary directories persist across launches. Doctor reports
   their size and age when they cross its thresholds.
 - On macOS, sandboxed parts can read and write files named `sh-thd-<digits>`
-  in `/tmp` for Bash 3.2 here-documents. Other local processes with filesystem
-  permission can access these files while they exist. Bash can check whether
-  `/tmp` is writable. Listing the directory and modifying other entries still
-  require separate grants. The launcher points zsh's `TMPPREFIX` into the
-  part's private temporary directory.
+  in `/tmp` for Bash 3.2 here-documents. These names are shared by every
+  sandboxed part and every other local process: a part can read or overwrite
+  another part's here-document contents while they exist, and can create such
+  names first so another shell's here-document fails. A link created under
+  such a name does not open its target. Bash can check whether `/tmp` is
+  writable. Listing the directory and modifying other entries still require
+  separate grants. The launcher points zsh's `TMPPREFIX` into the part's
+  private temporary directory on macOS and Linux.
 - If the launcher link or its target disappears, shell hooks exit 127 and a
   blocking hook fails open until sync restores the link.
 
