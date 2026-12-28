@@ -84,6 +84,35 @@ fn unavailable_declared_programs_do_not_prevent_launch() {
 }
 
 #[test]
+fn system_shells_can_read_here_documents() {
+    let Some(scratch) = fixture() else { return };
+    let mut table = PowerTable {
+        exec: vec!["cat".into()],
+        ..PowerTable::default()
+    };
+    // Exceed Bash's here-document pipe capacity to exercise its TMPDIR fallback.
+    let long_line = "x".repeat(128 * 1024);
+    let script = scratch.path().join("heredoc");
+    fs::write(
+        &script,
+        format!("{HERE_DOCUMENT_SCRIPT}cat <<'LARGE'\n{long_line}\nLARGE\n"),
+    )
+    .unwrap();
+    table.fs.read.push("~/heredoc".into());
+    for shell in ["/bin/bash", "/bin/dash"] {
+        exec(&scratch, &table)
+            .args(["--", shell])
+            .arg(&script)
+            .assert()
+            .success()
+            .stdout(format!(
+                "plain here-document\nnested here-document\n{long_line}\n"
+            ))
+            .stderr("");
+    }
+}
+
+#[test]
 fn stdio_exit_status_and_compound_shell() {
     let Some(scratch) = fixture() else { return };
     let table = PowerTable {

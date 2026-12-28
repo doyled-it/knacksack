@@ -5,6 +5,19 @@ use tempfile::TempDir;
 
 const PART: &str = "hooks/hooks.json:session_start:0:0";
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const HERE_DOCUMENT_SCRIPT: &str = r#"set -e
+cat <<'PLAIN'
+plain here-document
+PLAIN
+cat <<OUTER
+$(cat <<'INNER'
+nested here-document
+INNER
+)
+OUTER
+"#;
+
 fn isolated(mut command: Command, scratch: &TempDir) -> Command {
     command
         .env_clear()
@@ -141,6 +154,10 @@ mod macos {
 
     impl Fixture {
         fn new() -> Option<Self> {
+            Self::new_in(Path::new("/tmp"))
+        }
+
+        fn new_in(parent: &Path) -> Option<Self> {
             if !Path::new("/usr/bin/sandbox-exec").is_file() {
                 assert_ne!(
                     std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
@@ -152,7 +169,7 @@ mod macos {
                 );
                 return None;
             }
-            let scratch = tempfile::tempdir_in("/tmp").unwrap();
+            let scratch = tempfile::tempdir_in(parent).unwrap();
             let root = scratch.path().canonicalize().unwrap();
             let plugin = root.join("plugin");
             let data = root.join("data");
@@ -179,6 +196,150 @@ mod macos {
             command.args(["--command-b64", &URL_SAFE_NO_PAD.encode(script)]);
             command
         }
+    }
+
+    #[test]
+    fn system_shells_can_read_here_documents() {
+        // The system temp directory may be outside /private/tmp on macOS.
+        let Some(fixture) = Fixture::new_in(&std::env::temp_dir()) else {
+            return;
+        };
+        let script = fixture.plugin.join("heredoc");
+        fs::write(&script, HERE_DOCUMENT_SCRIPT).unwrap();
+        let table = PowerTable {
+            exec: vec!["cat".into()],
+            ..PowerTable::default()
+        };
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+            fixture
+                .exec(&table)
+                .args(["--", shell])
+                .arg(&script)
+                .assert()
+                .success()
+                .stdout("plain here-document\nnested here-document\n")
+                .stderr("");
+        }
+    }
+
+    #[test]
+    fn zsh_uses_the_private_temp_prefix_for_process_substitution() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let table = PowerTable {
+            env: vec!["TMPPREFIX".into()],
+            exec: vec!["cat".into()],
+            ..PowerTable::default()
+        };
+        fixture
+            .exec(&table)
+            .env("TMPPREFIX", "/private/tmp/untrusted-prefix")
+            .args([
+                "--",
+                "/bin/zsh",
+                "-fc",
+                r#"[[ "$TMPPREFIX" == "$TMPDIR/zsh" ]] && cat =(printf 'private temp\n')"#,
+            ])
+            .assert()
+            .success()
+            .stdout("private temp\n")
+            .stderr("");
+    }
+
+    #[test]
+    fn system_temp_directory_stays_private() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let existing = tempfile::Builder::new()
+            .prefix("ks-ungranted-")
+            .tempfile_in("/private/tmp")
+            .unwrap();
+        fs::write(existing.path(), "original").unwrap();
+        let source = fixture.data.join("source");
+        let moved_out = fixture.data.join("moved");
+        fs::write(&source, "source").unwrap();
+        let mut table = PowerTable {
+            exec: ["ln", "ls", "mkdir", "mv", "rm"].map(String::from).into(),
+            ..PowerTable::default()
+        };
+        table.fs.read.push(existing.path().to_str().unwrap().into());
+        table.fs.write.push(fixture.data.to_str().unwrap().into());
+        let name = fixture
+            .scratch
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let other = format!("/private/tmp/{name}-other-file");
+        let near_match = format!("/private/tmp/sh-thd-123-{name}");
+        let denied = |script: &str, paths: &[&Path]| {
+            fixture
+                .exec(&table)
+                .args(["--", "/bin/sh", "-c", script, "test"])
+                .args(paths)
+                .assert()
+                .failure()
+                .stdout("")
+                .stderr(contains("Operation not permitted"));
+        };
+        denied(r#": > "$1""#, &[Path::new(&near_match)]);
+        let target = Path::new(&other);
+        denied(r#": > "$1""#, &[target]);
+        denied(r#"printf changed >> "$1""#, &[existing.path()]);
+        denied(r#"mkdir "$1""#, &[target]);
+        denied(r#"ln -s "$1" "$2""#, &[&source, target]);
+        denied(r#"ln "$1" "$2""#, &[&source, target]);
+        denied(r#"mv "$1" "$2""#, &[&source, target]);
+        denied(r#"mv "$1" "$2""#, &[existing.path(), &moved_out]);
+        denied(r#"rm "$1""#, &[existing.path()]);
+        denied("ls -a /private/tmp", &[]);
+        assert_eq!(fs::read_to_string(existing.path()).unwrap(), "original");
+        assert_eq!(fs::read_to_string(source).unwrap(), "source");
+        for path in [target, Path::new(&near_match), &moved_out] {
+            assert_eq!(
+                path.symlink_metadata().unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+    }
+
+    #[test]
+    fn here_document_names_do_not_open_link_targets() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let secret = fixture.scratch.path().join("secret");
+        fs::write(&secret, "secret").unwrap();
+        let link = format!("/private/tmp/sh-thd-9{}", std::process::id());
+        let link = Path::new(&link);
+        let _ = fs::remove_file(link);
+        let table = PowerTable {
+            exec: ["cat", "ln"].map(String::from).into(),
+            ..PowerTable::default()
+        };
+        let run = |script: &str| {
+            fixture
+                .exec(&table)
+                .args(["--", "/bin/sh", "-c", script, "test"])
+                .args([&secret, link])
+                .assert()
+        };
+        run(r#"ln -s "$1" "$2" && cat "$2""#)
+            .failure()
+            .stdout("")
+            .stderr(contains("Operation not permitted"));
+        run(r#"printf changed > "$2""#)
+            .failure()
+            .stderr(contains("Operation not permitted"));
+        let _ = fs::remove_file(link);
+        run(r#"ln "$1" "$2""#)
+            .failure()
+            .stderr(contains("Operation not permitted"));
+        let _ = fs::remove_file(link);
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "secret");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::powers::PowerTable;
 
 use super::capability::{Capability, Enforcement, Mode, Os};
-use super::env::{REMOVE_WITH_PROXY, filter_env, proxy_env, tmpdir_override};
+use super::env::{REMOVE_WITH_PROXY, filter_env, proxy_env, temp_overrides};
 use super::hosts::{Allowlist, HostRule, is_internal_address};
 use super::policy::{Context, Policy, Resolver};
 use super::seatbelt::{SANDBOX_EXEC, profile, sandbox_exec_args};
@@ -378,6 +378,7 @@ fn environment_keeps_only_base_and_declared_names() {
     ];
     let rejected = [
         "TMPDIR",
+        "TMPPREFIX",
         "CLAUDE_CODE_MESSAGING_TOKEN",
         "CLAUDE_CODE_CHILD_TOKEN",
         "CLAUDE_CODE_MCP_SERVER_URL_EXTRA",
@@ -401,7 +402,7 @@ fn environment_keeps_only_base_and_declared_names() {
     assert_eq!(
         filter_env(
             pairs(&base).into_iter().chain(pairs(&rejected)),
-            &strings(&["EXTRA", "TMPDIR"])
+            &strings(&["EXTRA", "TMPDIR", "TMPPREFIX"])
         ),
         pairs(&base)
     );
@@ -428,11 +429,14 @@ fn proxy_environment_matches_the_proxy_listener() {
 }
 
 #[test]
-fn tmpdir_override_uses_the_private_state_directory() {
+fn temp_overrides_use_the_private_state_directory() {
     let state_tmp = Path::new("/state/part temp");
     assert_eq!(
-        tmpdir_override(state_tmp),
-        ("TMPDIR".into(), state_tmp.as_os_str().to_owned())
+        temp_overrides(state_tmp),
+        [
+            ("TMPDIR".into(), state_tmp.as_os_str().to_owned()),
+            ("TMPPREFIX".into(), state_tmp.join("zsh").into_os_string()),
+        ]
     );
 }
 
@@ -1434,6 +1438,10 @@ const PROFILE_PREFIX: &str = concat!(
     "(allow file-write* (subpath (param \"W0\")))\n",
     "(allow file-write* (literal (param \"W1\")))\n",
     "(allow file-write* (literal (param \"W2\")))\n",
+    "(allow file-read-metadata file-write-data ",
+    "(require-all (vnode-type DIRECTORY) (literal \"/private/tmp\")))\n",
+    "(allow file-read* file-write-create file-write-data file-write-unlink ",
+    "(regex #\"^/private/tmp/sh-thd-[0-9]+$\"))\n",
     "(allow file-read-data (literal \"/\"))\n",
     "(allow file-read-metadata (literal \"/tmp\"))\n",
     "(allow file-read-metadata (literal \"/var\"))\n",
@@ -1716,7 +1724,7 @@ fn seatbelt_macos_smoke() {
             .args(sandbox_exec_args(&profile, &argv))
             .env_clear()
             .env("HOME", &ctx.home)
-            .envs([tmpdir_override(&ctx.state_tmp)])
+            .envs(temp_overrides(&ctx.state_tmp))
             .current_dir(&ctx.cwd)
             .output()
             .unwrap()
