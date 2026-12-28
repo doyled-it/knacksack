@@ -40,8 +40,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  1.2s
-Preparing packages  1.5s
+Fetching packages  1.0s
+Preparing packages  1.1s
 Source
 hooky 1.0.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
@@ -64,8 +64,7 @@ network. What each script can do to the agent:
 What the code does
 1 of 2 parts declares nothing: demo-mcp.
 `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
-  Sandboxing is off for this run because the launch probe could not start a
-  sandboxed command.
+  ks holds it to this on this computer.
 `demo-mcp`
   Not declared. The publisher does not say, and ks does not limit it.
 ks cannot verify this code.
@@ -116,8 +115,7 @@ network. What each script can do to the agent:
 What the code does
 1 of 2 parts declares nothing: demo-mcp.
 `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
-  Sandboxing is off for this run because the launch probe could not start a
-  sandboxed command.
+  ks holds it to this on this computer.
 `demo-mcp`
   Not declared. The publisher does not say, and ks does not limit it.
 ks cannot verify this code.
@@ -132,18 +130,12 @@ ks cannot verify this code.
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  0.7s
-Resolved 1 package in 610ms
-Installed 1 package in 1.55s
+Applying  0.8s
+Resolved 1 package in 667ms
+Installed 1 package in 1.64s
  + hooky 1.0.0 (Claude Code)
 
 Next  restart Claude Code to load the changes
-
-Problem  sandboxing is off for new or changed commands in this run
-         cause: the launch probe exited with code 71: sandbox-exec:
-                sandbox_apply: Operation not permitted
-         help: run `ks sync` from an environment that can start the sandbox.
-               Existing wrapped commands may fail to start in this environment
 note: created <scratch>/work/project/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
@@ -168,17 +160,11 @@ digest = "sha256:644bce77ae3eafecd2c44697dfc0ec9eec3e60ef829cfffc20e41fd4365cf81
 powers = "sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee"
 $ ks update
 hooky 1.0.0 -> 1.0.1
-Resolved 1 package in 1.22s
-Updated 1 package in 2.94s
+Resolved 1 package in 1.72s
+Updated 1 package in 2.27s
  ~ hooky 1.0.1 (Claude Code)
 
 Next  restart Claude Code to load the changes
-
-Problem  sandboxing is off for new or changed commands in this run
-         cause: the launch probe exited with code 71: sandbox-exec:
-                sandbox_apply: Operation not permitted
-         help: run `ks sync` from an environment that can start the sandbox.
-               Existing wrapped commands may fail to start in this environment
 [exit 0]
 [real-home audit: agent config identical]
 Approvals after the update:
@@ -208,8 +194,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  2.0s
-Preparing packages  2.2s
+Fetching packages  0.6s
+Preparing packages  0.7s
 hooky 1.0.1 -> 1.0.2
 hooky's hook: session_start (hooks/hooks.json) (code shipped with this package changed since you approved 1.0.1)
 hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.1)
@@ -235,8 +221,7 @@ network. What each script can do to the agent:
 What the code does
 1 of 2 parts declares nothing: demo-mcp.
 `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
-  Sandboxing is off for this run because the launch probe could not start a
-  sandboxed command.
+  ks holds it to this on this computer.
 `demo-mcp`
   Not declared. The publisher does not say, and ks does not limit it.
 ks cannot verify this code.
@@ -251,20 +236,14 @@ ks cannot verify this code.
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  2.4s
-Resolved 1 package in 2.25s
-Updated 1 package in 3.36s
+Applying  0.8s
+Resolved 1 package in 749ms
+Updated 1 package in 1.54s
  ~ hooky 1.0.2 (Claude Code)
 
 Next  restart Claude Code to load the changes
          help: the previous version of a hook or MCP server may run once more
          help: two restarts may be needed to load the new version
-
-Problem  sandboxing is off for new or changed commands in this run
-         cause: the launch probe exited with code 71: sandbox-exec:
-                sandbox_apply: Operation not permitted
-         help: run `ks sync` from an environment that can start the sandbox.
-               Existing wrapped commands may fail to start in this environment
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -282,8 +261,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.8s
-Preparing packages  1.0s
+Fetching packages  0.5s
+Preparing packages  0.6s
 hooky 1.0.2 -> 1.0.3
 hooky's MCP server: demo-mcp is unchanged since 1.0.2
 hooky's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.0.2)
@@ -304,8 +283,7 @@ network. What each script can do to the agent:
 
 What the code does
 The publisher says it only connects to `example.test` and runs `git`.
-Sandboxing is off for this run because the launch probe could not start a
-sandboxed command.
+ks holds it to this on this computer.
 ks cannot verify this code.
   starts: `bin/demo-hook.sh` hooks/hooks.json:1
 
@@ -313,20 +291,14 @@ ks cannot verify this code.
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
 Let hooky run this code? yes
-Applying  1.1s
-Resolved 1 package in 1.02s
-Updated 1 package in 1.87s
+Applying  0.8s
+Resolved 1 package in 691ms
+Updated 1 package in 1.29s
  ~ hooky 1.0.3 (Claude Code)
 
 Next  restart Claude Code to load the changes
          help: the previous version of a hook or MCP server may run once more
          help: two restarts may be needed to load the new version
-
-Problem  sandboxing is off for new or changed commands in this run
-         cause: the launch probe exited with code 71: sandbox-exec:
-                sandbox_apply: Operation not permitted
-         help: run `ks sync` from an environment that can start the sandbox.
-               Existing wrapped commands may fail to start in this environment
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -342,8 +314,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.9s
-Preparing packages  1.2s
+Fetching packages  0.5s
+Preparing packages  0.6s
 hooky 1.0.3 -> 1.0.4
 hooky's MCP server: demo-mcp is unchanged since 1.0.3
 hooky's hook: session_start (hooks/hooks.json) (the declared powers changed since you approved 1.0.3)
@@ -367,8 +339,7 @@ network. What each script can do to the agent:
 What the code does
 The publisher says it only connects to `example.org` and `example.test` and runs
 `git`.
-Sandboxing is off for this run because the launch probe could not start a
-sandboxed command.
+ks holds it to this on this computer.
 ks cannot verify this code.
   starts: `bin/demo-hook.sh` hooks/hooks.json:1
 
@@ -376,18 +347,12 @@ ks cannot verify this code.
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
 Let hooky run this code? yes
-Applying  1.3s
-Resolved 1 package in 1.23s
-Updated 1 package in 1.95s
+Applying  0.7s
+Resolved 1 package in 682ms
+Updated 1 package in 1.24s
  ~ hooky 1.0.4 (Claude Code)
 
 Next  restart Claude Code to load the changes
-
-Problem  sandboxing is off for new or changed commands in this run
-         cause: the launch probe exited with code 71: sandbox-exec:
-                sandbox_apply: Operation not permitted
-         help: run `ks sync` from an environment that can start the sandbox.
-               Existing wrapped commands may fail to start in this environment
 [exit 0]
 [real-home audit: agent config identical]
 $ ks why hooky
@@ -396,8 +361,7 @@ hooky (direct requirement in ks.toml)
     runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
     The publisher says it only connects to `example.org` and `example.test` and
     runs `git`.
-    Sandboxing is off for this run because the launch probe could not start a
-    sandboxed command.
+    ks holds it to this on this computer.
   MCP server: demo-mcp
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     Not declared. The publisher does not say, and ks does not limit it.
@@ -419,8 +383,7 @@ hooky (direct requirement in ks.toml)
       connects to `example.org`
       connects to `example.test`
       runs `git`
-    Sandboxing is off for this run because the launch probe could not start a
-    sandboxed command.
+    ks holds it to this on this computer.
   MCP server: demo-mcp
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     Not declared. The publisher does not say, and ks does not limit it.
@@ -446,8 +409,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  1.0s
-Preparing packages  1.2s
+Fetching packages  0.5s
+Preparing packages  0.6s
 Source
 hooky 1.0.4   new source
   from git+https://example.test/hooky. You have not installed anything from it
@@ -477,8 +440,7 @@ network. What each script can do to the agent:
 What the code does
 1 of 2 parts declares nothing: demo-mcp.
 `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-  Sandboxing is off for this run because the launch probe could not start a
-  sandboxed command.
+  ks holds it to this on this computer.
 `demo-mcp`
   Not declared. The publisher does not say, and ks does not limit it.
 ks cannot verify this code.
@@ -506,19 +468,13 @@ MCP server (demo-mcp)
   n  no, install nothing (default, same as Enter)
   c  change what is left out
 Let hooky run this code, without 1 hook? yes
-Preparing packages  1.3s
-Applying  1.4s
-Resolved 1 package in 1.21s
-Installed 1 package in 2.68s
+Preparing packages  0.7s
+Applying  0.7s
+Resolved 1 package in 653ms
+Installed 1 package in 1.65s
  + hooky 1.0.4 (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
-
-Problem  sandboxing is off for new or changed commands in this run
-         cause: the launch probe exited with code 71: sandbox-exec:
-                sandbox_apply: Operation not permitted
-         help: run `ks sync` from an environment that can start the sandbox.
-               Existing wrapped commands may fail to start in this environment
 
 Problem  Codex does not start MCP servers from project plugins
          cause: demo-mcp from hooky will not run in Codex
@@ -548,7 +504,7 @@ HOME=<scratch>
 HOME=<scratch>
 $ ks check --against HEAD~1
 warning: hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed
-Checked 1 project in 219ms
+Checked 1 project in 146ms
   1 warning
 [exit 0]
 [real-home audit: agent config identical]
