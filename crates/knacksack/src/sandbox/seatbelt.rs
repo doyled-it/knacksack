@@ -74,6 +74,14 @@ pub fn profile(policy: &Policy, proxy_port: Option<u16>) -> Profile {
             Path::new(path),
         );
     }
+    // Apple's Bash 3.2 (including /bin/sh) ignores TMPDIR for here-documents.
+    profile.text.push_str(concat!(
+        // Bash checks stat and access(W_OK) on the directory before using it.
+        "(allow file-read-metadata file-write-data ",
+        "(require-all (vnode-type DIRECTORY) (literal \"/private/tmp\")))\n",
+        "(allow file-read* file-write-create file-write-data file-write-unlink ",
+        "(regex #\"^/private/tmp/sh-thd-[0-9]+$\"))\n",
+    ));
     // dyld reads root data, and callers can walk the aliases of canonical paths.
     profile.text.push_str(concat!(
         "(allow file-read-data (literal \"/\"))\n",

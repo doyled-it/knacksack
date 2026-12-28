@@ -96,7 +96,7 @@ mod unix {
     use super::super::{
         capability::Capability,
         command::{first_program, shebang_chain},
-        env::{filter_env, tmpdir_override},
+        env::{filter_env, temp_overrides},
         policy::{Context, Policy, PolicyError, Resolver, can_infer_shebang, write_paths},
     };
     #[cfg(target_os = "macos")]
@@ -167,7 +167,7 @@ mod unix {
             .position(|(name, _)| name == "DEVELOPER_DIR")
             .map(|index| PathBuf::from(child_env.remove(index).1));
         let state_tmp = part_tmp(&state, part, plugin_dir.as_deref())?;
-        child_env.push(tmpdir_override(&state_tmp));
+        child_env.extend(temp_overrides(&state_tmp));
         let context = Context {
             home,
             cwd,

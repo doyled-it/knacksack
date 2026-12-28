@@ -38,7 +38,7 @@ const BASE_ENV: &[&str] = &[
 #[cfg(any(target_os = "macos", test))]
 pub const REMOVE_WITH_PROXY: [&str; 2] = ["NO_PROXY", "no_proxy"];
 
-/// Retain base and declared variables, reserving TMPDIR for the launcher.
+/// Retain base and declared variables, reserving TMPDIR and TMPPREFIX for the launcher.
 pub fn filter_env(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     declared: &[String],
@@ -46,7 +46,7 @@ pub fn filter_env(
     vars.into_iter()
         .filter(|(name, _)| {
             let name = name.as_encoded_bytes();
-            name != b"TMPDIR"
+            !matches!(name, b"TMPDIR" | b"TMPPREFIX")
                 && (name.starts_with(b"LC_")
                     || BASE_ENV
                         .iter()
@@ -57,9 +57,12 @@ pub fn filter_env(
         .collect()
 }
 
-/// Set TMPDIR to the part's private writable temporary directory.
-pub fn tmpdir_override(state_tmp: &Path) -> (OsString, OsString) {
-    ("TMPDIR".into(), state_tmp.as_os_str().to_owned())
+/// Point temporary files, including zsh here-documents, into the part's private directory.
+pub fn temp_overrides(state_tmp: &Path) -> [(OsString, OsString); 2] {
+    [
+        ("TMPDIR".into(), state_tmp.as_os_str().to_owned()),
+        ("TMPPREFIX".into(), state_tmp.join("zsh").into_os_string()),
+    ]
 }
 
 /// Build the environment overrides needed to use the local HTTP proxy.
