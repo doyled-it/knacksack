@@ -110,7 +110,7 @@ ask 1 n add hooky --git "$URL" --agent claude
 seen 'c  choose parts to leave out'
 seen 'declares nothing'
 seen 'The publisher says it only connects to `example.test` and runs `git`.'
-seen 'Nothing enforces this yet.'
+seen 'Not declared. The publisher does not say, and ks does not limit it.'
 if seen 'reads nothing'; then exit 1; fi
 if seen 'Declared entries'; then exit 1; fi
 seen 'new'
@@ -252,7 +252,7 @@ cat <<'MD'
 - After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.
 - Skipping a hook left a space before the new comma in the manifest. Appending the exclusion now keeps the spacing at the closing brace and places the comma next to the version.
 
-- The prompt said "reads nothing, writes nothing, connects to `example.test`" as plain fact, above the declared list. A hook that reads `~/.ssh` and declares no files would have been described as reading nothing. Every statement about powers now starts with "The publisher says" and ends with "Nothing enforces this yet.", from one constant that the sandbox work will change. The summary and the duplicate list are one line now. The list of entries is under `-v`. `ks info`, `ks why` and the update preview use the same form.
+- The prompt said "reads nothing, writes nothing, connects to `example.test`" as plain fact, above the declared list. A hook that reads `~/.ssh` and declares no files would have been described as reading nothing. The review now attributes the declaration to the publisher and shows the sandbox status separately. Add `-v` to see the full declaration.
 - A skills-only update printed two "is unchanged since" lines and warned that the previous hook may run once more, although no hook changed. When nothing asks, the update prints no per-part lines (`-v` shows them). The restart warning gives its cause and its two-restart help only when the definition or code of a hook or MCP server for that agent changed or the part was removed.
 - `ks check --against` printed "changed approval for hook: session_start (hooks/hooks.json) (its declared powers changed)". It now reads "hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed".
 - The first-install decline pointed to a manifest that did not exist yet. The help for `ks add` now offers `s` at the prompt or `--without <part>` on the command line.

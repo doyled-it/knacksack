@@ -8,7 +8,7 @@ Recorded with both agent CLIs installed and a scratch home. The Git URL resolves
 
 ```text
 HOME=<scratch>
-2.1.353 (Claude Code)
+2.1.358 (Claude Code)
 HOME=<scratch>
 codex-cli 0.170.0
 $ ks new --marketplace skills
@@ -41,12 +41,14 @@ Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
 Preparing packages  0.0s
+Source
 roadmap (untagged)   new source
   from path+../skills/plugins/roadmap, through path+../skills. You have not installed anything from
     it before.
   from the folder <scratch>/skills (declared as ../skills)
   for Claude Code and Codex
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your network. What each
 script can do to the agent:
@@ -64,16 +66,22 @@ script can do to the agent:
     runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`demo.sh`
+  starts: `sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `sh` .codex-mcp.json:4
+  ks could not follow 1 place: 1 working directory outside the package
 
 ? Let roadmap run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let roadmap run this code? yes
-Applying  0.1s
-Resolved 2 packages in 2ms
+Applying  0.2s
+Resolved 2 packages in 3ms
 Installed 2 packages in 1.27s
  + helper (Claude Code, Codex)
  + roadmap (Claude Code, Codex)
@@ -92,10 +100,16 @@ roadmap (direct requirement in ks.toml)
   marketplace folder: ../skills (<scratch>/skills)
   hook: session_start (hooks/hooks.json)
     runs `sh "${PLUGIN_ROOT}/demo.sh"`
-    does not say what it may do: assume it can read and write anything and reach any server
+    Not declared. The publisher does not say, and ks does not limit it.
   MCP server: demo-mcp
     runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
-    does not say what it may do: assume it can read and write anything and reach any server
+    Not declared. The publisher does not say, and ks does not limit it.
+  ks cannot verify this code.
+  `hook: session_start (hooks/hooks.json)`
+    starts: `sh` hooks/hooks.json:1
+  `MCP server: demo-mcp`
+    starts: `sh` .codex-mcp.json:4
+    ks could not follow 1 place: 1 working directory outside the package
 [exit 0]
 $ ks list
 HOME=<scratch>
@@ -122,12 +136,14 @@ Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
 Preparing packages  0.0s
+Source
 roadmap (untagged)   known source
   from path+../skills/plugins/roadmap, through path+../skills.
   from the folder <scratch>/skills (declared as ../skills)
   for Claude Code and Codex
   Changed since you approved path+../skills/plugins/roadmap: code shipped with this package changed
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your network. What each
 script can do to the agent:
@@ -145,8 +161,14 @@ script can do to the agent:
     runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`demo.sh`
+  starts: `sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `sh` .codex-mcp.json:4
+  ks could not follow 1 place: 1 working directory outside the package
 
 ? Let roadmap run this code?
   y  yes, install everything
@@ -154,8 +176,8 @@ What the code does: not declared. The publisher does not say, and nothing limits
   c  choose parts to leave out
 Let roadmap run this code? yes
 Applying  0.1s
-Resolved 2 packages in 3ms
-Installed 1 package in 1.04s
+Resolved 2 packages in 4ms
+Installed 1 package in 1.10s
  ~ roadmap (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -177,7 +199,19 @@ warning: Powers for hook `hooks/hooks.json:session_start:0:0` are undeclared. It
         net, env, and exec permissions
 warning: Powers for MCP server `demo-mcp` are undeclared. It is treated as able to read and write anything. in `plugins/roadmap`
   help: add `[mcp.demo-mcp]` in `plugins/roadmap/ks.toml` with fs, net, env, and exec permissions
-Checked 1 marketplace and 11 plugins in 10ms
+note: what ks finds in the code of plugins/roadmap (1 hook, 1 MCP server)
+  Sandbox limits shown assume a sandboxed installation.
+  demo.sh
+    Not declared. The publisher does not say, and ks does not limit it.
+  demo-mcp
+    Not declared. The publisher does not say, and ks does not limit it.
+  ks cannot verify this code.
+  `demo.sh`
+    starts: `sh` hooks/hooks.json:1
+  `demo-mcp`
+    starts: `sh` .codex-mcp.json:4
+    ks could not follow 1 place: 1 working directory outside the package
+Checked 1 marketplace and 11 plugins in 12ms
   2 warnings
 [exit 0]
 ```
@@ -187,8 +221,8 @@ Checked 1 marketplace and 11 plugins in 10ms
 ```text
 $ ks sync
 HOME=<scratch>
-Resolved 11 packages in 6ms
-Installed 9 packages in 1.42s
+Resolved 11 packages in 15ms
+Installed 9 packages in 1.90s
  + extra-1 (Claude Code, Codex)
  + extra-2 (Claude Code, Codex)
  + extra-3 (Claude Code, Codex)
@@ -203,7 +237,7 @@ Next  restart Claude Code and Codex to load the changes
 [exit 0]
 $ ks sync
 HOME=<scratch>
-Audited 11 packages in 7ms
+Audited 11 packages in 12ms
 [exit 0]
 ```
 
@@ -224,8 +258,8 @@ error: cannot read the marketplace folder
 ```text
 $ ks sync --trust
 HOME=<scratch>
-Resolved 11 packages in 11ms
-Installed 1 package in 1.31s
+Resolved 11 packages in 15ms
+Installed 1 package in 1.45s
  ~ roadmap (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -240,8 +274,8 @@ note: roadmap's MCP server: demo-mcp (code shipped with this package changed sin
 [exit 0]
 $ ks sync --trust
 HOME=<scratch>
-Resolved 11 packages in 8ms
-Installed 11 packages in 1.65s
+Resolved 11 packages in 10ms
+Installed 11 packages in 1.88s
  + extra-1 (Claude Code, Codex)
  + extra-2 (Claude Code, Codex)
  + extra-3 (Claude Code, Codex)
@@ -269,8 +303,8 @@ HOME=<scratch>
 work = "https://example.org/skills.git"
 $ ks lock
 HOME=<scratch>
-Resolved 11 packages in 3.75s
-Locked 11 packages in 3.76s
+Resolved 11 packages in 4.38s
+Locked 11 packages in 4.38s
  ~ extra-1
  ~ extra-2
  ~ extra-3
@@ -294,13 +328,15 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.3s
-Fetching packages  3.4s
-Preparing packages  3.4s
+Fetching packages  3.1s
+Preparing packages  3.1s
+Source
 roadmap (untagged)   new source
   from git+https://example.org/skills?subdir=plugins/roadmap. You have not installed anything from
     it before.
   for Claude Code and Codex
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your network. What each
 script can do to the agent:
@@ -318,17 +354,23 @@ script can do to the agent:
     runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`demo.sh`
+  starts: `sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `sh` .codex-mcp.json:4
+  ks could not follow 1 place: 1 working directory outside the package
 
 ? Let roadmap run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let roadmap run this code? yes
-Applying  3.5s
-Resolved 11 packages in 3.49s
-Installed 11 packages in 4.69s
+Applying  3.2s
+Resolved 11 packages in 3.18s
+Installed 11 packages in 4.51s
  ~ extra-1 (Claude Code, Codex)
  ~ extra-2 (Claude Code, Codex)
  ~ extra-3 (Claude Code, Codex)
@@ -371,10 +413,10 @@ Folder sync rereads and hashes every file in the selected plugin trees on each n
 
 ```text
 HOME=<scratch>
-Folder median of 20 no-op runs: 11.3 ms wall, 7.6 ms CPU (user + sys)
+Folder median of 20 no-op runs: 13.6 ms wall, 9.6 ms CPU (user + sys)
 Folder wall median is under 100 ms
-Git median of 20 no-op runs: 6.9 ms wall, 3.9 ms CPU (user + sys)
-Load averages: 10.00 14.12 12.90
+Git median of 20 no-op runs: 7.9 ms wall, 4.8 ms CPU (user + sys)
+Load averages: 25.10 26.15 17.39
 ```
 
 ## Release refuses a local dependency
@@ -393,7 +435,19 @@ warning: Powers for hook `hooks/hooks.json:session_start:0:0` are undeclared. It
         net, env, and exec permissions
 warning: Powers for MCP server `demo-mcp` are undeclared. It is treated as able to read and write anything. in `plugins/roadmap`
   help: add `[mcp.demo-mcp]` in `plugins/roadmap/ks.toml` with fs, net, env, and exec permissions
-Checked 1 marketplace and 11 plugins in 9ms
+note: what ks finds in the code of plugins/roadmap (1 hook, 1 MCP server)
+  Sandbox limits shown assume a sandboxed installation.
+  demo.sh
+    Not declared. The publisher does not say, and ks does not limit it.
+  demo-mcp
+    Not declared. The publisher does not say, and ks does not limit it.
+  ks cannot verify this code.
+  `demo.sh`
+    starts: `sh` hooks/hooks.json:1
+  `demo-mcp`
+    starts: `sh` .codex-mcp.json:4
+    ks could not follow 1 place: 1 working directory outside the package
+Checked 1 marketplace and 11 plugins in 11ms
   3 warnings
 [exit 0]
 HOME=<scratch>
