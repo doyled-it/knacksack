@@ -13,7 +13,7 @@ Build with `cargo build --release --locked --bin ks`, then run `proof/powers.sh 
 HOME=<scratch>
 $ claude --version
 HOME=<scratch>
-2.1.353 (Claude Code)
+2.1.358 (Claude Code)
 [exit 0]
 [real-home audit: agent config identical]
 $ codex --version
@@ -40,13 +40,15 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  1.0s
-Preparing packages  1.2s
+Fetching packages  1.2s
+Preparing packages  1.5s
+Source
 hooky 1.0.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
     before.
   for Claude Code
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -54,16 +56,24 @@ network. What each script can do to the agent:
     runs at session start, can add hidden text Claude reads, and make later
       shell commands start with code it chooses
     The publisher says it only connects to `example.test` and runs `git`.
-    Nothing enforces this yet.
   demo-mcp  1 MCP server
     is a program Claude can call as a tool
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  1 of 2 parts declares nothing: demo-mcp.
-  The publisher does not say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+1 of 2 parts declares nothing: demo-mcp.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  Sandboxing is off for this run because the launch probe could not start a
+  sandboxed command.
+`demo-mcp`
+  Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
@@ -82,13 +92,15 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  1.0s
-Preparing packages  1.4s
+Fetching packages  0.4s
+Preparing packages  0.6s
+Source
 hooky 1.0.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
     before.
   for Claude Code
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -96,28 +108,42 @@ network. What each script can do to the agent:
     runs at session start, can add hidden text Claude reads, and make later
       shell commands start with code it chooses
     The publisher says it only connects to `example.test` and runs `git`.
-    Nothing enforces this yet.
   demo-mcp  1 MCP server
     is a program Claude can call as a tool
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  1 of 2 parts declares nothing: demo-mcp.
-  The publisher does not say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+1 of 2 parts declares nothing: demo-mcp.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  Sandboxing is off for this run because the launch probe could not start a
+  sandboxed command.
+`demo-mcp`
+  Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  1.6s
-Resolved 1 package in 1.44s
-Installed 1 package in 2.66s
+Applying  0.7s
+Resolved 1 package in 610ms
+Installed 1 package in 1.55s
  + hooky 1.0.0 (Claude Code)
 
 Next  restart Claude Code to load the changes
+
+Problem  sandboxing is off for new or changed commands in this run
+         cause: the launch probe exited with code 71: sandbox-exec:
+                sandbox_apply: Operation not permitted
+         help: run `ks sync` from an environment that can start the sandbox.
+               Existing wrapped commands may fail to start in this environment
 note: created <scratch>/work/project/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
@@ -142,11 +168,17 @@ digest = "sha256:644bce77ae3eafecd2c44697dfc0ec9eec3e60ef829cfffc20e41fd4365cf81
 powers = "sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee"
 $ ks update
 hooky 1.0.0 -> 1.0.1
-Resolved 1 package in 2.51s
-Updated 1 package in 4.00s
+Resolved 1 package in 1.22s
+Updated 1 package in 2.94s
  ~ hooky 1.0.1 (Claude Code)
 
 Next  restart Claude Code to load the changes
+
+Problem  sandboxing is off for new or changed commands in this run
+         cause: the launch probe exited with code 71: sandbox-exec:
+                sandbox_apply: Operation not permitted
+         help: run `ks sync` from an environment that can start the sandbox.
+               Existing wrapped commands may fail to start in this environment
 [exit 0]
 [real-home audit: agent config identical]
 Approvals after the update:
@@ -176,16 +208,18 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  1.5s
-Preparing packages  1.9s
+Fetching packages  2.0s
+Preparing packages  2.2s
 hooky 1.0.1 -> 1.0.2
 hooky's hook: session_start (hooks/hooks.json) (code shipped with this package changed since you approved 1.0.1)
 hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.1)
+Source
 hooky 1.0.2   known source
   from git+https://example.test/hooky.
   for Claude Code
   Changed since you approved 1.0.1: code shipped with this package changed
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -193,30 +227,44 @@ network. What each script can do to the agent:
     runs at session start, can add hidden text Claude reads, and make later
       shell commands start with code it chooses
     The publisher says it only connects to `example.test` and runs `git`.
-    Nothing enforces this yet.
   demo-mcp  1 MCP server
     is a program Claude can call as a tool
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  1 of 2 parts declares nothing: demo-mcp.
-  The publisher does not say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+1 of 2 parts declares nothing: demo-mcp.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  Sandboxing is off for this run because the launch probe could not start a
+  sandboxed command.
+`demo-mcp`
+  Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  2.0s
-Resolved 1 package in 1.93s
-Updated 1 package in 2.93s
+Applying  2.4s
+Resolved 1 package in 2.25s
+Updated 1 package in 3.36s
  ~ hooky 1.0.2 (Claude Code)
 
 Next  restart Claude Code to load the changes
          help: the previous version of a hook or MCP server may run once more
          help: two restarts may be needed to load the new version
+
+Problem  sandboxing is off for new or changed commands in this run
+         cause: the launch probe exited with code 71: sandbox-exec:
+                sandbox_apply: Operation not permitted
+         help: run `ks sync` from an environment that can start the sandbox.
+               Existing wrapped commands may fail to start in this environment
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -239,11 +287,13 @@ Preparing packages  1.0s
 hooky 1.0.2 -> 1.0.3
 hooky's MCP server: demo-mcp is unchanged since 1.0.2
 hooky's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.0.2)
+Source
 hooky 1.0.3   known source
   from git+https://example.test/hooky.
   for Claude Code
   Changed since you approved 1.0.2: the definition changed
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -252,23 +302,31 @@ network. What each script can do to the agent:
       shell commands start with code it chooses
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  The publisher says it only connects to `example.test` and runs `git`. Nothing
-  enforces this yet.
-  ks cannot verify this code.
+What the code does
+The publisher says it only connects to `example.test` and runs `git`.
+Sandboxing is off for this run because the launch probe could not start a
+sandboxed command.
+ks cannot verify this code.
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
 
 ? Let hooky run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
 Let hooky run this code? yes
 Applying  1.1s
-Resolved 1 package in 1.03s
-Updated 1 package in 1.83s
+Resolved 1 package in 1.02s
+Updated 1 package in 1.87s
  ~ hooky 1.0.3 (Claude Code)
 
 Next  restart Claude Code to load the changes
          help: the previous version of a hook or MCP server may run once more
          help: two restarts may be needed to load the new version
+
+Problem  sandboxing is off for new or changed commands in this run
+         cause: the launch probe exited with code 71: sandbox-exec:
+                sandbox_apply: Operation not permitted
+         help: run `ks sync` from an environment that can start the sandbox.
+               Existing wrapped commands may fail to start in this environment
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -291,11 +349,13 @@ hooky's MCP server: demo-mcp is unchanged since 1.0.3
 hooky's hook: session_start (hooks/hooks.json) (the declared powers changed since you approved 1.0.3)
   the publisher now also says it connects to `example.org`
   Nothing enforces this yet.
+Source
 hooky 1.0.4   known source
   from git+https://example.test/hooky.
   for Claude Code
   Changed since you approved 1.0.3: the declared powers changed
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -304,45 +364,73 @@ network. What each script can do to the agent:
       shell commands start with code it chooses
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  The publisher says it only connects to `example.org` and `example.test` and
-  runs `git`. Nothing enforces this yet.
-  ks cannot verify this code.
+What the code does
+The publisher says it only connects to `example.org` and `example.test` and runs
+`git`.
+Sandboxing is off for this run because the launch probe could not start a
+sandboxed command.
+ks cannot verify this code.
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
 
 ? Let hooky run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
 Let hooky run this code? yes
 Applying  1.3s
-Resolved 1 package in 1.22s
-Updated 1 package in 2.11s
+Resolved 1 package in 1.23s
+Updated 1 package in 1.95s
  ~ hooky 1.0.4 (Claude Code)
 
 Next  restart Claude Code to load the changes
+
+Problem  sandboxing is off for new or changed commands in this run
+         cause: the launch probe exited with code 71: sandbox-exec:
+                sandbox_apply: Operation not permitted
+         help: run `ks sync` from an environment that can start the sandbox.
+               Existing wrapped commands may fail to start in this environment
 [exit 0]
 [real-home audit: agent config identical]
 $ ks why hooky
 hooky (direct requirement in ks.toml)
   hook: session_start (hooks/hooks.json)
     runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    The publisher says it only connects to `example.org` and `example.test` and runs `git`. Nothing enforces this yet.
+    The publisher says it only connects to `example.org` and `example.test` and
+    runs `git`.
+    Sandboxing is off for this run because the launch probe could not start a
+    sandboxed command.
   MCP server: demo-mcp
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    does not say what it may do: assume it can read and write anything and reach any server
+    Not declared. The publisher does not say, and ks does not limit it.
+  ks cannot verify this code.
+  `hook: session_start (hooks/hooks.json)`
+    starts: `bin/demo-hook.sh` hooks/hooks.json:1
+  `MCP server: demo-mcp`
+    starts: `python3` .mcp.json:1
+    ks could not follow 1 place: 1 access computed at run time
 [exit 0]
 [real-home audit: agent config identical]
 $ ks why hooky -v
 hooky (direct requirement in ks.toml)
   hook: hooks/hooks.json:session_start:0:0
     runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    The publisher says it only connects to `example.org` and `example.test` and runs `git`. Nothing enforces this yet.
+    The publisher says it only connects to `example.org` and `example.test` and
+    runs `git`.
     Declared entries:
       connects to `example.org`
       connects to `example.test`
       runs `git`
+    Sandboxing is off for this run because the launch probe could not start a
+    sandboxed command.
   MCP server: demo-mcp
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    does not say what it may do: assume it can read and write anything and reach any server
+    Not declared. The publisher does not say, and ks does not limit it.
+  ks cannot verify this code.
+  `hook: hooks/hooks.json:session_start:0:0`
+    starts: `bin/demo-hook.sh` hooks/hooks.json:1
+  `MCP server: demo-mcp`
+    starts: `python3` .mcp.json:1
+    ks could not follow 1 place: 1 access computed at run time
+      access computed at run time bin/mcp-server.py:15
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -358,13 +446,15 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.9s
+Fetching packages  1.0s
 Preparing packages  1.2s
+Source
 hooky 1.0.4   new source
   from git+https://example.test/hooky. You have not installed anything from it
     before.
   for Claude Code and Codex
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -375,7 +465,7 @@ network. What each script can do to the agent:
     On Codex:
       runs when a session starts, and can add hidden text Codex reads
     The publisher says it only connects to `example.org` and `example.test` and
-    runs `git`. Nothing enforces this yet.
+    runs `git`.
   demo-mcp  1 MCP server
     On Claude Code:
       is a program Claude can call as a tool
@@ -384,10 +474,19 @@ network. What each script can do to the agent:
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does:
-  1 of 2 parts declares nothing: demo-mcp.
-  The publisher does not say, and nothing limits it yet.
-  ks cannot verify this code.
+What the code does
+1 of 2 parts declares nothing: demo-mcp.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+  Sandboxing is off for this run because the launch probe could not start a
+  sandboxed command.
+`demo-mcp`
+  Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
@@ -408,12 +507,18 @@ MCP server (demo-mcp)
   c  change what is left out
 Let hooky run this code, without 1 hook? yes
 Preparing packages  1.3s
-Applying  1.6s
-Resolved 1 package in 1.24s
-Installed 1 package in 3.10s
+Applying  1.4s
+Resolved 1 package in 1.21s
+Installed 1 package in 2.68s
  + hooky 1.0.4 (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
+
+Problem  sandboxing is off for new or changed commands in this run
+         cause: the launch probe exited with code 71: sandbox-exec:
+                sandbox_apply: Operation not permitted
+         help: run `ks sync` from an environment that can start the sandbox.
+               Existing wrapped commands may fail to start in this environment
 
 Problem  Codex does not start MCP servers from project plugins
          cause: demo-mcp from hooky will not run in Codex
@@ -443,7 +548,7 @@ HOME=<scratch>
 HOME=<scratch>
 $ ks check --against HEAD~1
 warning: hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed
-Checked 1 project in 264ms
+Checked 1 project in 219ms
   1 warning
 [exit 0]
 [real-home audit: agent config identical]
@@ -470,21 +575,21 @@ $ cargo test --locked -p registry-service --lib verify::tests::rejects_powers_ta
 running 1 test
 test verify::tests::rejects_powers_tables_for_unknown_executables ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 113 filtered out; finished in 0.03s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 123 filtered out; finished in 0.02s
 
 $ cargo test --locked -p registry-service --lib verify::tests::a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server -- --exact --nocapture
 
 running 1 test
 test verify::tests::a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 113 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 123 filtered out; finished in 0.00s
 
 $ cargo test --locked -p registry-service --lib verify::tests::a_changed_script_under_undeclared_hooks_is_held_like_a_declared_one -- --exact --nocapture
 
 running 1 test
 test verify::tests::a_changed_script_under_undeclared_hooks_is_held_like_a_declared_one ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 113 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 123 filtered out; finished in 0.01s
 
 ```
 
@@ -496,7 +601,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 113 filtered out; fi
 - After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.
 - Skipping a hook left a space before the new comma in the manifest. Appending the exclusion now keeps the spacing at the closing brace and places the comma next to the version.
 
-- The prompt said "reads nothing, writes nothing, connects to `example.test`" as plain fact, above the declared list. A hook that reads `~/.ssh` and declares no files would have been described as reading nothing. Every statement about powers now starts with "The publisher says" and ends with "Nothing enforces this yet.", from one constant that the sandbox work will change. The summary and the duplicate list are one line now. The list of entries is under `-v`. `ks info`, `ks why` and the update preview use the same form.
+- The prompt said "reads nothing, writes nothing, connects to `example.test`" as plain fact, above the declared list. A hook that reads `~/.ssh` and declares no files would have been described as reading nothing. The review now attributes the declaration to the publisher and shows the sandbox status separately. Add `-v` to see the full declaration.
 - A skills-only update printed two "is unchanged since" lines and warned that the previous hook may run once more, although no hook changed. When nothing asks, the update prints no per-part lines (`-v` shows them). The restart warning gives its cause and its two-restart help only when the definition or code of a hook or MCP server for that agent changed or the part was removed.
 - `ks check --against` printed "changed approval for hook: session_start (hooks/hooks.json) (its declared powers changed)". It now reads "hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed".
 - The first-install decline pointed to a manifest that did not exist yet. The help for `ks add` now offers `s` at the prompt or `--without <part>` on the command line.

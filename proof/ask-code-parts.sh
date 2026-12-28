@@ -323,7 +323,7 @@ printf '[dependencies]\ndetails = { path = "details", agents = ["claude"] }\n' >
 run 0 lock
 run 0 why details
 review_command_details
-run 0 info --local details
+run 0 info --local details -v
 review_command_details
 endblock
 

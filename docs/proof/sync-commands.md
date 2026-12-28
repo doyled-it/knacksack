@@ -11,14 +11,14 @@ HOME=<scratch>
 ks: knacksack 0.1.0
 $ claude --version
 HOME=<scratch>
-2.1.353 (Claude Code)
+2.1.358 (Claude Code)
 [real-home audit: agent config identical]
 $ codex --version
 HOME=<scratch>
 codex-cli 0.170.0
 [real-home audit: agent config identical]
-git: git version 2.54.0 (Apple Git-157)
-machine: Darwin arm64, load averages 15.75 16.12 13.41
+git: git version 2.50.1 (Apple Git-155)
+machine: Darwin arm64, load averages 32.65 30.94 22.32
 scratch HOME: <scratch>
 ```
 
@@ -35,13 +35,15 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.8s
-Preparing packages  1.0s
+Fetching packages  2.0s
+Preparing packages  2.4s
+Source
 hooky 1.0.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
     before.
   for Claude Code and Codex
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -59,9 +61,14 @@ network. What each script can do to the agent:
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
@@ -101,13 +108,15 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.3s
-Preparing packages  0.4s
+Fetching packages  0.8s
+Preparing packages  1.3s
+Source
 hooky 1.0.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
     before.
   for Claude Code and Codex
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -125,18 +134,24 @@ network. What each script can do to the agent:
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  0.5s
-Resolved 1 package in 446ms
-Installed 1 package in 1.53s
+Applying  1.5s
+Applying codex (2 of 2)  6.5s
+Resolved 1 package in 1.34s
+Installed 1 package in 6.75s
  + hooky 1.0.0 (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -162,7 +177,7 @@ version = 1
 name = "hooky"
 version = "1.0.0"
 source = "git+https://example.test/hooky"
-commit = "178ea6c5396c39923e175f60fa8f271f87daac3d"
+commit = "34505440b76039bb953c213f71ee68f7802b8bad"
 checksum = "sha256:dedba13087f7e716de9c58c699a18f27ce1c7f4404f10738eb0a401d167a0352"
 
 [[package.approval]]
@@ -183,27 +198,27 @@ What the agents were told (settings the adapters wrote in the scratch HOME):
 ```text
 HOME=<scratch>
 --- <scratch>/.claude: no project settings file in the user folder is rewritten except the marketplace registration
-{"extraKnownMarketplaces": {"ks-p-d1fe76fb": {"source":{"source":"directory","path":"<scratch>/state/agents/claude/p-d1fe76fb/marketplace-1"}}}}
+{"extraKnownMarketplaces": {"ks-p-43fee919": {"source":{"source":"directory","path":"<scratch>/state/agents/claude/p-43fee919/marketplace-1"}}}}
 
 --- project .claude/settings.local.json
-{"enabledPlugins": {"hooky@ks-p-d1fe76fb": true}}
+{"enabledPlugins": {"hooky@ks-p-43fee919": true}}
 
 --- <scratch>/.codex/config.toml
 [projects."<scratch>/work/proj"]
 trust_level = "trusted"
 
-[marketplaces.ks-p-d1fe76fb]
+[marketplaces.ks-p-43fee919]
 source_type = "local"
-source = "<scratch>/state/agents/codex/p-d1fe76fb/marketplace-1"
+source = "<scratch>/state/agents/codex/p-43fee919/marketplace-1"
 
-[plugins."hooky@ks-p-d1fe76fb"]
+[plugins."hooky@ks-p-43fee919"]
 enabled = false
 
-[hooks.state."hooky@ks-p-d1fe76fb:hooks/hooks.json:session_start:0:0"]
+[hooks.state."hooky@ks-p-43fee919:hooks/hooks.json:session_start:0:0"]
 trusted_hash = "sha256:3d9ef310c59420ca20ea3c251071c43cef8f2aa7cd726de60d49882536e09f50"
 trusted_content_hash = "sha256:0408fa9316677cdcedc7e1a8a0992afc3135ebc8bd3ec16fb652291cb114af84"
 --- project .codex/config.toml
-[plugins."hooky@ks-p-d1fe76fb"]
+[plugins."hooky@ks-p-43fee919"]
 enabled = true
 ```
 
@@ -222,7 +237,7 @@ PASS: agent config hashes and plugin directory counts match
 ```text
 HOME=<scratch>
 $ ks sync
-Audited 1 package in 1ms
+Audited 1 package in 33ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -231,11 +246,11 @@ Thirty consecutive runs of the no-op `ks sync`, with two baselines measured in t
 
 ```text
 HOME=<scratch>
-load averages at start: 14.34 15.81 13.33
-ks sync (no-op)    runs 30  min 11.8  median 14.0  p90 16.9  worst 22.6
-ks --version       runs 30  min 9.6  median 11.5  p90 13.1  worst 14.9
-/usr/bin/true      runs 30  min 2.8  median 2.9  p90 4.1  worst 5.0
-load averages at end: 14.34 15.81 13.33
+load averages at start: 46.97 34.90 24.26
+ks sync (no-op)    runs 30  min 26.7  median 37.7  p90 51.2  worst 115.6
+ks --version       runs 30  min 22.5  median 42.9  p90 63.2  worst 95.6
+/usr/bin/true      runs 30  min 16.1  median 20.6  p90 43.4  worst 60.0
+load averages at end: 47.77 35.27 24.46
 ```
 
 ## 3. add a skill, then tree, why and list
@@ -243,8 +258,8 @@ load averages at end: 14.34 15.81 13.33
 ```text
 HOME=<scratch>
 $ ks add plain --git https://example.test/plain.git
-Resolved 2 packages in 899ms
-Installed 1 package in 1.81s
+Resolved 2 packages in 4.30s
+Installed 1 package in 8.09s
  + plain 1.0.0 (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -274,13 +289,15 @@ Checking scope  0.0s
 Waiting for scope  0.0s
 Checking agents  0.0s
 Fetching packages  0.0s
-Preparing packages  0.4s
+Preparing packages  2.1s
+Source
 hooky 1.0.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
     before.
   for Claude Code and Codex
   the lock approves this; confirm it on this machine
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -298,9 +315,14 @@ network. What each script can do to the agent:
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
@@ -326,7 +348,7 @@ Unattended, with `--trust`, as CI would run it. The lock is not edited.
 HOME=<scratch>
 $ ks sync --locked --trust
 Resolved 2 packages in 0ms
-Installed 2 packages in 1.12s
+Installed 2 packages in 6.55s
  + hooky 1.0.0 (Claude Code, Codex)
  + plain 1.0.0 (Claude Code, Codex)
 
@@ -341,7 +363,7 @@ Problem  Codex does not start MCP servers from project plugins
 [real-home audit: agent config identical]
 ks.lock unchanged
 $ ks sync
-Audited 2 packages in 1ms
+Audited 2 packages in 3ms
 [exit 0]
 [real-home audit: agent config identical]
 $ ks list
@@ -377,6 +399,7 @@ plain 1.0.0 -> 1.1.0
 hooky's hook: session_start (hooks/hooks.json) (code shipped with this package and the part's definition changed since you approved 1.0.0)
 hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.0)
 Hooks and MCP servers that need your confirmation
+Source
 hooky 1.1.0   known source
   from git+https://example.test/hooky.
   for Claude Code and Codex
@@ -384,6 +407,7 @@ hooky 1.1.0   known source
     part's definition changed
   Changed since you approved 1.0.0: code shipped with this package changed
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -401,9 +425,14 @@ network. What each script can do to the agent:
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 [exit 0]
 [real-home audit: agent config identical]
 --- dry run wrote nothing:
@@ -421,12 +450,13 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.9s
-Preparing packages  1.0s
+Fetching packages  3.2s
+Preparing packages  3.7s
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
 hooky's hook: session_start (hooks/hooks.json) (code shipped with this package and the part's definition changed since you approved 1.0.0)
 hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.0)
+Source
 hooky 1.1.0   known source
   from git+https://example.test/hooky.
   for Claude Code and Codex
@@ -434,6 +464,7 @@ hooky 1.1.0   known source
     part's definition changed
   Changed since you approved 1.0.0: code shipped with this package changed
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -451,9 +482,14 @@ network. What each script can do to the agent:
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
@@ -478,12 +514,13 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.6s
-Preparing packages  0.8s
+Fetching packages  1.6s
+Preparing packages  2.1s
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
 hooky's hook: session_start (hooks/hooks.json) (code shipped with this package and the part's definition changed since you approved 1.0.0)
 hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.0)
+Source
 hooky 1.1.0   known source
   from git+https://example.test/hooky.
   for Claude Code and Codex
@@ -491,6 +528,7 @@ hooky 1.1.0   known source
     part's definition changed
   Changed since you approved 1.0.0: code shipped with this package changed
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -508,18 +546,23 @@ network. What each script can do to the agent:
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  0.9s
-Resolved 2 packages in 827ms
-Updated 2 packages in 1.87s
+Applying  2.3s
+Resolved 2 packages in 2.15s
+Updated 2 packages in 7.21s
  ~ hooky 1.1.0 (Claude Code, Codex)
  ~ plain 1.1.0 (Claude Code, Codex)
 
@@ -539,7 +582,7 @@ hooky  1.1.0  git+https://example.test/hooky  claude: installed  codex: installe
 plain  1.1.0  git+https://example.test/plain  claude: installed  codex: installed
 [exit 0]
 $ ks sync
-Audited 2 packages in 1ms
+Audited 2 packages in 3ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -572,7 +615,7 @@ ks.lock unchanged
 HOME=<scratch>
 $ ks remove plain
 Resolved 1 package in 0ms
-Removed 1 dependency in 820ms
+Removed 1 dependency in 1.57s
  - plain 1.1.0 (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to stop the removed plugins
@@ -582,7 +625,7 @@ $ ks list
 hooky  1.1.0  git+https://example.test/hooky  claude: installed  codex: installed
 [exit 0]
 $ ks sync
-Audited 1 package in 1ms
+Audited 1 package in 2ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -612,7 +655,7 @@ name = "regplain"
 version = "1.1.0"
 source = "git+https://github.com/team/regplain"
 via = "registry:team/regplain"
-commit = "47fe33f71b8a9e5c1f76c04b525cdb8a90dda7c7"
+commit = "08b67af16bb089fa673af6032628f0fbf4303315"
 checksum = "sha256:d6dd211445cc43ae4bbf406ed16574047b0e5131fdf0efb6c6c9c5f961cf3fdd"
 $ ks sync
 error: could not reach the registry
@@ -630,7 +673,7 @@ regplain  1.1.0  git+https://github.com/team/regplain  claude: missing    codex:
 [exit 0]
 $ ks sync --skip-registry-check
 Resolved 2 packages in 0ms
-Installed 1 package in 937ms
+Installed 1 package in 2.81s
  + regplain 1.1.0 (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -669,13 +712,15 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.5s
-Preparing packages  0.6s
+Fetching packages  1.6s
+Preparing packages  2.3s
+Source
 hooky 1.1.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
     before.
   for Claude Code and Codex
 
+What it can do
 Runs code on your computer, as you, every time, without asking.
 It can read your files, your conversation and your environment, and use your
 network. What each script can do to the agent:
@@ -693,18 +738,24 @@ network. What each script can do to the agent:
     runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
   For all capabilities, events and arguments, run again with -v.
 
-What the code does: not declared. The publisher does not say, and nothing limits
-  it yet.
-  ks cannot verify this code.
+What the code does
+Not declared. The publisher does not say, and ks does not limit it.
+ks cannot verify this code.
+`"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+  starts: `bin/demo-hook.sh` hooks/hooks.json:1
+`demo-mcp`
+  starts: `python3` .mcp.json:1
+  ks could not follow 1 place: 1 access computed at run time
 
 ? Let hooky run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  0.7s
-Resolved 1 package in 665ms
-Installed 1 package in 1.78s
+Applying  2.6s
+Applying codex (2 of 2)  7.8s
+Resolved 1 package in 2.37s
+Installed 1 package in 8.58s
  + hooky 1.1.0 (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -715,7 +766,7 @@ $ ks list --global
 hooky  1.1.0  git+https://example.test/hooky  claude: installed  codex: installed
 [exit 0]
 $ ks sync --global
-Audited 1 package in 1ms
+Audited 1 package in 4ms
 [exit 0]
 [real-home audit: agent config identical]
 --- what Codex reports for the MCP server (mcpServerStatus/list, no model, no login):
@@ -744,7 +795,7 @@ The timing block includes two process-launch baselines and the machine's load av
 
 ## What read badly, and what changed
 
-- Fixed: the trust prompt printed one long line per part with the raw hook ID, such as `hooks/hooks.json:session_start:0:0`, and a trailing "powers not declared". It now has one header per package (`hooky 1.0.0, for Claude Code and Codex:`), then `hook: session_start (hooks/hooks.json) runs ...` or `MCP server: demo-mcp runs ...`, the reason it asks, and the declared powers in the same words `ks info` uses. Raw IDs appear only with `-v` and in `--json`. The version after the command in an earlier recording was an argument in the fixture's own hook command, so it was correct; the fixture no longer adds it, which makes the lines easier to read.
+- The old trust prompt printed one long line per part with the raw hook ID and a trailing "powers not declared". The current review gives the source, capabilities and code findings their own headings. It shows why each package needs confirmation, the hook and server commands, and the publisher's declarations. Use `-v` or `--json` to see the raw part IDs. The version after the command in an earlier recording came from the fixture's hook arguments. The fixture now omits that argument.
 - Fixed: `ks update` printed "added approval" and then "dropped approval" for the same part, and the prompt called it "new". A part in both locks now gets one reason line, such as `the code it runs changed since you approved 1.0.0` or `the lock approves this; confirm it on this machine`. `new` is only for a part the old lock lacked and `removed` only for a part a surviving package dropped.
 - Fixed: "Executable parts that need confirmation" and "executable parts need confirmation" were jargon. The dry-run heading says "Hooks and MCP servers that need your confirmation", and the error without a terminal names them: `hooky's hook and MCP server need confirmation on this machine`.
 - Fixed: "restart the agent to load the changes" printed twice, the second time with no cause, and it carried the "previous version ... may run once more" cause on a skill-only add and on removing a skill. It now prints once for each agent that changed, names Claude Code or Codex, and adds the cause only when an installed hook or MCP package was changed or removed.
