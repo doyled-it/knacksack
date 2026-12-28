@@ -67,6 +67,23 @@ fn unavailable_landlock_fails_closed() {
 }
 
 #[test]
+fn unavailable_declared_programs_do_not_prevent_launch() {
+    let Some(scratch) = fixture() else { return };
+    let table = PowerTable {
+        exec: vec![
+            "C:/Program Files/Git/bin/bash.exe".into(),
+            "knacksack-test-missing-program".into(),
+        ],
+        ..PowerTable::default()
+    };
+    shell(&scratch, &table, "printf ready")
+        .assert()
+        .success()
+        .stdout("ready")
+        .stderr("");
+}
+
+#[test]
 fn stdio_exit_status_and_compound_shell() {
     let Some(scratch) = fixture() else { return };
     let table = PowerTable {

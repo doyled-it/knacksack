@@ -483,9 +483,15 @@ impl Resolver for FakeResolver {
         assert_eq!(path, Some(OsStr::new("test-path")));
         match name {
             "runner" => Some("/usr/bin/runner".into()),
+            "bash" => Some("/bin/bash".into()),
+            "dirname" => Some("/usr/bin/dirname".into()),
             "node" => Some("/opt/node/bin/node".into()),
             "bad-lookup" => Some("bin/bad".into()),
             "sh" => Some("/bin/sh".into()),
+            name if name.contains('\\') => {
+                // These spellings could match literal Unix filenames on PATH.
+                Some("/unexpected/tools/git-bash".into())
+            }
             _ => None,
         }
     }
@@ -1306,12 +1312,104 @@ fn policy_rejects_invalid_paths_and_names_missing_executables() {
             format!("sandbox executable {input:?} was not found"),
         );
     }
-    let table = PowerTable::canonical(&[], &[], &[], &[], &strings(&["another-missing"]));
+    let baseline = Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![]).unwrap();
+    let table = PowerTable::canonical(
+        &[],
+        &[],
+        &[],
+        &[],
+        &strings(&["another-missing", "/missing/program", "./missing"]),
+    );
     assert_eq!(
-        Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![])
-            .unwrap_err()
-            .to_string(),
-        "sandbox executable \"another-missing\" was not found",
+        Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![]).unwrap(),
+        baseline,
+    );
+    for input in ["./a/../b", "/a/../b", "~/../x", "relative/path", "/a/\0"] {
+        let table = PowerTable::canonical(&[], &[], &[], &[], &strings(&[input]));
+        assert_eq!(
+            Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![])
+                .unwrap_err()
+                .to_string(),
+            format!("invalid sandbox path {input:?}"),
+        );
+    }
+    for input in ["bad-lookup", "..", "bad\0name"] {
+        let table = PowerTable::canonical(&[], &[], &[], &[], &strings(&[input]));
+        assert_eq!(
+            Policy::resolve(&table, "runner", &context(), &FakeResolver, vec![])
+                .unwrap_err()
+                .to_string(),
+            format!("invalid sandbox command {input:?}"),
+        );
+    }
+}
+
+#[test]
+fn policy_grants_only_available_programs_from_a_cross_platform_declaration() {
+    let table = PowerTable {
+        exec: strings(&[
+            r"C:\Program Files (x86)\Git\bin\bash.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
+            "bash",
+            "dirname",
+            "where",
+        ]),
+        ..PowerTable::default()
+    };
+    for os in [Os::Linux, Os::Macos] {
+        let resolve = |table: &PowerTable| {
+            Policy::resolve_for_os(table, "runner", &context(), &FakeResolver, vec![], os)
+        };
+        let mut expected = resolve(&PowerTable::default()).unwrap();
+        expected.exec = ["/bin/bash", "/opt/runner/bin/runner", "/usr/bin/dirname"]
+            .map(PathBuf::from)
+            .into();
+        if os == Os::Macos {
+            expected.exec.insert(1, "/bin/sh".into());
+        }
+        assert_eq!(resolve(&table).unwrap(), expected);
+
+        let foreign = PowerTable {
+            exec: strings(&["C:/Program Files/Git/bin/bash.exe"]),
+            ..PowerTable::default()
+        };
+        assert_eq!(
+            resolve(&foreign).unwrap(),
+            resolve(&PowerTable::default()).unwrap()
+        );
+        for input in [
+            r"C:\bin\..\bash.exe",
+            "C:/bin/\0bash.exe",
+            r"relative/path\bash.exe",
+        ] {
+            let table = PowerTable {
+                exec: strings(&[input]),
+                ..PowerTable::default()
+            };
+            assert_eq!(
+                resolve(&table).unwrap_err().to_string(),
+                format!("invalid sandbox path {input:?}"),
+            );
+        }
+    }
+
+    let missing_shell = PowerTable {
+        exec: strings(&["/bin/bash"]),
+        ..PowerTable::default()
+    };
+    let resolve = |table: &PowerTable| {
+        Policy::resolve_for_os(
+            table,
+            "runner",
+            &context(),
+            &FakeResolver,
+            vec![],
+            Os::Macos,
+        )
+    };
+    assert_eq!(
+        resolve(&missing_shell).unwrap(),
+        resolve(&PowerTable::default()).unwrap()
     );
 }
 

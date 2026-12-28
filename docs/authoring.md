@@ -197,6 +197,8 @@ list. These values can contain secrets.
 A `net` entry has no spaces. A filesystem entry is a rooted path without `..`.
 
 Use `exec` to name a program. Keep command lines and arguments out of the entry.
+On macOS and Linux, a missing program or Windows-style path in this list grants
+no access. The part's own program must still be available at launch.
 A bare name such as `git` has no spaces. Ordinary spaces are allowed in rooted
 paths such as `C:\Program Files\Git\bin\git.exe`. The path must begin with `/`,
 `~/`, `./`, `.\`, a drive letter followed by `:\` or `:/`, or `\\`. Use single
