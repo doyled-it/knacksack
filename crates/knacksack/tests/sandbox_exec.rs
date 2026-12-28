@@ -182,6 +182,26 @@ mod macos {
     }
 
     #[test]
+    fn unavailable_declared_programs_do_not_prevent_launch() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let table = PowerTable {
+            exec: vec![
+                r"C:\Program Files\Git\bin\bash.exe".into(),
+                "knacksack-test-missing-program".into(),
+            ],
+            ..PowerTable::default()
+        };
+        fixture
+            .shell("printf ready", &table)
+            .assert()
+            .success()
+            .stdout("ready")
+            .stderr("");
+    }
+
+    #[test]
     fn working_directory_can_report_its_path_without_reading_files() {
         let Some(fixture) = Fixture::new() else {
             return;

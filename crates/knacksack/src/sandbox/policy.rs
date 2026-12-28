@@ -205,6 +205,9 @@ impl Policy {
         let home = lexical_path(&ctx.home);
         let canonical_home = resolve_path(home.clone(), resolver)?;
         let original_path = original_command_path(original_program, ctx)?;
+        let is_system_shell =
+            |program: &str| matches!(program, "sh" | "bash" | "/bin/sh" | "/bin/bash");
+        let mut needs_shell_variants = is_system_shell(original_program);
         let mut exec = vec![resolve_program(
             original_program,
             original_path,
@@ -212,11 +215,34 @@ impl Policy {
             resolver,
         )?];
         for program in &table.exec {
-            let path = program
-                .contains('/')
-                .then(|| expand_path(program, &ctx.home, &ctx.cwd))
-                .transpose()?;
-            exec.push(resolve_program(program, path, ctx, resolver)?);
+            let drive_path = matches!(program.as_bytes(), [drive, b':', b'/' | b'\\', ..]
+                if drive.is_ascii_alphabetic());
+            if matches!(os, Os::Macos | Os::Linux) && (drive_path || program.contains('\\')) {
+                if program.contains('\0') || program.split(['/', '\\']).any(|part| part == "..") {
+                    return Err(PolicyError::InvalidPath(program.to_owned()));
+                }
+                if program.contains('/')
+                    && !drive_path
+                    && !program.starts_with('\\')
+                    && !program.starts_with(".\\")
+                {
+                    expand_path(program, &ctx.home, &ctx.cwd)?;
+                }
+                continue;
+            }
+            let path = if program.contains('/') {
+                Some(expand_path(program, &ctx.home, &ctx.cwd)?)
+            } else {
+                original_command_path(program, ctx)?
+            };
+            match resolve_program(program, path, ctx, resolver) {
+                Ok(path) => {
+                    exec.push(path);
+                    needs_shell_variants |= is_system_shell(program);
+                }
+                Err(PolicyError::MissingExecutable(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         for path in extra_exec {
             validate_rooted_path(&path)?;
@@ -261,9 +287,7 @@ impl Policy {
                 read.extend(tools.read);
                 read_files.extend(tools.read_files);
             }
-            if std::iter::once(original_program)
-                .chain(table.exec.iter().map(String::as_str))
-                .any(|program| matches!(program, "sh" | "bash" | "/bin/sh" | "/bin/bash"))
+            if needs_shell_variants
                 || exec
                     .iter()
                     .any(|path| path == Path::new("/bin/sh") || path == Path::new("/bin/bash"))
