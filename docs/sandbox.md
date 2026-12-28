@@ -71,7 +71,9 @@ Run `ks sync` to regenerate them.
 
 The launcher resolves declared paths and executable names at launch. A leading
 `~` uses the agent's home and `./` uses the working directory. Symlinks resolve
-to their targets. Programs run with the filtered environment and a private
+to their targets. On macOS and Linux, missing programs and Windows-style paths
+in the declared `exec` list grant no access. The requested program must exist.
+Programs run with the filtered environment and a private
 per-part `TMPDIR`. Before starting the requested program, launch failures
 normally return 126, or 2 when the wrapper passes `--blocking`. After execution
 the status comes from the program or the system sandbox launcher.
