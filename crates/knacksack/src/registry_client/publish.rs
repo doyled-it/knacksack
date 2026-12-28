@@ -1,112 +1,3 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::registry_client::{
-        GetRequest, Response, TransportError, test_support::FakeTransport,
-    };
-
-    #[test]
-    fn service_error_kinds_each_name_a_next_step() {
-        for kind in [
-            "admin_required",
-            "invalid_credentials",
-            "unknown_package",
-            "unknown_version",
-            "version_already_published",
-            "repo_identity_mismatch",
-            "name_unavailable",
-            "commit_unreachable",
-            "invalid_text",
-            "package_file_too_large",
-        ] {
-            let error = service_error(Some(kind), 403);
-            assert_eq!(error.help.len(), 1, "{kind}");
-            assert!(error.causes.is_empty(), "{kind}");
-        }
-        let unknown = service_error(Some("something_new"), 418);
-        assert_eq!(unknown.causes, ["HTTP 418, error kind something_new"]);
-        assert_eq!(service_error(None, 500).causes, ["HTTP 500"]);
-    }
-
-    #[test]
-    fn mutation_responses_do_not_expose_the_credentials_even_when_reflected() {
-        let base = "https://registry.example";
-        let token = "credential-canary";
-        let result = |status, body: Value| {
-            let transport = FakeTransport {
-                get: |_: GetRequest<'_>| -> Result<Response, TransportError> {
-                    panic!("unexpected GET")
-                },
-                post: |req: PostRequest<'_>| {
-                    assert_eq!(req.url, "https://registry.example/v1/publish");
-                    assert_eq!(req.authorization, Some("Bearer credential-canary"));
-                    assert_eq!(req.credential_origin, Some(base));
-                    Ok(Response::Body {
-                        status,
-                        bytes: body.to_string().into_bytes(),
-                        etag: None,
-                    })
-                },
-            };
-            submit(
-                &transport,
-                base,
-                Action::Publish,
-                &json!({"repo":"team/example"}),
-                &Proof::oidc(token.into(), "runtime-canary".into()),
-            )
-        };
-        let outcome = result(201, json!({"status":"published","key":"team/example","version":"1.0.0","flags":[token,"visible"]})).unwrap();
-        assert_eq!(outcome.fields["flags"], json!(["[redacted]", "visible"]));
-        let outcome = result(
-            202,
-            json!({"status":"held","id":token,"release_at":"2026-12-11T12:00:00Z"}),
-        )
-        .unwrap();
-        assert_eq!(outcome.fields["id"], "[redacted]");
-        let error = result(
-            403,
-            json!({"status":"error","error":{"kind":"workflow_mismatch","message":token}}),
-        )
-        .err()
-        .unwrap();
-        assert!(error.help[0].contains("workflow"));
-        assert!(!format!("{error:?}").contains(token));
-    }
-
-    #[test]
-    fn a_device_token_goes_to_the_registry_origin_as_a_github_token() {
-        let base = "https://registry.example";
-        let transport = FakeTransport {
-            get: |_: GetRequest<'_>| -> Result<Response, TransportError> {
-                panic!("unexpected GET")
-            },
-            post: |req: PostRequest<'_>| {
-                assert_eq!(req.url, "https://registry.example/v1/yank");
-                assert_eq!(req.authorization, None);
-                assert_eq!(req.github_token, Some("device-canary"));
-                assert_eq!(req.credential_origin, Some(base));
-                Ok(Response::Body {
-                    status: 200,
-                    bytes: json!({"status":"ok"}).to_string().into_bytes(),
-                    etag: None,
-                })
-            },
-        };
-        let proof = Proof::Device {
-            token: "device-canary".into(),
-            device_code: "code-canary".into(),
-        };
-        submit(
-            &transport,
-            base,
-            Action::Yank,
-            &json!({"key":"team/example"}),
-            &proof,
-        )
-        .unwrap();
-    }
-}
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -493,4 +384,114 @@ fn service_error(kind: Option<&str>, status: u16) -> Diagnostic {
 
 fn failure(headline: &str) -> Diagnostic {
     Diagnostic::new(headline, ExitCode::Failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry_client::{
+        GetRequest, Response, TransportError, test_support::FakeTransport,
+    };
+
+    #[test]
+    fn service_error_kinds_each_name_a_next_step() {
+        for kind in [
+            "admin_required",
+            "invalid_credentials",
+            "unknown_package",
+            "unknown_version",
+            "version_already_published",
+            "repo_identity_mismatch",
+            "name_unavailable",
+            "commit_unreachable",
+            "invalid_text",
+            "package_file_too_large",
+        ] {
+            let error = service_error(Some(kind), 403);
+            assert_eq!(error.help.len(), 1, "{kind}");
+            assert!(error.causes.is_empty(), "{kind}");
+        }
+        let unknown = service_error(Some("something_new"), 418);
+        assert_eq!(unknown.causes, ["HTTP 418, error kind something_new"]);
+        assert_eq!(service_error(None, 500).causes, ["HTTP 500"]);
+    }
+
+    #[test]
+    fn mutation_responses_do_not_expose_the_credentials_even_when_reflected() {
+        let base = "https://registry.example";
+        let token = "credential-canary";
+        let result = |status, body: Value| {
+            let transport = FakeTransport {
+                get: |_: GetRequest<'_>| -> Result<Response, TransportError> {
+                    panic!("unexpected GET")
+                },
+                post: |req: PostRequest<'_>| {
+                    assert_eq!(req.url, "https://registry.example/v1/publish");
+                    assert_eq!(req.authorization, Some("Bearer credential-canary"));
+                    assert_eq!(req.credential_origin, Some(base));
+                    Ok(Response::Body {
+                        status,
+                        bytes: body.to_string().into_bytes(),
+                        etag: None,
+                    })
+                },
+            };
+            submit(
+                &transport,
+                base,
+                Action::Publish,
+                &json!({"repo":"team/example"}),
+                &Proof::oidc(token.into(), "runtime-canary".into()),
+            )
+        };
+        let outcome = result(201, json!({"status":"published","key":"team/example","version":"1.0.0","flags":[token,"visible"]})).unwrap();
+        assert_eq!(outcome.fields["flags"], json!(["[redacted]", "visible"]));
+        let outcome = result(
+            202,
+            json!({"status":"held","id":token,"release_at":"2026-12-11T12:00:00Z"}),
+        )
+        .unwrap();
+        assert_eq!(outcome.fields["id"], "[redacted]");
+        let error = result(
+            403,
+            json!({"status":"error","error":{"kind":"workflow_mismatch","message":token}}),
+        )
+        .err()
+        .unwrap();
+        assert!(error.help[0].contains("workflow"));
+        assert!(!format!("{error:?}").contains(token));
+    }
+
+    #[test]
+    fn a_device_token_goes_to_the_registry_origin_as_a_github_token() {
+        let base = "https://registry.example";
+        let transport = FakeTransport {
+            get: |_: GetRequest<'_>| -> Result<Response, TransportError> {
+                panic!("unexpected GET")
+            },
+            post: |req: PostRequest<'_>| {
+                assert_eq!(req.url, "https://registry.example/v1/yank");
+                assert_eq!(req.authorization, None);
+                assert_eq!(req.github_token, Some("device-canary"));
+                assert_eq!(req.credential_origin, Some(base));
+                Ok(Response::Body {
+                    status: 200,
+                    bytes: json!({"status":"ok"}).to_string().into_bytes(),
+                    etag: None,
+                })
+            },
+        };
+        let proof = Proof::Device {
+            token: "device-canary".into(),
+            device_code: "code-canary".into(),
+        };
+        submit(
+            &transport,
+            base,
+            Action::Yank,
+            &json!({"key":"team/example"}),
+            &proof,
+        )
+        .unwrap();
+    }
 }
