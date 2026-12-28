@@ -22,25 +22,6 @@ use binding::{Binding, Bindings, Target};
 use calls::Action;
 use lexer::{Kind, Token};
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn megabyte_bundle_uses_a_linear_number_of_steps() {
-        let row = "const cp = require('child_process'); const fs = require('fs'); const s = `outer${`inner${1 / 2}`}`;";
-        let mut source = row.repeat(1024 * 1024 / row.len() + 1);
-        source.push_str("fs.writeFileSync('last', 'complete');");
-        let bytes = source.len();
-        let mut budget = Budget::default();
-        let got = read_js(&source, "bundle.mjs", 1, &mut budget);
-        assert_eq!(got.findings.writes[0].name, "last");
-        assert!(got.findings.unfollowed.is_empty());
-        assert!(budget.spend(63 * bytes).is_ok());
-        assert!(budget.spend(bytes).is_err());
-    }
-}
-
 /// Read one JavaScript or TypeScript input with the shared step and input budget.
 pub fn read_js(text: &str, file: &str, line: usize, budget: &mut Budget) -> ReadOutput {
     if budget.add_input(text.len()).is_err() {
@@ -761,5 +742,24 @@ impl<'a> Reader<'a, '_> {
             line,
             kind,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn megabyte_bundle_uses_a_linear_number_of_steps() {
+        let row = "const cp = require('child_process'); const fs = require('fs'); const s = `outer${`inner${1 / 2}`}`;";
+        let mut source = row.repeat(1024 * 1024 / row.len() + 1);
+        source.push_str("fs.writeFileSync('last', 'complete');");
+        let bytes = source.len();
+        let mut budget = Budget::default();
+        let got = read_js(&source, "bundle.mjs", 1, &mut budget);
+        assert_eq!(got.findings.writes[0].name, "last");
+        assert!(got.findings.unfollowed.is_empty());
+        assert!(budget.spend(63 * bytes).is_ok());
+        assert!(budget.spend(bytes).is_err());
     }
 }
