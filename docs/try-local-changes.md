@@ -39,7 +39,14 @@ Test your plugin in both agents. Start in the project that uses it, with the mar
 
    - **Stale catalogs.** [Rebuild them](authoring.md#build-the-marketplace-catalogs), then check again.
 
-5. Replace the folder path with the [Git URL](manifest.md#marketplaces), then sync from the project:
+5. Replace the folder entry with the [Git repository URL](manifest.md#marketplaces):
+
+   ```toml
+   [marketplaces]
+   work = "https://example.org/team/skills.git"
+   ```
+
+6. Sync from the project:
 
    ```console
    $ ks sync
@@ -54,7 +61,7 @@ Test your plugin in both agents. Start in the project that uses it, with the mar
 | Problem | Action |
 | --- | --- |
 | Missing checkout | Clone to `../skills` or remove the entry from the manifest named in the error. |
-| Git-ignored files | Folder installs include ignored files inside plugins. Sync warns once per marketplace. Use `-v` for up to 20 paths. Move files such as `.env` outside the plugin. |
+| Git-ignored files | Folder installs include ignored files inside plugins. Sync warns once per marketplace when it installs them. Use `-v` for up to 20 paths. Move files such as `.env` outside the plugin. |
 | Git-ignored file scan fails | The sync warning includes a bounded, sanitized excerpt of Git stderr when available, with credentials redacted. |
 | Stale lock on another machine | Match the original catalog and files, or accept changes with `ks lock`. |
 | Release refuses local dependencies | Replace the local marketplace or out-of-package path with Git, or remove the dependency. |
