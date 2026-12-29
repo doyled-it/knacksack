@@ -4066,7 +4066,7 @@ fn codex_only_add_does_not_review_claude_parts() {
 fn why_and_verbose_review_preserve_backticks_in_hook_arguments() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let payload = "echo `printf fixture`";
+    let payload = r"echo `pri\u001bntf fixture`";
     review_fixture(
         root,
         &[(
@@ -4093,7 +4093,7 @@ fn why_and_verbose_review_preserve_backticks_in_hook_arguments() {
             "--color",
             "never",
         ])
-        .env("COLUMNS", "100")
+        .env("COLUMNS", "48")
         .assert()
         .success();
     let text = String::from_utf8_lossy(&preview.get_output().stdout);
@@ -4101,6 +4101,55 @@ fn why_and_verbose_review_preserve_backticks_in_hook_arguments() {
         .split_once("Details (-v)")
         .unwrap_or_else(|| panic!("{text}"));
     assert!(details.contains(payload), "{details}");
+}
+
+#[test]
+fn why_and_verbose_review_show_escaped_hook_argument_newlines() {
+    let payload = r"echo ok # note\nrm -rf ~/x";
+    for handler in ["command", "custom"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let program = "fixture-shell-with-a-long-name-for-testing-detail-wrapping";
+        let hooks = serde_json::json!({"hooks":{"Stop":[{"hooks":[{
+            "type": handler,
+            "command": program,
+            "args": ["-c", "echo ok # note\nrm -rf ~/x"],
+        }]}]}})
+        .to_string();
+        review_fixture(root, &[("hooks/hooks.json", &hooks, "", "")]);
+        command(root).arg("lock").assert().success();
+        command(root)
+            .args(["why", "demo", "--color", "never"])
+            .assert()
+            .success()
+            .stdout(contains(payload));
+
+        let preview = command(root)
+            .args([
+                "sync",
+                "--dry-run",
+                "--agent",
+                "claude",
+                "--trust",
+                "-v",
+                "--color",
+                "never",
+            ])
+            .env("COLUMNS", "100")
+            .assert()
+            .success();
+        let text = String::from_utf8_lossy(&preview.get_output().stdout);
+        let (_, details) = text
+            .split_once("Details (-v)")
+            .unwrap_or_else(|| panic!("{text}"));
+        let details = details.split("\n\n").next().unwrap();
+        assert!(details.contains(payload), "{handler}: {details}");
+        assert!(details.contains(program), "{handler}: {details}");
+        assert!(
+            details.lines().all(|line| line.len() <= 100),
+            "{handler}: {details}"
+        );
+    }
 }
 
 #[test]

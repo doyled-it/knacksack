@@ -334,7 +334,7 @@ fn hook_action(hook: &JsonObject) -> String {
             if let Some(mut description) = unknown_hook_description(handler, hook) {
                 if let Some(args) = hook.get("args").and_then(Value::as_array) {
                     description
-                        .push_str(&format!(" Arguments `{}`.", displayed_hook_arguments(args)));
+                        .push_str(&format!(" Arguments {}.", displayed_hook_arguments(args)));
                 }
                 return description;
             }
@@ -358,7 +358,7 @@ fn hook_action(hook: &JsonObject) -> String {
     let args = hook.get("args").and_then(Value::as_array);
     if let Some(args) = args {
         action.push_str(&format!(
-            " with arguments `{}`",
+            " with arguments {}",
             displayed_hook_arguments(args)
         ));
     }
@@ -373,16 +373,11 @@ fn hook_action(hook: &JsonObject) -> String {
 }
 
 fn displayed_hook_arguments(args: &[Value]) -> String {
-    use crate::output::sanitize::text;
+    use crate::output::{sanitize::text, width::inline_literal};
 
-    let args = args
-        .iter()
-        .map(|arg| match arg {
-            Value::String(value) => Value::String(text(value).into_owned()),
-            value => value.clone(),
-        })
-        .collect();
-    text(&Value::Array(args).to_string()).into_owned()
+    // JSON escapes line breaks and controls without flattening the argument.
+    let encoded = serde_json::to_string(args).expect("loader arguments are JSON values");
+    inline_literal(&text(&encoded))
 }
 
 pub(crate) fn unknown_hook_type(handler: &str) -> bool {
@@ -393,7 +388,7 @@ pub(crate) fn unknown_hook_type(handler: &str) -> bool {
 }
 
 fn unknown_hook_description(handler: &str, hook: &JsonObject) -> Option<String> {
-    use crate::output::{sanitize, sync::review_field};
+    use crate::output::{sanitize, sync::review_field, width::inline_literal};
 
     if !unknown_hook_type(handler) {
         return None;
@@ -401,8 +396,8 @@ fn unknown_hook_description(handler: &str, hook: &JsonObject) -> Option<String> 
     let handler = review_field(handler);
     Some(match hook_command(hook) {
         Some(command) => format!(
-            "Unknown hook type `{handler}`. The definition lists command `{}`.",
-            sanitize::text(command)
+            "Unknown hook type `{handler}`. The definition lists command {}.",
+            inline_literal(&sanitize::text(command))
         ),
         None => format!("Unknown hook type `{handler}`. The definition has no command."),
     })

@@ -38,7 +38,7 @@ use crate::{
         script::{self, Launch},
         sync::{PickRow, part_label, review_field},
         theme::Theme,
-        width::wrap,
+        width::{wrap, wrap_literals},
     },
     sandbox::{
         capability::Capability as SandboxCapability,
@@ -1867,11 +1867,16 @@ impl HookPreview {
 fn write_hook_details(out: &mut impl Write, theme: &Theme, row: &[&Needed]) -> io::Result<()> {
     let mut shells = Vec::<(&str, Vec<(&str, String, bool)>)>::new();
     for part in row {
-        if let Launch::Script {
-            args,
-            errors_ignored,
-            ..
-        } = script::parse(&part.command)
+        let verbatim = part
+            .hook_launch
+            .iter()
+            .any(|launch| matches!(launch, HookLaunch::Exec(_) | HookLaunch::Unknown { .. }));
+        if !verbatim
+            && let Launch::Script {
+                args,
+                errors_ignored,
+                ..
+            } = script::parse(&part.command)
         {
             let shell = part.command.split_whitespace().next().unwrap_or("sh");
             let args = args.join(" ");
@@ -1894,12 +1899,10 @@ fn write_hook_details(out: &mut impl Write, theme: &Theme, row: &[&Needed]) -> i
                 review_field(&part.command)
             };
             let style = AnsiColor::Green.on_default();
-            if part
-                .hook_launch
-                .iter()
-                .any(|launch| matches!(launch, HookLaunch::Exec(_) | HookLaunch::Unknown { .. }))
-            {
-                writeln!(out, "      {}", theme.paint(style, &detail))?;
+            if verbatim {
+                for line in wrap_literals(&detail, theme.width, "      ", "        ") {
+                    writeln!(out, "{}", theme.paint(style, &line))?;
+                }
             } else {
                 write_wrapped(out, theme, style, &detail, "      ", "        ")?;
             }
