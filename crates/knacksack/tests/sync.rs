@@ -3583,6 +3583,50 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
 
 #[cfg(unix)]
 #[test]
+fn restore_cache_uses_the_global_lock_and_reports_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = GitProject::new(&root);
+    let repo = project.repo("demo");
+    fs::write(repo.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    project.commit(&repo, "global skill", Some("v1.0.0"));
+    fs::create_dir(root.join("config")).unwrap();
+    let manifest = "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n";
+    fs::write(root.join("config/ks.toml"), manifest).unwrap();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    project.command().args(["lock", "-g"]).assert().success();
+    let lock_path = root.join("config/ks.lock");
+    let lock = fs::read(&lock_path).unwrap();
+    project
+        .command()
+        .args(["cache", "clean"])
+        .assert()
+        .success();
+
+    for restored in [1, 0] {
+        let output = project
+            .command()
+            .args(["lock", "-g", "--restore-cache", "--json"])
+            .assert()
+            .success()
+            .stderr("");
+        let json: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["restored"], restored);
+        assert_eq!(json["warnings"], serde_json::json!([]));
+    }
+    command(&root)
+        .args(["why", "-g", "demo"])
+        .assert()
+        .success()
+        .stdout(contains("demo (direct requirement in ks.toml)"))
+        .stderr("");
+    assert_eq!(fs::read(lock_path).unwrap(), lock);
+    assert!(!root.join("ks.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn outdated_names_its_retry_when_cache_clean_interrupts_a_marketplace_read() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

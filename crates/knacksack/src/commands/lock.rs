@@ -99,7 +99,7 @@ pub(super) fn run(globals: &Globals, skip_registry_check: bool, restore_cache: b
         skip: skip_registry_check,
     };
     if restore_cache {
-        let result = restore_locked_trees(globals, &paths, &recheck);
+        let result = restore_locked_trees(globals, &paths, &StoreEnv::from_process(), &recheck);
         crate::progress::end();
         return match result {
             Ok((restored, warnings)) => {
@@ -141,10 +141,11 @@ pub(super) fn run(globals: &Globals, skip_registry_check: bool, restore_cache: b
 fn restore_locked_trees(
     globals: &Globals,
     paths: &ScopePaths,
+    store_env: &StoreEnv,
     recheck: &dyn Recheck,
 ) -> Result<(usize, Vec<Diagnostic>), Diagnostic> {
     let (manifest, lock) = super::scope::read_graph_at(globals, paths, "lock")?;
-    let cache = cache_dir(&StoreEnv::from_process())?;
+    let cache = cache_dir(store_env)?;
     let store = Store::open(&cache)?;
     let missing: Vec<_> = lock
         .packages
@@ -909,6 +910,72 @@ mod tests {
             ExitCode::Failure
         );
         assert_eq!(fs::read_to_string(lock).unwrap(), bytes);
+    }
+
+    #[test]
+    fn restore_cache_checks_the_signed_registry_before_fetching() {
+        use crate::registry_client::client_tests::signed_provider;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let key: PackageKey = "team/alpha".parse().unwrap();
+        let text = include_str!("../../tests/fixtures/registry/good.jsonl");
+        let package = PackageFile::parse(&key, text).unwrap();
+        let version = "1.1.0".parse().unwrap();
+        let record = &package.version(&version).unwrap().record;
+        let lock = Lock::new(vec![LockedPackage {
+            name: "alpha".into(),
+            version: Some(version),
+            source: record.source.clone(),
+            via: Some("registry:team/alpha".into()),
+            commit: Some(record.commit.clone()),
+            checksum: record.checksum.clone(),
+            dependencies: Vec::new(),
+            without: Vec::new(),
+            agents: Vec::new(),
+            approvals: Vec::new(),
+            agent_trust: BTreeMap::new(),
+        }])
+        .write()
+        .unwrap();
+        let paths = ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        };
+        fs::write(
+            &paths.manifest,
+            "[dependencies]\nalpha = { registry = 'team/alpha' }\n",
+        )
+        .unwrap();
+        fs::write(&paths.lock, &lock).unwrap();
+        let cache = root.join("cache");
+        let env = StoreEnv {
+            knacksack_cache_dir: Some(cache.clone()),
+            ..StoreEnv::default()
+        };
+        let globals = Globals {
+            quiet: true,
+            verbose: 0,
+            json: false,
+            locked: false,
+            global: false,
+            no_sandbox: false,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        let provider = signed_provider(
+            &root.join("registry"),
+            vec![("v1/p/team/alpha.jsonl".into(), text.as_bytes().to_vec())],
+        );
+        let check = RegistryCheck {
+            provider: &*provider,
+            command: "ks lock --restore-cache",
+            skip: false,
+        };
+        let failure = restore_locked_trees(&globals, &paths, &env, &check).unwrap_err();
+        assert!(failure.headline.contains("malware"), "{failure:?}");
+        assert!(!cache.join("git").exists());
+        assert!(!Store::open(cache).unwrap().contains(&record.checksum));
+        assert_eq!(fs::read_to_string(&paths.lock).unwrap(), lock);
     }
 
     #[test]
