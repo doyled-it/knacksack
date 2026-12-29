@@ -38,6 +38,7 @@ if (docsSearch) {
     // mdBook lazily loads the search index when it opens the search panel.
     const panel = document.getElementById('mdbook-search-wrapper');
     const toggle = document.getElementById('mdbook-search-toggle');
+    const clear = document.getElementById('docs-search-clear');
     function openSearch() {
         if (panel.classList.contains('hidden')) {
             const scrollTop = window.scrollY;
@@ -49,6 +50,12 @@ if (docsSearch) {
     }
     docsSearch.addEventListener('focus', openSearch);
     docsSearch.addEventListener('input', openSearch);
+    clear.addEventListener('click', () => {
+        docsSearch.focus();
+        docsSearch.value = '';
+        // mdBook refreshes results and the URL on keyup.
+        docsSearch.dispatchEvent(new KeyboardEvent('keyup'));
+    });
     panel.addEventListener('focusout', event => {
         if (!panel.contains(event.relatedTarget) && !panel.classList.contains('hidden')) {
             toggle.click();
@@ -146,10 +153,17 @@ function addPageContents(main) {
                 ? hashIndex : headings.length - 1;
         }
         const next = links[index];
-        if (next === active) return;
-        active?.removeAttribute('aria-current');
-        next?.setAttribute('aria-current', 'location');
-        active = next;
+        if (next !== active) {
+            active?.removeAttribute('aria-current');
+            next?.setAttribute('aria-current', 'location');
+            active = next;
+        }
+        if (wide.matches && active) {
+            const rail = toc.getBoundingClientRect();
+            const link = active.getBoundingClientRect();
+            if (link.top < rail.top) toc.scrollTop += link.top - rail.top;
+            else if (link.bottom > rail.bottom) toc.scrollTop += link.bottom - rail.bottom;
+        }
     };
     const queueUpdate = () => {
         if (pending) return;
@@ -169,14 +183,20 @@ function formatConsole(code) {
     const commands = [];
     const fragment = document.createDocumentFragment();
     const lines = code.textContent.split('\n');
+    let continued = false;
     for (const [index, line] of lines.entries()) {
         const span = document.createElement('span');
-        if (line.startsWith('$ ')) {
-            const command = line.slice(2);
-            commands.push(command);
+        const hasPrompt = !continued && line.startsWith('$ ');
+        if (hasPrompt) {
             span.className = 'console-prompt';
             span.textContent = '$ ';
             fragment.append(span);
+        }
+        if (hasPrompt || continued) {
+            const command = hasPrompt ? line.slice(2) : line;
+            commands.push(command);
+            const trailingBackslashes = command.match(/\\+$/)?.[0].length ?? 0;
+            continued = trailingBackslashes % 2 === 1;
             const highlighted = document.createElement('span');
             highlighted.innerHTML = hljs.highlight('bash', command, true).value;
             fragment.append(highlighted);

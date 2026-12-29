@@ -61,6 +61,7 @@ CONTRAST_PAIRS = [
     ("--links", "--quote-bg", 4.5),
     ("--sidebar-fg", "--sidebar-bg", 4.5),
     ("--sidebar-active", "--sidebar-bg", 4.5),
+    ("--sidebar-active", "--selection-bg", 4.5),
     ("--inline-code-color", "--inline-code-bg", 4.5),
     ("--header-fg", "--header-bg", 4.5),
     ("--button-fg", "--action", 4.5),
@@ -69,6 +70,7 @@ CONTRAST_PAIRS = [
     ("--links", "--search-mark-bg", 4.5),
     ("--links", "--searchresults-li-bg", 4.5),
     ("--searchbar-fg", "--searchbar-bg", 4.5),
+    ("--action", "--searchbar-bg", 3.0),
     ("--searchbar-border-color", "--searchbar-bg", 3.0),
     ("--searchbar-border-color", "--header-bg", 3.0),
     ("--searchresults-header-fg", "--bg", 4.5),
@@ -146,6 +148,15 @@ async function run() {
           if (sidebar.checked !== visible) sidebar.click();
           const top = header.getBoundingClientRect().top;
           if (top !== 0) out.push({w, page, top, what: 'header with sidebar ' + (visible ? 'visible' : 'hidden')});
+        }
+      }
+      if (w === 1440 && page === 'docs/commands.html') {
+        f.contentWindow.location.hash = 'ks-completions';
+        await sleep(300);
+        const headerBottom = header?.getBoundingClientRect().bottom ?? 0;
+        const rail = d.querySelector('.page-contents')?.getBoundingClientRect();
+        if (!rail || rail.top < headerBottom || rail.bottom > f.clientHeight || rail.height === 0) {
+          out.push({w, page, what: 'contents rail does not fit below the header at ks completions'});
         }
       }
       f.remove();
@@ -248,15 +259,15 @@ def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_b
     if not match:
         raise DocsError("the browser layout check produced no result")
     found = json.loads(html.unescape(match.group(1)))
-    return [
-        f"{item['page']} at {item['w']}px: {item['what']} "
-        + (
-            f"starts at {item['top']}px instead of 0px"
-            if "top" in item
-            else f"scrolls sideways ({item['scroll']}px of content in {item['client']}px)"
-        )
-        for item in found
-    ]
+    problems = []
+    for item in found:
+        message = f"{item['page']} at {item['w']}px: {item['what']}"
+        if "top" in item:
+            message += f" starts at {item['top']}px instead of 0px"
+        elif "scroll" in item:
+            message += f" scrolls sideways ({item['scroll']}px of content in {item['client']}px)"
+        problems.append(message)
+    return problems
 
 
 # ---------------------------------------------------------------- staging

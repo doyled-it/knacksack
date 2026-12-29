@@ -277,6 +277,7 @@ class ContrastTests(unittest.TestCase):
                 ("--code-focus", "--code-bg", 3.0),
                 ("--button-fg", "--action", 4.5),
                 ("--sidebar-non-existant", "--sidebar-bg", 4.5),
+                ("--sidebar-active", "--selection-bg", 4.5),
                 ("--links", "--quote-bg", 4.5),
             }.issubset(docs_site.CONTRAST_PAIRS)
         )

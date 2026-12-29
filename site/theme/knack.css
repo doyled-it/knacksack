@@ -407,6 +407,45 @@ html {
     opacity: 1;
 }
 
+#mdbook-searchbar::-webkit-search-cancel-button {
+    appearance: none;
+}
+
+#docs-search-clear {
+    position: absolute;
+    inset-block-start: 5px;
+    inset-inline-end: 5px;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--action);
+    cursor: pointer;
+}
+
+#docs-search-clear:hover {
+    background: var(--selection-bg);
+}
+
+#docs-search-clear:focus {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+}
+
+#docs-search-clear svg {
+    display: block;
+    margin: 0;
+}
+
+#mdbook-searchbar:placeholder-shown ~ #docs-search-clear,
+#mdbook-searchbar:not(:placeholder-shown) ~ kbd {
+    display: none;
+}
+
 .site-search kbd {
     position: absolute;
     pointer-events: none;
@@ -745,6 +784,10 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
 }
 
 @media (min-width: 1100px) {
+    #mdbook-content {
+        overflow: visible;
+    }
+
     #mdbook-content main.has-page-contents {
         display: grid;
         grid-template-columns: minmax(0, 760px) minmax(160px, 220px);
@@ -770,7 +813,7 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
         align-self: start;
         min-width: 0;
         max-height: calc(100dvh - var(--menu-bar-height) - 40px);
-        overflow: auto;
+        overflow-y: auto;
         border: 0;
         border-inline-start: 1px solid var(--table-border-color);
         padding: 0 0 0 12px;

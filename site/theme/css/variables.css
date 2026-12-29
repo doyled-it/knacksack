@@ -54,7 +54,6 @@
     --searchresults-header-fg: var(--fg-muted);
     --searchresults-border-color: var(--divider);
     --searchresults-li-bg: var(--selection-bg);
-    --search-mark-bg: var(--selection-bg);
 
     --footnote-highlight: var(--action);
 
@@ -75,12 +74,14 @@
 
 .light, html:not(.js) {
     --color-scheme: light;
+    --search-mark-bg: #f7dda0;
     --table-alternate-bg: #eef0e7;
     --overlay-bg: rgba(39, 40, 25, 0.25);
 }
 
 .coal {
     --color-scheme: dark;
+    --search-mark-bg: #4b3a1b;
     --table-alternate-bg: #1c1e15;
     --overlay-bg: rgba(13, 14, 8, 0.55);
 }
