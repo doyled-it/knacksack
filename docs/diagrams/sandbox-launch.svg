@@ -45,7 +45,7 @@
       <text x="266" y="383">on Linux 6.7+</text>
       <text x="266" y="402" font-weight="700">Declared hosts</text>
       <text x="266" y="420">TCP unrestricted</text>
-      <text x="266" y="442">UDP stays available</text>
+      <text x="266" y="442">UDP always open</text>
       <text x="180" y="505">Windows runs commands without this sandbox</text>
     </g>
   </g>
