@@ -671,18 +671,18 @@ mod tests {
         let old = locked("1.0.0", "fs.write=['~/.cache/x']", &store);
         let new = locked("1.1.0", "net=['example.org']", &preview);
         assert_eq!(
-            approvals(
+            approvals_for_agents(
                 &old,
                 &new,
                 false,
                 Some(&mut Trees::new(&store, &preview)),
-                &[]
+                &[],
+                &BTreeMap::new(),
             ),
             [
                 "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
                 "  the publisher no longer says it writes `~/.cache/x`",
                 "  the publisher now also says it connects to `example.org`",
-                &format!("  {}", crate::output::powers::DECLARED_NOTE),
             ]
         );
         std::fs::remove_dir_all(store.tree_path(&old.packages[0].checksum)).unwrap();

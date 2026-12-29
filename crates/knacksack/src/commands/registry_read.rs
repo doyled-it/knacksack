@@ -650,7 +650,6 @@ fn yank_name(kind: YankKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::powers::DECLARED_NOTE;
     use crate::registry_client::client_tests::signed_client;
 
     #[test]
@@ -854,10 +853,12 @@ mod tests {
         assert!(human.contains("Commit: aaaaaaa\n"));
         // The newest resolvable version (1.0.0) shows its declared powers. The yanked
         // 1.1.0 shows its executable line only.
-        let statement = format!(
-            "The publisher says it only reads `~/.config/team`, connects to `api.example.com` and runs `git`. {DECLARED_NOTE}"
+        let statement = concat!(
+            "The publisher says it only reads `~/.config/team`, connects to `api.example.com` and runs `git`. ",
+            "This is the publisher's ",
+            "claim."
         );
-        assert_eq!(human.matches(&statement).count(), 1);
+        assert_eq!(human.matches(statement).count(), 1);
         assert!(human.contains(&format!("    hook: setup\n      {statement}\n")));
         assert!(!human.contains("Declared entries:"));
         assert!(!human.contains("reads nothing"));
@@ -870,7 +871,7 @@ mod tests {
         assert!(verbose.contains("Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));
         assert!(verbose.contains("Owner ID: 3") && verbose.contains("Powers digest: sha256:"));
         assert!(verbose.contains("hook setup"));
-        assert_eq!(verbose.matches(&statement).count(), 2);
+        assert_eq!(verbose.matches(statement).count(), 2);
         assert!(verbose.contains(
             "      Declared entries:\n        reads `~/.config/team`\n        connects to `api.example.com`\n        runs `git`\n"
         ));

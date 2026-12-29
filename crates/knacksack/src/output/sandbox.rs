@@ -5,7 +5,9 @@ use std::io::{self, Write};
 use crate::sandbox::part::{PartMode, Reason, State};
 use crate::{agents::Agent, sandbox::part::States};
 
-use super::{powers::DECLARED_NOTE, sanitize, theme::Theme, width::wrap};
+use super::{sanitize, theme::Theme, width::wrap};
+
+const NO_ENFORCEMENT: &str = "Nothing enforces this on this computer.";
 
 pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
     let text = match state.reason {
@@ -53,7 +55,7 @@ pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
                 );
                 return lines;
             }
-            _ => DECLARED_NOTE,
+            _ => NO_ENFORCEMENT,
         },
         Some(Reason::NoLandlock) => {
             "This Linux kernel has no Landlock, so the part runs without ks sandbox limits."
@@ -64,7 +66,7 @@ pub(crate) fn wording(state: &State, address: Option<&str>) -> Vec<String> {
         Some(Reason::WrappedWithoutSeatbelt) => {
             "This Mac has no sandbox-exec. The installed sandbox launcher cannot start this part."
         }
-        Some(Reason::NoSeatbelt | Reason::UnsupportedPlatform) => DECLARED_NOTE,
+        Some(Reason::NoSeatbelt | Reason::UnsupportedPlatform) => NO_ENFORCEMENT,
         Some(Reason::Disabled) => "You turned the sandbox off, so nothing enforces this.",
         Some(Reason::ProbeFailed) => {
             "Sandboxing is off for this run because the launch probe could not start a sandboxed command."
