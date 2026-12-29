@@ -240,6 +240,47 @@ function addPageContents(main) {
 const article = document.getElementById('main');
 addPageContents(article);
 
+function appendCodeWords(parent, text) {
+    // A long segment can wrap between words without breaking a flag inside it.
+    if (!/\s/.test(text)) {
+        parent.append(text);
+        return;
+    }
+    for (const part of text.match(/\s+|\S+/g)) {
+        if (/^\s/.test(part)) {
+            parent.append(part);
+        } else {
+            const word = document.createElement('span');
+            word.className = 'prose-code-word';
+            word.textContent = part;
+            parent.append(word);
+        }
+    }
+}
+
+for (const code of article.querySelectorAll(':is(p, li, dt, dd) code:not(pre code, table code)')) {
+    const text = code.textContent;
+    if (!text || code.childNodes.length !== 1 || code.firstChild.nodeType !== Node.TEXT_NODE) continue;
+    const parts = text.match(/[^/]*\/+|[^/]+/g);
+    const fragment = document.createDocumentFragment();
+    if (parts.length === 1) {
+        if (/\s/.test(text)) {
+            appendCodeWords(fragment, text);
+            code.replaceChildren(fragment);
+        }
+        continue;
+    }
+    for (const [index, part] of parts.entries()) {
+        if (index) fragment.append(document.createElement('wbr'));
+        const segment = document.createElement('span');
+        segment.className = 'prose-code-part';
+        appendCodeWords(segment, part);
+        fragment.append(segment);
+    }
+    code.classList.add('prose-code-path');
+    code.replaceChildren(fragment);
+}
+
 function decorateShell(code, markCommands = true) {
     const starts = new Set();
     if (markCommands) {

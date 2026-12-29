@@ -122,10 +122,56 @@ NOT_BOOK_PAGES = {"print.html", "toc.html", "404.html"}
 BROWSER_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
-LAYOUT_HARNESS = """<!DOCTYPE html>
+LAYOUT_HARNESS = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>layout</title></head><body><script>
 const widths = %(widths)s, pages = %(pages)s, out = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function checkThemeMenu(d, w, page) {
+  const toggle = d.getElementById('mdbook-theme-toggle');
+  const menu = d.getElementById('mdbook-theme-list');
+  const closed = () => toggle.getAttribute('aria-expanded') === 'false' && d.defaultView.getComputedStyle(menu).display === 'none';
+  toggle.click();
+  if (closed()) {
+    out.push({w, page, what: 'theme menu does not open'});
+    return;
+  }
+  d.querySelector('main').click();
+  if (!closed()) out.push({w, page, what: 'theme menu stays open after an outside click'});
+  if (closed()) toggle.click();
+  d.activeElement.dispatchEvent(new d.defaultView.KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+  if (!closed() || d.activeElement !== toggle) {
+    out.push({w, page, what: 'Escape does not close the theme menu and return focus'});
+  }
+}
+
+function checkCodeBreaks(d, w, page) {
+  const measure = d.createElement('canvas').getContext('2d');
+  const range = d.createRange();
+  for (const code of d.querySelectorAll('#main :is(p, li, dt, dd) code:not(pre code, table code)')) {
+    if (!code.textContent.includes('-')) continue;
+    const style = d.defaultView.getComputedStyle(code);
+    measure.font = style.fontSize + ' ' + style.fontFamily;
+    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const available = code.closest('p, li, dt, dd').clientWidth - padding - 1;
+    const walker = d.createTreeWalker(code, d.defaultView.NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const segment of node.data.matchAll(/[^/]+/g)) {
+        // A segment wider than its entire column may use the emergency wrap.
+        if (measure.measureText(segment[0]).width > available) continue;
+        for (const hyphen of segment[0].matchAll(/-(?=\S)/g)) {
+          const start = segment.index + hyphen.index;
+          range.setStart(node, start);
+          range.setEnd(node, start + 2);
+          if (range.getClientRects().length > 1) {
+            out.push({w, page, what: 'inline code breaks at a hyphen in ' + JSON.stringify(code.textContent)});
+            return;
+          }
+        }
+      }
+    }
+  }
+}
+
 async function run() {
   for (const w of widths) {
     for (const page of pages) {
@@ -149,6 +195,8 @@ async function run() {
         }
         localStorage.removeItem('mdbook-theme');
       }
+      if (w === 390 && page === 'docs/index.html') checkThemeMenu(d, w, page);
+      if (w === 390 || w === 1440) checkCodeBreaks(d, w, page);
       if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
       const header = d.querySelector('.site-header');
       const sidebar = d.getElementById('mdbook-sidebar-toggle-anchor');

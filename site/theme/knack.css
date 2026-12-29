@@ -114,6 +114,28 @@ pre {
     text-decoration: none;
 }
 
+#main :is(p, li, dt, dd) code:not(pre code, table code),
+#main :is(.prose-code-part, .prose-code-word) {
+    display: inline-block;
+    box-sizing: border-box;
+    inline-size: max-content;
+    max-inline-size: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#main :is(p, li, dt, dd) code.prose-code-path {
+    display: inline;
+    white-space: normal;
+    overflow-wrap: normal;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+}
+
+#main .prose-code-part {
+    max-inline-size: calc(100% - 0.6em);
+}
+
 .content :not(pre) > code span {
     color: inherit;
 }
