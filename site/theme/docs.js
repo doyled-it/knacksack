@@ -2,6 +2,56 @@ const docsSidebar = document.getElementById('mdbook-sidebar');
 const docsSidebarButton = document.getElementById('mdbook-sidebar-toggle');
 const docsSidebarCheckbox = document.getElementById('mdbook-sidebar-toggle-anchor');
 const sidebarOverlay = window.matchMedia('(max-width: 959px)');
+const themeToggle = document.getElementById('mdbook-theme-toggle');
+const themeMenu = document.getElementById('mdbook-theme-list');
+
+function themeMenuIsOpen() {
+    return themeToggle.getAttribute('aria-expanded') === 'true';
+}
+
+function closeThemeMenu(returnFocus = false) {
+    themeToggle.setAttribute('aria-expanded', 'false');
+    themeMenu.style.display = 'none';
+    if (returnFocus) themeToggle.focus();
+}
+
+function syncThemeChoices() {
+    for (const choice of themeMenu.querySelectorAll('button.theme')) {
+        choice.setAttribute('aria-checked', String(choice.classList.contains('theme-selected')));
+    }
+}
+
+// mdBook owns the saved theme, the arrow keys and the menu's open state.
+syncThemeChoices();
+new MutationObserver(syncThemeChoices).observe(themeMenu, { subtree: true, attributeFilter: ['class'] });
+themeToggle.addEventListener('click', () => {
+    if (themeMenuIsOpen()) themeMenu.querySelector('.theme-selected')?.focus();
+});
+themeMenu.addEventListener('click', event => {
+    const choice = event.target.closest('button.theme');
+    if (choice && event.target !== choice) {
+        // mdBook's handler expects a click on the button itself.
+        event.stopImmediatePropagation();
+        choice.click();
+    }
+}, true);
+themeMenu.addEventListener('click', event => {
+    if (event.target.matches('button.theme')) closeThemeMenu(true);
+});
+themeMenu.addEventListener('focusout', event => {
+    if (!themeMenuIsOpen() || themeMenu.contains(event.relatedTarget)) return;
+    // Let focus leave naturally instead of returning it to the toggle.
+    event.stopImmediatePropagation();
+    if (event.relatedTarget) closeThemeMenu();
+    else setTimeout(() => {
+        if (!themeMenu.contains(document.activeElement)) closeThemeMenu();
+    }, 0);
+}, true);
+document.addEventListener('pointerdown', event => {
+    if (themeMenuIsOpen() && !themeMenu.contains(event.target) && !themeToggle.contains(event.target)) {
+        closeThemeMenu();
+    }
+});
 
 function toggleSidebar() {
     docsSidebarCheckbox.click();
@@ -24,6 +74,12 @@ docsSidebar.addEventListener('focusout', event => {
 });
 
 document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && themeMenuIsOpen()) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeThemeMenu(true);
+        return;
+    }
     const controlsSidebar = sidebarOverlay.matches || docsSidebar.contains(event.target);
     if (event.key === 'Escape' && docsSidebarCheckbox.checked && controlsSidebar) {
         event.preventDefault();

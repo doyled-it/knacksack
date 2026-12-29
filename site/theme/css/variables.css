@@ -36,7 +36,7 @@
     --inline-code-bg: var(--table-header-bg);
     --inline-code-color: var(--fg);
 
-    --theme-popup-bg: var(--header-bg);
+    --theme-popup-bg: var(--bg);
     --theme-popup-border: var(--border);
     --theme-hover: var(--quote-bg);
 

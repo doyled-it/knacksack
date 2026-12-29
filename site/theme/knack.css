@@ -15,6 +15,8 @@ body {
     --contents-rail-width: 19rem;
     --contents-gap: 2.4rem;
     --content-radius: 4px;
+    --popover-radius: 6px;
+    --popover-shadow: 0 8px 24px #0002;
 }
 
 .content main {
@@ -378,8 +380,65 @@ html {
 }
 
 #mdbook-theme-list {
+    inset-block-start: calc(var(--menu-bar-height) + 8px);
     inset-inline-end: 12px;
     inset-inline-start: auto;
+    min-inline-size: 16rem;
+    padding: 4px;
+    border-radius: var(--popover-radius);
+    box-shadow: var(--popover-shadow);
+    font-size: 1.5rem;
+}
+
+#mdbook-theme-list .theme {
+    display: grid;
+    grid-template-columns: 1em 1fr auto;
+    gap: 8px;
+    align-items: center;
+    min-block-size: 36px;
+    padding: 4px 8px;
+    border-radius: var(--content-radius);
+}
+
+#mdbook-theme-list .theme:focus-visible {
+    outline-offset: -3px;
+}
+
+#mdbook-theme-list .theme-selected {
+    color: var(--selection-fg);
+    background: var(--selection-bg);
+}
+
+#mdbook-theme-list .theme-selected::before {
+    content: none;
+}
+
+.theme-check {
+    visibility: hidden;
+}
+
+#mdbook-theme-list .theme-check .fa-svg {
+    display: block;
+    padding: 0;
+    line-height: 1;
+}
+
+.theme-check svg {
+    display: block;
+    margin: 0;
+}
+
+.theme-current {
+    display: none;
+    font-size: 0.85em;
+}
+
+.theme-selected .theme-check {
+    visibility: visible;
+}
+
+.theme-selected .theme-current {
+    display: inline;
 }
 
 .js #mdbook-search-wrapper.site-search {
@@ -487,9 +546,9 @@ html {
     margin: 8px 0 0;
     padding: 16px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg);
-    box-shadow: 0 8px 24px #0002;
+    border-radius: var(--popover-radius);
+    background: var(--theme-popup-bg);
+    box-shadow: var(--popover-shadow);
 }
 
 #mdbook-search-wrapper.hidden #mdbook-searchresults-outer {

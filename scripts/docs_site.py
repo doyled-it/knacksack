@@ -80,6 +80,8 @@ CONTRAST_PAIRS = [
     ("--fg", "--theme-popup-bg", 4.5),
     ("--icons", "--theme-popup-bg", 4.5),
     ("--fg", "--theme-hover", 4.5),
+    ("--focus", "--theme-hover", 3.0),
+    ("--focus", "--theme-popup-bg", 3.0),
     ("--theme-popup-border", "--theme-popup-bg", 3.0),
     ("--focus", "--sidebar-bg", 3.0),
     ("--focus", "--header-bg", 3.0),
