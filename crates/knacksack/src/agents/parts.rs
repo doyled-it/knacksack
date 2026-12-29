@@ -367,7 +367,7 @@ fn unknown_hook_type(handler: &str) -> bool {
 }
 
 fn unknown_hook_description(handler: &str, hook: &JsonObject) -> Option<String> {
-    use crate::{git::process::redact_stderr, output::sync::review_field};
+    use crate::output::{sanitize, sync::review_field};
 
     if !unknown_hook_type(handler) {
         return None;
@@ -380,7 +380,7 @@ fn unknown_hook_description(handler: &str, hook: &JsonObject) -> Option<String> 
     Some(match command {
         Some(command) => format!(
             "Unknown hook type `{handler}`. The definition lists command `{}`.",
-            review_field(&redact_stderr(command))
+            sanitize::text(command)
         ),
         None => format!("Unknown hook type `{handler}`. The definition has no command."),
     })
