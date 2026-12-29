@@ -198,6 +198,7 @@ $ ks sync [options]
 - When nothing changed, prints `Audited <n> packages` without starting an agent or using the network.
 - An agent is present if its program is on `PATH`, its config folder exists, or `ks` installed something for it in this scope. Naming an absent agent with `--agent` is an error.
 - For parts that need confirmation, shows the source, what can run per agent and the powers the publisher declares. Use `-v` to see the module line that describes what loads into Claude Code. The default view shows the capability that says the module runs inside the agent.
+- Reviews and local queries show unknown hook types with any commands and arguments supplied by their definitions.
 
 See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining and leaving out parts.
 
@@ -220,11 +221,16 @@ Resolve dependencies and write `ks.lock`.
 $ ks lock [options]
 ```
 
+`--restore-cache`
+: Fetch only missing remote package trees at the commits and checksums in the existing lock.
+
 `--skip-registry-check`
 : Skip the online registry check and print one warning naming the unchecked packages.
 
 - Keeps a lock that satisfies the manifest. Replaces the file only when the result changes. See [dependency resolution](resolution.md).
 - With `--locked`, a stale lock is reported and left in place.
+- `--restore-cache` leaves the manifest, lock and installations unchanged. It checks registry safety before fetching registry packages unless you pass `--skip-registry-check`.
+- Use `--restore-cache -g` for the global lock. With `--restore-cache --json`, the result includes the `restored` count and `warnings` array.
 
 > [!TIP]
 > If the cache changes during resolution, wait for the other command to finish and run `ks lock` again.
@@ -268,6 +274,7 @@ $ ks outdated [options]
 - An unreachable source is reported on its row. The other checks continue and the command exits 0.
 - For a newer compatible registry release, notes added or changed executable records and kinds with undeclared parts.
 - With `--json`, returns the rows and notes. This command changes nothing.
+- If a concurrent clean clears the Git cache during the check, wait for it to finish and rerun `ks outdated` in the same scope.
 
 ## ks tree
 
@@ -296,6 +303,9 @@ $ ks why <package> [options]
 - If the loader cannot be read, text output warns. JSON omits `executables` for an unreadable loader or when only the lock is available.
 - With `--json`, `executables` lists `{kind, id, path, code}` for parts a targeted agent loads in the queried package. The `code` field uses the [local info format](#ks-info).
 - An external folder marketplace shows the declared and absolute paths on the `marketplace folder:` line. JSON gives those paths as `marketplace_folder.declared` and `marketplace_folder.resolved`.
+
+> [!TIP]
+> For a missing cached remote tree, run [`ks lock --restore-cache`](#ks-lock) in the same scope, then repeat the query shown by `ks why`.
 
 ## ks list
 

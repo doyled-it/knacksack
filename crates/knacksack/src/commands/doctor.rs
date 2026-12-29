@@ -44,6 +44,7 @@ pub(super) fn run(globals: &Globals, fix: bool, offline: bool, yes: bool) -> Exi
     }
 }
 
+#[derive(Clone, Copy)]
 struct Options {
     fix: bool,
     offline: bool,
@@ -63,12 +64,37 @@ struct Inputs {
     stamp: Option<Stamp>,
 }
 
+enum InputError {
+    Lock(Diagnostic),
+    Marketplace(crate::marketplace::folder::DirectoryError),
+}
+
+impl InputError {
+    fn finding(self, session: &Session) -> Finding {
+        let (id, diagnostic) = match self {
+            Self::Lock(error) => ("lock_unreadable", error),
+            Self::Marketplace(error) if error.missing => {
+                let mut diagnostic = Diagnostic::from(error);
+                diagnostic.headline = "marketplace folder is missing".into();
+                ("marketplace_folder_missing", diagnostic)
+            }
+            Self::Marketplace(error) => ("marketplace_folder_unreadable", error.into()),
+        };
+        Finding::failure(id, Some(&session.scope), diagnostic)
+    }
+}
+
 impl Inputs {
-    fn read(session: &Session) -> Result<Self, Diagnostic> {
-        let lock_bytes = scope::lock_bytes(&session.paths.lock)?;
-        let lock = lock_bytes.as_deref().map(Lock::parse).transpose()?;
+    fn read(session: &Session) -> Result<Self, InputError> {
+        let lock_bytes = scope::lock_bytes(&session.paths.lock).map_err(InputError::Lock)?;
+        let lock = lock_bytes
+            .as_deref()
+            .map(Lock::parse)
+            .transpose()
+            .map_err(|error| InputError::Lock(error.into()))?;
         if let Some(lock) = &lock {
-            crate::marketplace::folder::check_locked_directories(session.manifest_dir(), lock)?;
+            crate::marketplace::folder::check_locked_directories(session.manifest_dir(), lock)
+                .map_err(InputError::Marketplace)?;
         }
         let stamp = lock
             .as_ref()
@@ -138,27 +164,19 @@ fn execute(globals: &Globals, options: Options) -> Result<ResultSet, Diagnostic>
 
 fn check(
     globals: &Globals,
-    Options { fix, offline, yes }: Options,
+    options: Options,
     cache: &Path,
     doctor: &Doctor<'_>,
     session: Option<Session>,
     registry: impl FnOnce(&Selected<'_>, bool, bool) -> Vec<Finding>,
 ) -> Result<ResultSet, Diagnostic> {
+    let Options { fix, offline, yes } = options;
     let env = doctor.env;
-    let mut input_failure = None;
-    let mut inputs = session
-        .as_ref()
-        .map(Inputs::read)
-        .transpose()
-        .unwrap_or_else(|error| {
-            input_failure = Some(Finding::failure(
-                "lock_unreadable",
-                session.as_ref().map(|session| &session.scope),
-                error,
-            ));
-            None
-        })
-        .unwrap_or_default();
+    let read_inputs = |session: &Session| match Inputs::read(session) {
+        Ok(inputs) => (inputs, None),
+        Err(error) => (Inputs::default(), Some(error.finding(session))),
+    };
+    let (mut inputs, input_failure) = session.as_ref().map(read_inputs).unwrap_or_default();
     let mut selected = session.as_ref().map(|session| inputs.selected(session));
     let mut verify_budget = Duration::from_secs(60);
     let mut scoped = selected.as_ref().map_or_else(Scoped::default, |selected| {
@@ -203,16 +221,18 @@ fn check(
                 cache,
                 session,
                 &scoped.repair,
-                offline,
+                options,
             ));
         }
-        inputs = Inputs::read(session)?;
+        let (refreshed, input_failure) = read_inputs(session);
+        inputs = refreshed;
         selected = Some(inputs.selected(session));
         scoped = doctor.scoped(
             selected.as_ref().expect("selected session"),
             &mut verify_budget,
         );
         scoped.findings.extend(failures);
+        scoped.findings.extend(input_failure);
     }
     let mut cleanup_failures = Vec::new();
     if fix {
@@ -298,8 +318,9 @@ fn repair(
     cache: &Path,
     session: &Session,
     agents: &[Agent],
-    offline: bool,
+    options: Options,
 ) -> Vec<Finding> {
+    let Options { offline, yes, .. } = options;
     let fetch = FetchOptions::default();
     let registry = ProcessRegistry::installation(None);
     let invocation = if globals.global {
@@ -383,9 +404,24 @@ fn repair(
         }
         Err(error) => vec![error],
     };
+    // With --offline no Git cache read can be interrupted. A retry keeps the
+    // scope and the flags that apply to managed repair.
+    let mut retry = if globals.global {
+        "ks doctor -g --fix"
+    } else {
+        "ks doctor --fix"
+    }
+    .to_owned();
+    if yes {
+        retry.push_str(" --yes");
+    }
+    if globals.no_sandbox {
+        retry.push_str(" --no-sandbox");
+    }
     errors
         .into_iter()
         .map(|mut error| {
+            crate::git::process::cache_read_retry(&mut error, &retry);
             if error.help.is_empty() {
                 error.help.push(format!("`{invocation}`"));
             }

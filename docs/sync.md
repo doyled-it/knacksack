@@ -276,9 +276,11 @@ whitespace or `:/=@%+`, the review
 shows its argument list. Plain arguments, such as `-rf .` in `rm -rf .`, stay
 hidden until you use `-v`. When grouped hooks use different argument lists, the
 review labels each displayed list with its event. HTTP hooks show their
-destinations. The default review shows up to 2,000 characters of hook arguments
-and URLs in total. Use `-v` for the full text, all event names, shells and raw
-hook IDs. The IDs also appear in JSON.
+destinations. For unrecognized hook types, the review shows the type and the
+command and arguments from the definition. The default review shows up to
+2,000 characters of hook arguments, HTTP destinations and unknown hook command
+text in total. Use `-v` for the full text, all event names, shells and raw hook
+IDs. The IDs also appear in JSON.
 
 The review shows how other executable parts launch, including command
 arguments and server URLs. It flags unpinned package runs, installs and adds,

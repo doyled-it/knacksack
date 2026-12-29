@@ -16,7 +16,7 @@ use crate::{
         state::{ScopeLock, atomic_write, owner_path},
         version,
     },
-    fetch::{FetchOptions, fetch_all},
+    fetch::FetchOptions,
     lock::{Lock, LockedPackage},
     manifest::{self, Manifest, ManifestScope},
     output::diagnostic::Diagnostic,
@@ -766,7 +766,15 @@ impl Engine<'_> {
                     existing.as_ref(),
                 ));
             }
-            self.materialise(&missing, &manifest, catalog.as_ref(), cache, &work_store)
+            transport::materialise(
+                &missing,
+                &manifest,
+                catalog.as_ref().map(|catalog| &catalog.git),
+                self.session.manifest_dir(),
+                cache,
+                &work_store,
+                self.fetch,
+            )
         };
         if let Err(error) = fetch_result {
             if is_remove && !request.dry_run {
@@ -1629,65 +1637,6 @@ impl Engine<'_> {
             }
         }
         Ok((selected, absent))
-    }
-
-    fn materialise(
-        &self,
-        missing: &[&LockedPackage],
-        manifest: &Manifest,
-        catalog: Option<&CompositeCatalog>,
-        cache: &Path,
-        store: &Store,
-    ) -> Result<(), Diagnostic> {
-        let mut packages = Vec::new();
-        let mut requests = Vec::new();
-        let mut failures = Vec::new();
-        for package in missing {
-            let result = if package.source.as_str().starts_with("path+") {
-                lockgen::store_path_package(package, self.session.manifest_dir(), store)
-                    .map_err(|error| error.diagnostic(false))
-            } else {
-                transport::request(package, manifest, catalog.map(|catalog| &catalog.git)).map(
-                    |request| {
-                        requests.push(request);
-                        packages.push(package);
-                    },
-                )
-            };
-            if let Err(error) = result {
-                failures.push((package.name.as_str(), error));
-            }
-        }
-        for (package, result) in
-            packages
-                .into_iter()
-                .zip(fetch_all(store, cache, requests, self.fetch, &|_| {}))
-        {
-            if let Err(error) = result {
-                failures.push((
-                    &package.name,
-                    transport::fetch_diagnostic(package, manifest, error),
-                ));
-            }
-        }
-        if failures.is_empty() {
-            return Ok(());
-        }
-        failures.sort_by_key(|(name, _)| *name);
-        let mut diagnostic = Diagnostic::new("could not fetch locked packages", ExitCode::Failure);
-        for (name, error) in failures {
-            let detail = std::iter::once(error.headline)
-                .chain(error.causes)
-                .collect::<Vec<_>>()
-                .join(". ");
-            diagnostic.causes.push(format!("{name}: {detail}"));
-            for help in error.help {
-                if !diagnostic.help.contains(&help) {
-                    diagnostic.help.push(help);
-                }
-            }
-        }
-        Err(diagnostic)
     }
 
     fn apply(

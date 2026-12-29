@@ -35,6 +35,7 @@ $ ks doctor [--fix] [--offline] [--yes]
 ### Repair
 
 - Default: read-only. With `--fix`, print actions unless quiet, rebuild from cached or fetched trees, report results by agent, then recheck. Preserve enablement choices, previous generations, native installs and unowned settings.
+- If another command clears the Git cache during repair, doctor prints the scoped repair command to rerun.
 - Name missing generated plugin folders by plugin and other missing files relative to state. Use `-v` for filesystem errors.
 - If approval blocks repair, suggest scoped sync. For missing Codex grants, use `ks sync` or `ks sync -g` and add `--trust` for revoked grants or unattended runs. Review rejected hashes in Codex.
 - Remove owned settings before discarding stale project records. A cleanup failure keeps the record and lists remaining settings. If Codex is unavailable, keep its record and report keys for manual cleanup.
@@ -65,6 +66,12 @@ The read-only size scan reports a lower bound at 100,000 entries, 32 levels or t
 - Exit 1: at least one problem remains. Exit 2: invalid usage.
 - JSON `status` is `ok` or `problems`. Findings contain `id`, `severity` (`problem`, `warning`, `note`), `agent`, `scope`, `headline`, and arrays `causes` and `fix`. Unspecified agent and scope are null.
 - `skipped_python_bytecode` notes add `package` and plugin-relative `folder`. JSON includes sandbox details and per-installed-part [status](sandbox.md#reading-json) in `executables`.
+
+| Finding ID | Meaning |
+| --- | --- |
+| `marketplace_folder_missing` | The locked folder marketplace directory is absent. |
+| `marketplace_folder_unreadable` | The folder has another access failure. |
+| `lock_unreadable` | Doctor could not read or parse the lock. |
 
 ## `ks adopt`
 
@@ -108,6 +115,7 @@ $ ks adopt [<plugin>...] [options]
 
 - Write manifest, lock and sync in order. Verify the managed copy is enabled before removing the native one. Codex checks the plugin and expected parts via app-server. Claude Code checks settings, files and manifest validation. These checks cannot tell what the agent loaded.
 - If the Claude Code validator reports only that the exact name is reserved, note it and permit removal. Other validation errors keep the native copy.
+- If another command clears the Git cache during adoption, retry help keeps the selected scope, agent and plugin names.
 - Rerun interrupted adoption to finish sync before removal. With the managed install and eligible grants ready, reruns go directly to removal checks. Keep copies with untrusted Codex hooks and suggest sync for reviewable missing grants.
 - Approve shared Claude Code project removal per plugin or pass `--remove-project-scope` to edit `.claude/settings.json`. Local installs use local settings. Leave user-scope copies installed. Deferring shared removal prints the later command. Teammates get managed copies with committed `ks.toml` and `ks sync`.
 - With matching source files, check local edits and ask before removing modified copies. Ignore Claude Code's top-level `.in_use` folder, which holds one file per active session. Preview counts unchecked copies. Use `-v` for reasons.

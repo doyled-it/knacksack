@@ -31,5 +31,6 @@ Test a plugin in both agents from a marketplace checkout. Start in the consuming
 | --- | --- |
 | Missing checkout | Clone to `../skills` or remove the entry from the manifest named in the error. |
 | Git-ignored files | Folder installs include ignored files inside plugins. Sync warns once per marketplace when installing them. Use `-v` for up to 20 paths. Move files such as `.env` outside the plugin. |
+| Git-ignored file scan fails | The sync warning includes a bounded, sanitized excerpt of Git stderr when available, with credentials redacted. |
 | Stale lock on another machine | Match the original catalog and files, or accept changes with `ks lock`. |
 | Release refuses local dependencies | Replace the local marketplace or out-of-package path with Git, or remove the dependency. |

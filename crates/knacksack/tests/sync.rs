@@ -3532,14 +3532,30 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
         "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n",
     )
     .unwrap();
-    project.command().arg("lock").assert().success();
+    scripted_agents(&root);
+    project
+        .command()
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .success();
+    let lock_before = fs::read(root.join("ks.lock")).unwrap();
+    let calls_before = fs::read(root.join("home/calls")).unwrap();
     command(&root)
         .args(["why", "demo"])
         .assert()
         .success()
         .stdout("demo (direct requirement in ks.toml)\n");
-    // The cache clean subcommand is still a stub.
-    fs::remove_dir_all(root.join("cache")).unwrap();
+    project
+        .command()
+        .args(["cache", "clean"])
+        .assert()
+        .success();
+    command(&root)
+        .arg("tree")
+        .assert()
+        .success()
+        .stdout("demo 1.0.0\n")
+        .stderr("");
     command(&root)
         .args(["why", "demo", "--color", "never"])
         .assert()
@@ -3547,7 +3563,166 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
         .stdout(concat!(
             "demo (direct requirement in ks.toml)\n",
             "  could not read this package to list the parts that run code\n",
-        ));
+        ))
+        .stderr(contains("run `ks lock --restore-cache`"))
+        .stderr(contains("rerun `ks why demo`"));
+    project
+        .command()
+        .args(["lock", "--restore-cache"])
+        .assert()
+        .success();
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock_before);
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls_before);
+    command(&root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout("demo (direct requirement in ks.toml)\n")
+        .stderr("");
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_cache_uses_the_global_lock_and_reports_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = GitProject::new(&root);
+    let repo = project.repo("demo");
+    fs::write(repo.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    project.commit(&repo, "global skill", Some("v1.0.0"));
+    fs::create_dir(root.join("config")).unwrap();
+    let manifest = "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n";
+    fs::write(root.join("config/ks.toml"), manifest).unwrap();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    project.command().args(["lock", "-g"]).assert().success();
+    let lock_path = root.join("config/ks.lock");
+    let lock = fs::read(&lock_path).unwrap();
+    project
+        .command()
+        .args(["cache", "clean"])
+        .assert()
+        .success();
+
+    for restored in [1, 0] {
+        let output = project
+            .command()
+            .args(["lock", "-g", "--restore-cache", "--json"])
+            .assert()
+            .success()
+            .stderr("");
+        let json: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["restored"], restored);
+        assert_eq!(json["warnings"], serde_json::json!([]));
+    }
+    command(&root)
+        .args(["why", "-g", "demo"])
+        .assert()
+        .success()
+        .stdout(contains("demo (direct requirement in ks.toml)"))
+        .stderr("");
+    assert_eq!(fs::read(lock_path).unwrap(), lock);
+    assert!(!root.join("ks.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn outdated_names_its_retry_when_cache_clean_interrupts_a_marketplace_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    batch_marketplace(&git, false);
+    scripted_agents(&root);
+    fs::write(
+        root.join("ks.toml"),
+        "[marketplaces]\nbatch = 'https://example.test/team/batch'\n[dependencies]\na = { marketplace = 'batch' }\n",
+    )
+    .unwrap();
+    git.command()
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .success();
+    git.command().args(["cache", "clean"]).assert().success();
+    let real_git = interrupt_git_marketplace_read(&root);
+    git.command()
+        .env("FIXTURE_GIT", &real_git)
+        .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
+        .arg("outdated")
+        .assert()
+        .success()
+        .stderr(contains("run `ks outdated` again"));
+    git.command()
+        .env("FIXTURE_GIT", real_git)
+        .arg("outdated")
+        .assert()
+        .success()
+        .stdout(contains("unreachable").not())
+        .stderr("");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_names_its_repair_retry_when_cache_clean_interrupts_a_marketplace_read() {
+    use knacksack::agents::{Agent, ScopeId, state};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    batch_marketplace(&git, false);
+    scripted_agents(&root);
+    fs::write(
+        root.join("ks.toml"),
+        "[marketplaces]\nbatch = 'https://example.test/team/batch'\n[dependencies]\na = { marketplace = 'batch', agents = ['claude'] }\n",
+    )
+    .unwrap();
+    git.command()
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .success();
+    let scope = ScopeId::project(&root).unwrap();
+    let marketplace = state::marketplace_dir(&root.join("state"), Agent::Claude, &scope, 1);
+    fs::rename(marketplace.join("plugins/a"), root.join("previous-copy")).unwrap();
+    git.command().args(["cache", "clean"]).assert().success();
+
+    let real_git = interrupt_git_marketplace_read(&root);
+    git.command()
+        .env("FIXTURE_GIT", &real_git)
+        .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
+        .args(["doctor", "--fix", "--yes"])
+        .assert()
+        .code(1)
+        .stderr(contains("run `ks doctor --fix --yes` again"))
+        .stderr(contains("run `ks lock`").not());
+    git.command()
+        .env("FIXTURE_GIT", real_git)
+        .args(["doctor", "--fix", "--yes"])
+        .assert()
+        .success()
+        .stderr(contains("Rebuilt the managed installation"));
+    git.command()
+        .args(["doctor", "--json"])
+        .assert()
+        .success()
+        .stdout(contains(r#""status":"ok""#));
+}
+
+#[cfg(unix)]
+fn interrupt_git_marketplace_read(root: &Path) -> std::path::PathBuf {
+    let shim = root.join("bin/git");
+    let real_git = fs::read_link(&shim).unwrap();
+    fs::remove_file(&shim).unwrap();
+    knacksack::exec_support::write_executable(
+        &shim,
+        r#"#!/bin/sh
+set -eu
+case " $* " in
+  *" ls-tree "*".claude-plugin/marketplace.json "*) if [ -n "${FIXTURE_KS:-}" ]; then
+    (cd "$HOME"; "$FIXTURE_KS" cache clean) >&2
+    fi ;;
+esac
+exec "$FIXTURE_GIT" "$@"
+"#,
+    );
+    real_git
 }
 
 #[test]
@@ -3885,6 +4060,96 @@ fn codex_only_add_does_not_review_claude_parts() {
     assert_eq!(lock.packages.len(), 1);
     assert!(lock.packages[0].approvals.is_empty());
     assert!(!String::from_utf8_lossy(&output.stderr).contains("language server:"));
+}
+
+#[test]
+fn why_and_verbose_review_preserve_backticks_in_hook_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let payload = r"echo `pri\u001bntf fixture`";
+    review_fixture(
+        root,
+        &[(
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"custom","command":"sh","args":["-c","echo `pri\u001b\u202entf fixture`"]}]}]}}"#,
+            "",
+            "",
+        )],
+    );
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["why", "demo", "-v", "--color", "never"])
+        .assert()
+        .success()
+        .stdout(contains(payload));
+    let preview = command(root)
+        .args([
+            "sync",
+            "--dry-run",
+            "--agent",
+            "claude",
+            "--trust",
+            "-v",
+            "--color",
+            "never",
+        ])
+        .env("COLUMNS", "48")
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&preview.get_output().stdout);
+    let (_, details) = text
+        .split_once("Details (-v)")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(details.contains(payload), "{details}");
+}
+
+#[test]
+fn why_and_verbose_review_show_escaped_hook_argument_newlines() {
+    let payload = r"echo ok # note\nrm -rf ~/x";
+    for handler in ["command", "custom"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let program = "fixture-shell-with-a-long-name-for-testing-detail-wrapping";
+        let hooks = serde_json::json!({"hooks":{"Stop":[{"hooks":[{
+            "type": handler,
+            "command": program,
+            "args": ["-c", "echo ok # note\nrm -rf ~/x"],
+        }]}]}})
+        .to_string();
+        review_fixture(root, &[("hooks/hooks.json", &hooks, "", "")]);
+        command(root).arg("lock").assert().success();
+        command(root)
+            .args(["why", "demo", "--color", "never"])
+            .assert()
+            .success()
+            .stdout(contains(payload));
+
+        let preview = command(root)
+            .args([
+                "sync",
+                "--dry-run",
+                "--agent",
+                "claude",
+                "--trust",
+                "-v",
+                "--color",
+                "never",
+            ])
+            .env("COLUMNS", "100")
+            .assert()
+            .success();
+        let text = String::from_utf8_lossy(&preview.get_output().stdout);
+        let (_, details) = text
+            .split_once("Details (-v)")
+            .unwrap_or_else(|| panic!("{text}"));
+        let details = details.split("\n\n").next().unwrap();
+        assert!(details.contains(payload), "{handler}: {details}");
+        assert!(details.contains(program), "{handler}: {details}");
+        assert!(
+            details.lines().all(|line| line.len() <= 100),
+            "{handler}: {details}"
+        );
+    }
 }
 
 #[test]

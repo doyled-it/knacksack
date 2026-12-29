@@ -126,6 +126,11 @@ pub(crate) enum HookLaunch {
     Exec(Vec<String>),
     Script(Vec<String>),
     Http(String),
+    Unknown {
+        handler: String,
+        command: Option<String>,
+        args: Vec<String>,
+    },
 }
 
 impl HookLaunch {
@@ -134,20 +139,30 @@ impl HookLaunch {
             Some("http") => Some(Self::Http(display_url(hook.get("url")?.as_str()?))),
             None | Some("command") => {
                 if let Some(args) = hook.get("args").and_then(Value::as_array) {
-                    return Some(Self::Exec(
-                        args.iter()
-                            .map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned))
-                            .collect(),
-                    ));
+                    return Some(Self::Exec(hook_arguments(args)));
                 }
                 match crate::output::script::parse(hook.get("command")?.as_str()?) {
                     crate::output::script::Launch::Script { args, .. } => Some(Self::Script(args)),
                     crate::output::script::Launch::Other => None,
                 }
             }
-            _ => None,
+            Some(handler) if unknown_hook_type(handler) => Some(Self::Unknown {
+                handler: handler.to_owned(),
+                command: hook_command(hook.as_object()?).map(str::to_owned),
+                args: hook
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map_or_else(Vec::new, |args| hook_arguments(args)),
+            }),
+            Some(_) => None,
         }
     }
+}
+
+fn hook_arguments(args: &[Value]) -> Vec<String> {
+    args.iter()
+        .map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned))
+        .collect()
 }
 
 impl From<&executable::ExecPart> for ExecutableCommand {
@@ -316,6 +331,13 @@ fn hook_action(hook: &JsonObject) -> String {
     match hook.get("type").and_then(Value::as_str) {
         None | Some("command") => {}
         Some(handler) => {
+            if let Some(mut description) = unknown_hook_description(handler, hook) {
+                if let Some(args) = hook.get("args").and_then(Value::as_array) {
+                    description
+                        .push_str(&format!(" Arguments {}.", displayed_hook_arguments(args)));
+                }
+                return description;
+            }
             if handler == "http"
                 && let Some(url) = hook.get("url").and_then(Value::as_str)
             {
@@ -333,9 +355,12 @@ fn hook_action(hook: &JsonObject) -> String {
             || "does not declare its command".into(),
             |command| format!("runs `{}`", entry(command)),
         );
-    let args = hook.get("args").filter(|args| args.is_array());
+    let args = hook.get("args").and_then(Value::as_array);
     if let Some(args) = args {
-        action.push_str(&format!(" with arguments `{}`", entry(&args.to_string())));
+        action.push_str(&format!(
+            " with arguments {}",
+            displayed_hook_arguments(args)
+        ));
     }
     if let Some(shell) = hook.get("shell").and_then(Value::as_str) {
         if args.is_some() {
@@ -345,6 +370,43 @@ fn hook_action(hook: &JsonObject) -> String {
         }
     }
     action
+}
+
+fn displayed_hook_arguments(args: &[Value]) -> String {
+    use crate::output::{sanitize::text, width::inline_literal};
+
+    // JSON escapes line breaks and controls without flattening the argument.
+    let encoded = serde_json::to_string(args).expect("loader arguments are JSON values");
+    inline_literal(&text(&encoded))
+}
+
+pub(crate) fn unknown_hook_type(handler: &str) -> bool {
+    !matches!(
+        handler,
+        "command" | "http" | "prompt" | "agent" | "mcp_tool"
+    )
+}
+
+fn unknown_hook_description(handler: &str, hook: &JsonObject) -> Option<String> {
+    use crate::output::{sanitize, sync::review_field, width::inline_literal};
+
+    if !unknown_hook_type(handler) {
+        return None;
+    }
+    let handler = review_field(handler);
+    Some(match hook_command(hook) {
+        Some(command) => format!(
+            "Unknown hook type `{handler}`. The definition lists command {}.",
+            inline_literal(&sanitize::text(command))
+        ),
+        None => format!("Unknown hook type `{handler}`. The definition has no command."),
+    })
+}
+
+fn hook_command(hook: &JsonObject) -> Option<&str> {
+    hook.get("command")
+        .and_then(Value::as_str)
+        .filter(|command| !command.is_empty())
 }
 
 fn header_helpers(definition: &JsonObject) -> impl Iterator<Item = &str> {
