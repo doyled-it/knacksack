@@ -2,7 +2,7 @@
 
 # Install knacksack
 
-- Use Git 2.30 or newer to build `ks`.
+- `ks` needs Git 2.30 or newer.
 - Install Claude Code or Codex before installing packages.
 
 > [!NOTE]
@@ -46,6 +46,8 @@ Use Rust 1.89 or newer. [rustup](https://rustup.rs/) can install it.
 | macOS and Linux script | `sh install.sh` |
 | Windows script | `install.ps1` |
 
+<a id="script-install-defaults"></a>
+
 | Script | Default |
 | --- | --- |
 | macOS and Linux | Installs `ks` and `knacksack` in `~/.local/bin`. |
@@ -53,22 +55,19 @@ Use Rust 1.89 or newer. [rustup](https://rustup.rs/) can install it.
 
 | Setting | Effect |
 | --- | --- |
-| `KS_INSTALL_DIR` | Set a different install folder for either script. |
-| `KS_VERSION` | Pick a version for either script. |
+| `KS_INSTALL_DIR` | Set a different install folder for either script. See the [defaults](#script-install-defaults). |
+| `KS_VERSION` | Pick a version for either script. Default: the latest release. |
 | `-NoModifyPath` | Leave Windows `PATH` alone. |
 
-Each GitHub release will include:
-
-- A macOS archive
-- A Linux archive
-- A Windows archive
-- A `SHA256SUMS` file
+Each GitHub release will include archives for macOS, Linux and Windows, plus `SHA256SUMS`.
 
 <a id="shell-completions"></a>
 
 ## Enable shell completions
 
-Add the command for your shell to its startup file. It runs at startup and enables completion for both binary names.
+`ks completions <shell>` prints completions for both `ks` and `knacksack`.
+
+Add the line to your shell’s startup file. It runs `ks` at each shell start.
 
 | Shell | Where to add it | Command |
 | --- | --- | --- |
@@ -79,7 +78,7 @@ Add the command for your shell to its startup file. It runs at startup and enabl
 | Elvish | `~/.config/elvish/rc.elv` | `eval (ks completions elvish \| slurp)` |
 
 - **macOS system bash (3.2).** It needs `eval` because it cannot use `source <(...)`.
-- Open a new shell, type `ks ` and press Tab.
+- To check completions, open a new shell, type `ks ` and press Tab.
 
 <a id="update"></a>
 
