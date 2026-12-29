@@ -119,6 +119,13 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 
 - 2026-12-23, merge order (root): the sandbox stack merged before PR 126 because both edit the signal-hook lines; PR 126 then took the stack's lines. PR 127 closed when its base branch was deleted and came back as PR 148. Stacked PRs now merge with the next one retargeted to main before the merged branch is deleted.
 
+- 2026-12-28, #18 dogfood bug (root): on Michael's Mac a wrapped hook exited 126 because ks exec refused a declared exec entry missing on this machine (nonfiction-superpowers declares Windows Git bash paths and `where`). Root regenerated his plugins with --no-sandbox and renewed the approved Codex grant. Fix decided by root: a declared program not present on the machine grants nothing and is skipped; the part's own program must still exist. Fixed in PR 151 after an independent review. A second bug (bash 3.2 here-documents denied in /tmp) followed and was fixed in PR 154.
+- 2026-12-28, latency (root): the macOS re-measure Michael asked for passed: 15 of 15 cases under 50 ms, median added 18 to 21 ms at load 7 to 11 (docs/superpowers/latency/).
+- 2026-12-28, release rehearsal (root): manual Release run 52358979876 on f327689 built and packaged all six archives (checksums and contents verified); local cargo package and publish dry run passed. Nothing published.
+- 2026-12-28, #18 here-documents (root, within Michael's decision): a literal file-write-data rule on the /private/tmp directory itself lets bash 3.2's access(W_OK) check pass; creates, writes, links, renames, unlinks and listing of other names stay denied, pinned by tests.
+- 2026-12-28, #26 dogfood (root): Michael's Mac runs ks from main 249bfe4 (PRs 151 and 154). nonfiction-superpowers' session hook runs under Seatbelt on both agents with valid output; ks doctor -g finds no problems. Waiting on Michael's use and the U gate.
+- 2026-12-28, proofs (root): five older transcripts regenerated with real agents under a scratch HOME (PR 153); powers.md re-recorded outside Codex's own sandbox.
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -163,6 +170,9 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-23, #18 final calls: calls 1 to 6 accepted as built (Linux port-only network rules, exact environment name list, user_config placeholder runs unwrapped with a warning, a failed probe leaves wrapped packages as they are, macOS directory names listable with the proxy sending the host upstream, Landlock gaps documented). Call 7 fixed before 0.1.0 (PR 149). Gate G passed on behaviour; macOS launch time is measured again on a quiet machine before the tag.
 - 2026-12-23: gave the gh token the workflow scope.
 - 2026-12-23, #123: go for staging only. Production needs its own go. Michael works only with root; owner steps come from root's steps page.
+- 2026-12-28, #26: update ks on his Mac from main and finish moving superpowers on Codex (hooks and MCP servers then run under ks exec).
+- 2026-12-28: approved regenerating the five older proof transcripts with real Claude Code and Codex under a scratch HOME.
+- 2026-12-28, #18 here-documents (Michael): on macOS the sandbox allows read and write only for bash 3.2 here-document files /private/tmp/sh-thd-<digits>; nothing else in /tmp. zsh gets TMPPREFIX under the part's own temp folder. Documented as a gap.
 
 ## Waiting for Michael's go (outward steps)
 
@@ -178,3 +188,4 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - #9 (PR 28): help columns are ragged between the Install, Author and Housekeeping groups; two more cosmetic help nits from review.
 - #77 (PR 92): `ks lock` accepts a symlinked root SKILL.md that sync refuses (fixed in #80's first PR); a hook of an unknown type shows no command.
 - #86: cache-loss help says "run ks lock again" for outdated, why, tree, adopt and doctor; the failed Git-ignored file scan warning omits git's own message; doctor labels a missing folder lock_unreadable.
+- #18 follow-up (PR 151): the missing-program skip also applies under Os::Windows and Os::Other, where the sandbox never runs; docs describe macOS and Linux only. No test for a bare missing `bash` (the `/bin/bash` case is pinned).
