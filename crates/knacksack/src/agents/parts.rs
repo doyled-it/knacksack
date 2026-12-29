@@ -126,7 +126,7 @@ pub(crate) enum HookLaunch {
     Exec(Vec<String>),
     Script(Vec<String>),
     Http(String),
-    Unknown(String),
+    Unknown(String, Vec<String>),
 }
 
 impl HookLaunch {
@@ -135,11 +135,7 @@ impl HookLaunch {
             Some("http") => Some(Self::Http(display_url(hook.get("url")?.as_str()?))),
             None | Some("command") => {
                 if let Some(args) = hook.get("args").and_then(Value::as_array) {
-                    return Some(Self::Exec(
-                        args.iter()
-                            .map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned))
-                            .collect(),
-                    ));
+                    return Some(Self::Exec(hook_arguments(args)));
                 }
                 match crate::output::script::parse(hook.get("command")?.as_str()?) {
                     crate::output::script::Launch::Script { args, .. } => Some(Self::Script(args)),
@@ -147,10 +143,22 @@ impl HookLaunch {
                 }
             }
             Some(handler) => {
-                unknown_hook_description(handler, hook.as_object()?).map(Self::Unknown)
+                unknown_hook_description(handler, hook.as_object()?).map(|description| {
+                    let args = hook
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map_or_else(Vec::new, |args| hook_arguments(args));
+                    Self::Unknown(description, args)
+                })
             }
         }
     }
+}
+
+fn hook_arguments(args: &[Value]) -> Vec<String> {
+    args.iter()
+        .map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned))
+        .collect()
 }
 
 impl From<&executable::ExecPart> for ExecutableCommand {
@@ -325,7 +333,10 @@ fn hook_action(hook: &JsonObject) -> String {
     match hook.get("type").and_then(Value::as_str) {
         None | Some("command") => {}
         Some(handler) => {
-            if let Some(description) = unknown_hook_description(handler, hook) {
+            if let Some(mut description) = unknown_hook_description(handler, hook) {
+                if let Some(args) = hook.get("args").filter(|args| args.is_array()) {
+                    description.push_str(&format!(" Arguments `{}`.", entry(&args.to_string())));
+                }
                 return description;
             }
             if handler == "http"
