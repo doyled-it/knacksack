@@ -1,14 +1,21 @@
 //! Rebuild checksum-pinned fetch requests from the manifest and lock.
 
+use std::path::Path;
+
 use crate::{
     ExitCode,
-    fetch::{FetchError, FetchRequest, Target},
-    git::FetchUrl,
+    fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
+    git::{FetchUrl, process::cache_read_interrupted},
     lock::LockedPackage,
     manifest::{Dependency, Manifest},
     output::diagnostic::Diagnostic,
-    resolve::{catalog::Catalog, git_catalog::GitCatalog},
+    resolve::{
+        catalog::{Catalog, CatalogError},
+        git_catalog::GitCatalog,
+        lockgen,
+    },
     source::SourceId,
+    store::Store,
 };
 
 /// Reuse an explicitly declared transport for a direct dependency.
@@ -40,7 +47,12 @@ pub fn request(
         {
             let source = catalog
                 .lookup(marketplace, &package.name, None)
-                .map_err(|error| failure(package, error.to_string()))?;
+                .map_err(|error| match error {
+                    CatalogError::Diagnostic(diagnostic) if cache_read_interrupted(&diagnostic) => {
+                        diagnostic
+                    }
+                    error => failure(package, error.to_string()),
+                })?;
             if source.id == package.source
                 && let Some(transport) = source.fetch
             {
@@ -82,11 +94,66 @@ pub(super) fn fetch_diagnostic(
         && !matches!(manifest.dependencies.get(&package.name),
             Some(Dependency::Table(spec)) if spec.git.is_some() || spec.marketplace.is_some());
     let mut diagnostic = Diagnostic::from(error);
-    if implicit_git {
+    if implicit_git && !cache_read_interrupted(&diagnostic) {
         diagnostic.help.push(format!(
             "declare `{}` directly in `ks.toml` with `git = \"<url>\"`, then run `ks sync`",
             package.name
         ));
     }
     diagnostic
+}
+
+pub(crate) fn materialise(
+    missing: &[&LockedPackage],
+    manifest: &Manifest,
+    catalog: Option<&GitCatalog>,
+    manifest_dir: &Path,
+    cache: &Path,
+    store: &Store,
+    fetch: &FetchOptions,
+) -> Result<(), Diagnostic> {
+    let mut packages = Vec::new();
+    let mut requests = Vec::new();
+    let mut failures = Vec::new();
+    for package in missing {
+        let result = if package.source.as_str().starts_with("path+") {
+            lockgen::store_path_package(package, manifest_dir, store)
+                .map_err(|error| error.diagnostic(false))
+        } else {
+            request(package, manifest, catalog).map(|request| {
+                requests.push(request);
+                packages.push(package);
+            })
+        };
+        if let Err(error) = result {
+            failures.push((package.name.as_str(), error));
+        }
+    }
+    for (package, result) in
+        packages
+            .into_iter()
+            .zip(fetch_all(store, cache, requests, fetch, &|_| {}))
+    {
+        if let Err(error) = result {
+            failures.push((&package.name, fetch_diagnostic(package, manifest, error)));
+        }
+    }
+    if failures.is_empty() {
+        return Ok(());
+    }
+    failures.sort_by_key(|(name, _)| *name);
+    let mut diagnostic = Diagnostic::new("could not fetch locked packages", ExitCode::Failure);
+    for (name, error) in failures {
+        let detail = std::iter::once(error.headline)
+            .chain(error.causes)
+            .collect::<Vec<_>>()
+            .join(". ");
+        diagnostic.causes.push(format!("{name}: {detail}"));
+        for help in error.help {
+            if !diagnostic.help.contains(&help) {
+                diagnostic.help.push(help);
+            }
+        }
+    }
+    Err(diagnostic)
 }

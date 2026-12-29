@@ -107,6 +107,11 @@ fn table(rows: &[Row<'_>], verbose: bool) -> Vec<String> {
 pub(super) fn run(globals: &Globals) -> ExitCode {
     crate::progress::phase("Reading the lock", None);
     let rows = (|| {
+        let retry = if globals.global {
+            "ks outdated -g"
+        } else {
+            "ks outdated"
+        };
         let paths = scope::require_paths(globals, "outdated")?;
         let (manifest, lock) = scope::read_graph_at(globals, &paths, "outdated")?;
         let dir = paths.manifest.parent().expect("scope files have a parent");
@@ -169,7 +174,18 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             {
                 let result = inspect_root(&input, &catalog, &package.name, dependency)
                     .map_err(|error| {
-                        let diagnostic = error.diagnostic(globals.verbose > 0);
+                        let mut diagnostic = error.diagnostic(globals.verbose > 0);
+                        if let Some(help) =
+                            crate::git::process::cache_read_retry(&mut diagnostic, retry)
+                        {
+                            warnings.push(
+                                Diagnostic::warning(format!(
+                                    "the version check for {} was interrupted",
+                                    package.name
+                                ))
+                                .help(help),
+                            );
+                        }
                         std::iter::once(diagnostic.headline)
                             .chain(diagnostic.causes)
                             .collect::<Vec<_>>()

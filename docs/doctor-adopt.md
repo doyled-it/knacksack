@@ -67,6 +67,8 @@ the lock and checks again for remaining problems. Doctor names a missing generat
 folder by plugin and shows other missing generated files relative to the state
 directory. Use `-v` to see the underlying filesystem error. Repair uses cached
 trees and can fetch missing trees when online.
+If another command clears the Git cache during repair, doctor shows the
+scoped repair command to rerun.
 If repair requires trust approval, doctor gives the sync command that can ask
 for it. For a missing Codex hook grant, doctor suggests `ks sync` for a
 project install or `ks sync -g` for a global install. It includes `--trust`
@@ -116,6 +118,11 @@ JSON `status` is `ok` or `problems`. Each finding has an `id`, `severity`
 (`problem`, `warning`, or `note`), `agent`, `scope`, `headline`, `causes`,
 and `fix`. `agent` and `scope` are null when the finding does not identify a
 specific agent or scope. `causes` and `fix` are arrays.
+The ID `marketplace_folder_missing` identifies a locked folder marketplace
+whose directory is absent. `marketplace_folder_unreadable` identifies other
+folder access failures. `lock_unreadable` identifies a lock that doctor could
+not read or parse.
+
 Notes with the ID `skipped_python_bytecode` also include `package` (the package
 name) and `folder` (the cache folder path relative to the plugin root).
 
@@ -251,6 +258,8 @@ The managed plugin must be enabled. These checks cannot confirm what the
 agent actually loaded. When the validator reports only that the plugin's
 exact name is reserved, adopt records a note and can remove the native copy.
 Other validation errors are reported and the native copy stays installed.
+If another command clears the Git cache during adoption, the retry help
+includes the selected scope, agent, and plugin names.
 If adoption was interrupted after writing the manifest, rerun the command to
 finish sync before the removal checks. Once the managed copy is installed and
 eligible missing hook grants are resolved, the rerun goes directly to those

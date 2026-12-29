@@ -51,8 +51,9 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
             skip_registry_check,
         } => sync::run(globals, &agent, dry_run, trust, skip_registry_check),
         Command::Lock {
+            restore_cache,
             skip_registry_check,
-        } => lock::run(globals, skip_registry_check),
+        } => lock::run(globals, skip_registry_check, restore_cache),
         Command::Update {
             pkg,
             dry_run,

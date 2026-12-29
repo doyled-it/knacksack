@@ -165,6 +165,9 @@ why a command cannot be shown. The default review leaves out the plain "loads ..
 line for a module, because its capability line already says it runs inside
 the agent; `-v` shows it.
 
+For an unknown hook type, the review and local queries display the hook type
+and any command and arguments supplied by the definition.
+
 ## ks lock
 
 Resolve the dependencies in `ks.toml` and write `ks.lock`.
@@ -175,11 +178,16 @@ ks lock [options]
 
 | Option | Effect |
 | --- | --- |
+| `--restore-cache` | Refetch missing remote package trees from the existing lock. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
 An existing lock that already satisfies the manifest is kept, and `ks lock` only replaces the file when the result changes. With `--locked` it reports a stale lock with exit code 4 and leaves the file alone. See [dependency resolution](resolution.md).
 
 If the package cache changes while the lock is being resolved, wait for the other command to finish and run `ks lock` again.
+
+Use `ks lock --restore-cache` to download missing remote package trees
+at the commits and checksums in the current lock. This leaves the manifest,
+lockfile and agent installations untouched. Use `-g` for the global scope.
 
 ## ks update
 
@@ -210,6 +218,9 @@ ks outdated
 
 For each direct dependency the table shows the locked version, the newest version your requirement allows, the latest version, and the registry status. A package held back by another package shows `held by <package>`. A source that cannot be reached is reported on its row, the other rows are still checked and the command exits 0. For a newer compatible registry release, notes name added or changed executable records and flag kinds with undeclared parts. `--json` returns the rows and notes. The command changes nothing.
 
+If another command clears the Git cache during the check, wait for it to
+finish and rerun `ks outdated` in the same scope.
+
 ## ks tree
 
 Show the locked dependency tree, starting from the direct dependencies in `ks.toml`. A package that appears more than once is marked `(*)` after its first appearance. It works offline.
@@ -230,6 +241,9 @@ parts a targeted agent loads in the queried package. `code` uses the
 [local info format](#ks-info). JSON omits `executables` when only the lock
 is available or a loader cannot be read. Text output warns when a loader
 cannot be read.
+
+For a missing cached remote tree, run `ks lock --restore-cache` in the
+same scope, then repeat the query shown by `ks why`.
 
 For a folder marketplace outside the project, the `marketplace folder:` line shows the declared path and its resolved absolute path. With `--json`, the `marketplace_folder` object contains `declared` and `resolved`.
 

@@ -2,6 +2,8 @@ use std::{fs, path::Path, time::Instant};
 
 use assert_cmd::{Command, cargo::cargo_bin_cmd};
 use knacksack::lock::Lock;
+#[cfg(unix)]
+use predicates::prelude::PredicateBooleanExt;
 use predicates::{Predicate, function::function, str::contains};
 
 const CATALOG: &str = r#"{"name":"example-org","plugins":[{"name":"roadmap","source":"./plugins/roadmap"},{"name":"helper","source":"./plugins/helper"}]}"#;
@@ -142,7 +144,55 @@ fn warns_once_about_ignored_files_inside_selected_plugins() {
         .args(["sync", "--agent", "claude", "--dry-run"])
         .assert()
         .success()
-        .stderr(contains_words("could not count Git-ignored files"));
+        .stderr(contains_words("could not count Git-ignored files"))
+        .stderr(
+            contains_words("cause: fatal: not a git repository").or(contains_words(
+                "cause: fatal: gitfile does not point to a valid repository",
+            )),
+        );
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_ignored_file_scan_redacts_git_credentials_before_rendering() {
+    let fixture = Fixture::new();
+    let bin = fixture.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fixture.write("skills/.git", "gitdir: absent");
+    knacksack::exec_support::write_executable(&bin.join("claude"), b"#!/bin/sh\necho '2.1.347'\n");
+    knacksack::exec_support::write_executable(
+        &bin.join("git"),
+        r#"#!/bin/sh
+case " $* " in
+  *" --version "*) echo 'git version 2.45.0' ;;
+  *" ls-files "*)
+    printf 'fatal: could not read https://fixture-user:fixture-\033password@example.invalid/repo?token=fixture-token#fragment\007\n' >&2
+    exit 128
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+
+    let output = fixture
+        .ks()
+        .args(["sync", "--agent", "claude", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(contains_words(
+            "cause: fatal: could not read https://example.invalid/repo",
+        ));
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+    for hidden in [
+        "fixture-user",
+        "fixture-password",
+        "fixture-token",
+        "#fragment",
+        "\x1b",
+        "\x07",
+    ] {
+        assert!(!stderr.contains(hidden), "{stderr}");
+    }
 }
 
 #[cfg(unix)]
@@ -545,6 +595,43 @@ fn missing_folder_fails_lock_and_sync_and_drift_uses_exit_four() {
         assert_eq!(fs::read(project.join("ks.toml")).unwrap(), manifest);
         assert_eq!(fs::read(project.join("ks.lock")).unwrap(), lock);
     }
+}
+
+#[test]
+fn doctor_reports_a_missing_marketplace_folder_separately_from_a_bad_lock() {
+    let fixture = Fixture::new();
+    fixture.ks().arg("lock").assert().success();
+    fs::rename(
+        fixture.root().join("skills"),
+        fixture.root().join("elsewhere"),
+    )
+    .unwrap();
+    let output = fixture
+        .ks()
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .code(1);
+    let json: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let findings = json["findings"].as_array().unwrap();
+    let missing = findings
+        .iter()
+        .find(|finding| finding["id"] == "marketplace_folder_missing")
+        .unwrap_or_else(|| panic!("{json}"));
+    assert_eq!(missing["headline"], "marketplace folder is missing");
+    assert!(missing["causes"][0].as_str().unwrap().contains("../skills"));
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding["id"] != "lock_unreadable")
+    );
+
+    fixture.write("project/ks.lock", "malformed lock");
+    fixture
+        .ks()
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .code(1)
+        .stdout(contains(r#""id":"lock_unreadable""#));
 }
 
 #[test]

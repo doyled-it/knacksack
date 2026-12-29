@@ -72,20 +72,28 @@ pub(super) fn ignored_marketplace_files(
         }
         let output = git
             .ignored_files(&directory, &subdirs)
-            .map_err(|error| error.to_string())
+            .map_err(|error| {
+                let diagnostic = Diagnostic::from(error);
+                let mut causes = vec![diagnostic.headline];
+                causes.extend(diagnostic.causes);
+                causes
+            })
             .and_then(|bytes| {
-                String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())
+                String::from_utf8(bytes).map_err(|error| vec![error.utf8_error().to_string()])
             });
         let output = match output {
             Ok(output) => output,
-            Err(reason) => {
-                notices.push(
-                    Diagnostic::warning(format!(
-                        "could not count Git-ignored files in marketplace `{}`",
-                        sanitize::text(&record.path)
-                    ))
-                    .cause(sanitize::text(&reason).into_owned()),
+            Err(causes) => {
+                let mut warning = Diagnostic::warning(format!(
+                    "could not count Git-ignored files in marketplace `{}`",
+                    sanitize::text(&record.path)
+                ));
+                warning.causes.extend(
+                    causes
+                        .iter()
+                        .map(|cause| sanitize::text(cause).into_owned()),
                 );
+                notices.push(warning);
                 continue;
             }
         };

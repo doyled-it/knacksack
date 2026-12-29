@@ -33,6 +33,39 @@ fn top_level_help_groups_commands_and_shows_examples() {
 }
 
 #[test]
+fn grouped_help_aligns_descriptions_at_all_supported_widths() {
+    for width in 20..=100 {
+        let output = isolated(cargo_bin_cmd!("ks"))
+            .env("COLUMNS", width.to_string())
+            .arg("--help")
+            .assert()
+            .success();
+        let help = String::from_utf8_lossy(&output.get_output().stdout);
+        let groups = help.split_once("Install:\n").unwrap().1;
+        let groups = groups.split_once("\nOptions:").unwrap().0;
+        let columns: BTreeSet<_> = ["init", "new", "completions", "help"]
+            .into_iter()
+            .map(|name| {
+                let mut lines = groups.lines();
+                let row = lines
+                    .find_map(|line| {
+                        let tail = line.strip_prefix("  ")?.strip_prefix(name)?;
+                        (tail.is_empty() || tail.starts_with(' ')).then_some(tail)
+                    })
+                    .unwrap();
+                if row.trim().is_empty() {
+                    let next = lines.next().unwrap();
+                    next.len() - next.trim_start().len()
+                } else {
+                    2 + name.len() + row.len() - row.trim_start().len()
+                }
+            })
+            .collect();
+        assert_eq!(columns.len(), 1, "width {width}: {columns:?}\n{help}");
+    }
+}
+
+#[test]
 fn add_help_lists_exclusion_selectors() {
     let output = isolated(cargo_bin_cmd!("ks"))
         .args(["add", "--help"])
