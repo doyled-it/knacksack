@@ -28,8 +28,10 @@ MCP servers, language servers, modules, monitors and command settings.
 The lock records which parts you approved. If a newer version changes
 a part's definition, its declared powers or code it could run, `ks update`
 asks for a new approval. The publisher's declaration tells you what it
-claims the part needs. `ks` does not enforce it. See the
-[confirmation guide](manage-packages.md#confirm-executable-parts).
+claims the part needs. On macOS and Linux, `ks` runs the commands it
+can wrap inside a sandbox built from that declaration. See the
+[confirmation guide](manage-packages.md#confirm-executable-parts) and
+[how knacksack sandboxes plugin commands](sandbox.md).
 
 ## Commands and their steps
 

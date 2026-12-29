@@ -2,8 +2,6 @@
 
 # Planned work
 
-Every command in `ks --help` works. This page lists what is planned and not built yet.
+Every command in `ks --help` works, and this version lists no command that is planned and not built yet.
 
-## Powers and the confirmation prompt
-
-The prompt that [`ks add`, `ks update` and `ks sync`](manage-packages.md#confirm-executable-parts) show before installing executable parts works today. It lists each part, says what its publisher says it needs, and says that nothing enforces those declarations. Enforcing them with a sandbox is planned and is not available yet.
+Declared powers are enforced on macOS and Linux for the parts knacksack can wrap. See [how knacksack sandboxes plugin commands](sandbox.md) for what each platform enforces and the known gaps.
