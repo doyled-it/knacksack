@@ -52,7 +52,7 @@ example-skill = { path = "skills/example-skill" }
 - Choose at most one source: `git`, `marketplace`, `registry` or `path`.
 - Choose at most one pin: `rev`, `branch` or `tag`. Pins need `git` or `marketplace` and allow only `version = "*"`.
 - `subdir` needs `git`. With `registry`, use `version` to select a release.
-- For `without`, use the [exclusion selectors](commands.md#excluding-parts),. Use the resolved plugin-relative path for modules. Frontmatter hooks require container exclusions.
+- For `without`, use the [exclusion selectors](commands.md#excluding-parts). Use the resolved plugin-relative path for modules. Frontmatter hooks require container exclusions.
 
 ## [marketplaces]
 
@@ -78,5 +78,125 @@ Use the authoring guide for [marketplace entries](authoring.md#add-a-plugin-to-a
 | `[marketplace]` | `name` and `owner` (required, not blank), `description` (optional) |
 | `[[marketplace.plugin]]` | A local plugin by path, or a remote one with `name`, `git`, `subdir`, `rev`, `tag`, `description` and `unpinned`. |
 | Each powers table | `fs.read`, `fs.write`, `net`, `env` and `exec` are lists of short entries. |
+
+### Marketplace entry rules
+
+Marketplace entries describe local and remote plugins.
+
+| Entry | Rules |
+| --- | --- |
+| Marketplace `description` | Optional. |
+| Local plugin `path` | Relative to the marketplace. It must stay inside that folder. |
+| Local scaffold location | `plugins/`, or the common parent of all listed local plugins when they share one. |
+| Remote `name` | Match the remote plugin name. Names must be unique across local and remote entries. |
+| Remote `git` | HTTPS or SSH, with no query or fragment. The URL is copied into both catalogs. |
+| Remote `rev` | Full lowercase 40-digit hexadecimal commit. |
+| Remote `tag` | Git tag, optionally paired with `rev`. |
+| Remote `unpinned` | Set to `true` for the default branch. Omit both pins. |
+| Remote `branch` | Unsupported. |
+| Remote `subdir` | Use forward slashes without parent components such as `..`. Omit at the repository root. |
+| Remote `description` | Optional. Included in the Claude Code catalog. |
+
+- Both catalogs store the repository in `url`.
+- **Repository root.** The generated source kind is `url`.
+- **Subdirectory.** The generated source kind is `git-subdir` with a `path`.
+- Both agents reject `git-subdir` with a path of `.`.
+- Remote plugins supply their own metadata.
+
+| Catalog pin | Manifest key |
+| --- | --- |
+| `ref` | `tag` |
+| `sha` | `rev` |
+
+### Generated marketplace files
+
+The build reads `[marketplace]` and writes two-space JSON with a final newline.
+
+| Entry change | Catalog result |
+| --- | --- |
+| Existing local or remote entry with the same name | Retains handwritten keys, their positions and nested values, including `author` and `dependencies`. |
+| New entry | Contains only generated keys. |
+| Entry removed from manifest | Disappears from both catalogs. |
+| Plugin switches between local and remote or changes remote repository or subdirectory | Drops entry-level `version`, `sha` and `ref`. |
+
+- Catalogs follow manifest entry order.
+- New generated catalog keys append in sorted order.
+- Plugin manifests sort generated keys and keep handwritten field order.
+- Each local entry takes its metadata from `[package]`:
+  - Name
+  - Version
+  - Description
+
+| Claude Code field | Behavior |
+| --- | --- |
+| `name` | Written from the entry. |
+| `source` | Written from the entry. |
+| `description` | Removes an omitted local description. Keeps a remote entry's existing description if the manifest omits it. |
+| `owner.name` | Updated while keeping other owner fields such as `email` and `url`. |
+
+| Codex field | Behavior |
+| --- | --- |
+| `name` | Written from the entry. |
+| `source` | Written from the entry. |
+| `category` | Uses the Claude Code category, then the existing Codex category, then `Productivity`. |
+| `policy.installation` | Defaults to `AVAILABLE` in the compatibility fixture. |
+| `policy.authentication` | Defaults to `ON_INSTALL` in the compatibility fixture. |
+
+- The build derives `.codex-mcp.json` from `.mcp.json`.
+- It replaces `${CLAUDE_PLUGIN_ROOT}/` paths with plugin-relative paths.
+- It sets `cwd` to `.` for command servers.
+- Generated hooks omit `modules`.
+- See the [compatibility proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/agent-assumptions.md#4-codex-plugin-parts-partial).
+
+### Executable powers tables
+
+Declare powers for each runnable command part.
+
+- Both agents are targets by default.
+- Narrow the targets with top-level or `[package]` `agents`.
+
+| Part | Table |
+| --- | --- |
+| Command hook | `[hooks."<file>:<event>:<group>:<hook>"]` |
+| Stdio MCP server or remote MCP header helper | `[mcp.<server>]` |
+| LSP command | `[lsp.<server>]` |
+| Monitor | `[monitor.<name>]` |
+| Module | `[module."<path>"]` |
+| Command setting | `[setting.<key>]`, such as `[setting.statusLine]` |
+
+- The registry shows these entries before installation.
+- Each list allows up to 32 entries.
+- Each entry allows up to 128 bytes.
+- Each table allows up to 4096 bytes.
+- Entries cannot contain quotes, backticks, or invisible or control characters.
+
+| List | Rules |
+| --- | --- |
+| `fs.read` | Rooted paths without `..`. |
+| `fs.write` | Rooted paths without `..`. |
+| `net` | No spaces. |
+| `env` | ASCII letter or underscore first. Remaining characters can be ASCII letters, digits, underscores or parentheses. Example: `ProgramFiles(x86)`. |
+| `exec` | Program name without spaces, or rooted path. Use single ordinary spaces between words, none at either end. No tabs or look-alike spaces. |
+
+`exec` path roots:
+
+- `/`
+- `~/`
+- `./`
+- `.\`
+- Drive prefix followed by `:\` or `:/`
+- `\\`
+
+- Slashes, backslashes and spaces delimit `..` components.
+- Avoid words that start with `-`.
+- After the first space, avoid a slash plus one ASCII letter such as `/K`.
+- Supply the program without arguments.
+- The checks catch common command lines, but `/bin/sh script.sh` passes.
+- See [launch-time path rules](sandbox.md#generated-launcher-contract).
+
+Wrapped commands receive Claude Code's values when supplied:
+
+- `CLAUDE_CODE_MCP_SERVER_NAME`
+- `CLAUDE_CODE_MCP_SERVER_URL`
 
 See also the [ks.lock format](lock.md), which `ks` writes from this file.

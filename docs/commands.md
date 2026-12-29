@@ -200,9 +200,16 @@ $ ks sync [options]
 - For parts that need confirmation, shows the source, what can run per agent and the powers the publisher declares. Use `-v` to see the module line that describes what loads into Claude Code. The default view shows the capability that says the module runs inside the agent.
 - Reviews and local queries show unknown hook types with any commands and arguments supplied by their definitions.
 
-- The review covers hooks, servers, monitors, modules and command settings.
-- Server review includes MCP and language servers.
 - Local `ks why` and `ks info` use the same declaration wording.
+
+**Parts in the review**
+
+- Hooks, including loader and frontmatter hooks.
+- MCP servers.
+- Language servers.
+- Monitors.
+- Modules.
+- Command settings.
 
 See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining and leaving out parts.
 
@@ -502,7 +509,7 @@ $ ks check [options]
 `--against <ref>`
 : Also compare `ks.lock` with the lock at a Git ref. Run from the folder holding `ks.lock`.
 
-- Errors exit 1. Warnings alone exit 0. The status line counts warnings only.
+- The status line counts warnings only.
 - Warns about executable parts with undeclared powers. Fails if a powers table names missing or ignored parts.
 - A marketplace check warns when a local catalog entry disagrees with its `plugin.json` dependencies, or a catalog uses the folder-only `git` source kind. Use `url` in a published catalog.
 - A project check warns about machine-specific absolute marketplace paths. An authoring check warns about dependencies that block release, including local marketplace aliases and paths outside the package.
@@ -519,6 +526,70 @@ $ ks check [options]
 - The default view shows one definition-site location per name in each group. Use `-v` for all distinct findings and unfollowed locations. `--quiet` suppresses these notes.
 - JSON puts notes in `warnings` with `"level": "note"`. Findings appear only in the top-level `code` array, as `{plugin, plugin_path, kind, id, path, code, sandbox}`.
 - `plugin` is the manifest name or the package folder name if omitted. `plugin_path` is relative to the checked folder, or null for that folder itself. `path` is relative to the package folder. `code` uses the [local info format](#ks-info).
+
+**What check validates**
+
+- Manifests.
+- Skill frontmatter.
+- Plugin metadata.
+- Declared powers.
+
+**Marketplace checks**
+
+- Local checks cover the individual components.
+- The checker also detects generated-file drift.
+- Findings show marketplace-relative paths.
+- The summary counts local and remote entries separately.
+- Credentialed Git URLs fail the check.
+- Tag-only and default-branch pins produce warnings.
+- The default check works offline.
+- An unadvertised pin may still exist.
+- Remote checks leave contents and plugin names unverified.
+- Remote probes disable Git prompts and ignore `core.sshCommand`.
+- Use [SSH environment overrides](environment.md#variables) for remote probes.
+- The catalog comparison ignores duplicate dependencies and list order.
+- The build preserves both dependency lists as written.
+- Check and release inspect generated catalogs and manifests for local paths.
+- Check warns about local marketplace dependencies and paths outside a package.
+- Release refuses local marketplace dependencies and paths outside a package.
+
+**Part checks**
+
+- Missing declarations for runnable parts warn.
+- A table naming a missing or universally ignored part fails validation.
+- The registry rejects those tables with `unknown_executable`.
+- Codex ignores a plugin’s `agents/` directory.
+- For agent-only packages, the Codex warning suggests `agents = ["claude"]` in `[package]`.
+- With `without`, check inspects local paths and cached trees for the working lock.
+- Check warns about unmatched selectors.
+- Check warns when remaining skills, commands or agents refer to removed parts.
+
+**Lock comparisons**
+
+| Case | Result |
+| --- | --- |
+| Compared ref has no historical lock | Every approval is new. |
+| Approval set is unchanged | No approval warning. |
+| Ref cannot be resolved | Check fails. |
+
+Accepted Git refs:
+
+- Branch.
+- Tag.
+- Commit.
+- Relative ref.
+
+- Lock comparison runs normal checks.
+- It covers all executable kinds.
+
+**Check results**
+
+| Output | Contents |
+| --- | --- |
+| Exit 1 | Errors. |
+| Exit 0 | Success or warnings only. |
+| JSON | One stdout document with `problems` and `warnings`. |
+| Marketplace JSON | Includes `remote_plugins` and relative `plugin` paths on listed-plugin findings. |
 
 See [checking your work](authoring.md#check-your-work).
 
@@ -538,6 +609,13 @@ $ ks version <major|minor|patch|version> [options]
 
 `--dry-run`
 : Show the change without writing files.
+
+- A component bump resets lower components and clears prerelease and build metadata.
+- The new version must increase SemVer precedence.
+- Build metadata alone cannot increase precedence.
+- The command updates `ks.toml` and both plugin manifests.
+- Rewritten plugin manifests use LF line endings instead of CRLF.
+- `--json` reports old and new versions and files in one document.
 
 See [authoring](authoring.md#set-the-package-version).
 
@@ -563,6 +641,22 @@ $ ks release [options]
 
 `--dry-run`
 : Check the prerequisites and print the commands that would run.
+
+- Uses an annotated `v<version>` tag.
+- **Plugin listed by a marketplace in the same repository.** Uses `<plugin>--v<version>`.
+- Names the upstream remote, defaulting to `origin`.
+- Checks that HEAD appears in the tracking refs from the last fetch or push.
+- Pushes the tag and creates the hosted release.
+- Accepts HTTPS, SSH and SCP-style remotes.
+
+| Host | Automatic detection | Default notes |
+| --- | --- | --- |
+| GitHub | `github.com` | Generates notes and marks SemVer prereleases. |
+| GitLab | Hostnames starting with `gitlab.` | Uses the tag as the description. |
+
+- **Other hosts.** Pass `--host github` or `--host gitlab`.
+- **Notes start with a dash.** Use `--notes=<text>`.
+- `--json` emits one result.
 
 See [authoring](authoring.md#release-the-committed-version).
 

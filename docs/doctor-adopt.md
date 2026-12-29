@@ -32,6 +32,20 @@ $ ks doctor [--fix] [--offline] [--yes]
 > [!WARNING]
 > Both commands skip regular `.pyc` files directly under unshipped `__pycache__` folders. Python can load planted or edited bytecode there undetected. Use `ks doctor -v` to list skipped folders. Codex hook grants compare the full cache.
 
+### Check hook path expansion
+
+Codex 0.170.0 substitutes the installed plugin folder for both braced root variables.
+
+- Substitution works within and next to quotes.
+- Reverse fallback `${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}` works.
+- In double quotes, the shell reads unbraced root variables from the hook environment.
+- `ks` requires the expansion to match exactly.
+- `ks` refuses custom defaults and nested defaults.
+- `ks` refuses `${CLAUDE_PLUGIN_DATA}`, which names a separate data directory.
+- Use `ks doctor -v` or `ks doctor --json` to see refused IDs and expressions.
+- In the fixture, Codex displayed `commands/` entries as skills.
+- In the fixture, Codex ran hooks after trust.
+
 ### Repair
 
 - Default: read-only. With `--fix`, print actions unless quiet, rebuild from cached or fetched trees, report results by agent, then recheck. Preserve enablement choices, previous generations, native installs and unowned settings.
