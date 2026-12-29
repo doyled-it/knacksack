@@ -183,6 +183,7 @@ cargo test --workspace --locked
 - Keep `ks info --local` offline and read-only. Discover parts from the verified tree using the build layout shared by `ks why` and `ks list -v`. Reuse the trust review sections on stdout with the locked source, no prompt, and per-part commands and digests only with `-v`. Explain ignored plugin parts below the review. Keep the JSON output and the lock-only fallback stable. Point to `ks sync` when the tree is unavailable.
 - `ks info` shows a 7-character commit and plain executable lines by default. Full commits, numeric IDs, raw executable IDs and digests are for `-v` and `--json`. `ks publish --dry-run` prints JSON only with `--json`.
 - Apply the same colour and width rules to clap help and usage errors. Use the destination stream to decide colour and stderr to look up the wrapping width for both.
+- In top-level help, align descriptions across all command groups. At narrow widths, put every description on the next line with the same indent.
 - Exit codes: 0 ok, 1 failure, 2 usage or a blocking part launch failure, 3 reserved for a listed command that is not built (none today), 4 `--locked` would change the lock, 126 nonblocking part launch failure before exec.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.

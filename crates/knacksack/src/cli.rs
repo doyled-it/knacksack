@@ -1,8 +1,9 @@
 use clap::{ArgAction, ArgGroup, Parser, Subcommand, ValueEnum, builder::Styles, error::ErrorKind};
+use std::fmt::Write as _;
 
 use crate::{
     manifest::DependencySpec,
-    output::{colour::ColorChoice, sanitize, theme::Theme},
+    output::{colour::ColorChoice, sanitize, theme::Theme, width::wrap},
     sync::edit::{Add, Operation},
 };
 
@@ -133,30 +134,53 @@ impl Cli {
     }
 }
 
-/// Render each help section from the parser's subcommands using Clap's wrapping.
+/// Render the top-level command groups with a shared description column.
 pub(crate) fn grouped_help(command: clap::Command, styles: Styles, width: usize) -> clap::Command {
-    let render = |heading| {
-        let children = command
-            .get_subcommands()
-            .filter(|child| !child.is_hide_set() && help_section(child.get_name()) == heading);
-        clap::Command::new("ks")
-            .subcommands(children.cloned())
-            .subcommand_help_heading(heading)
-            .disable_help_flag(true)
-            .disable_help_subcommand(heading != "Housekeeping")
-            .styles(styles.clone())
-            .term_width(width)
-            .help_template("{all-args}")
-            .render_help()
-            .ansi()
-            .to_string()
-    };
-    let install = render("Install");
-    let author = render("Author");
-    let housekeeping = render("Housekeeping");
+    let mut commands = command.clone();
+    commands.build();
+    let mut children: Vec<_> = commands
+        .get_subcommands()
+        .filter(|child| !child.is_hide_set())
+        .collect();
+    children.sort_by_key(|child| (child.get_display_order(), child.get_name()));
+    let longest = children
+        .iter()
+        .map(|child| child.get_name().len())
+        .max()
+        .unwrap_or(0);
+    let column = longest + 4;
+    let stacked = width < column * 2;
+    let indent = " ".repeat(if stacked { 4 } else { column });
     let header = styles.get_header();
+    let literal = styles.get_literal();
+    let mut groups = String::new();
+    for heading in ["Install", "Author", "Housekeeping"] {
+        writeln!(groups, "{header}{heading}:{header:#}").unwrap();
+        for child in children
+            .iter()
+            .filter(|child| help_section(child.get_name()) == heading)
+        {
+            let name = child.get_name();
+            write!(groups, "  {literal}{name}{literal:#}").unwrap();
+            let about = child
+                .get_about()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let lines = wrap(&about, width, &indent, &indent);
+            if stacked {
+                writeln!(groups).unwrap();
+                writeln!(groups, "{}", lines.join("\n")).unwrap();
+            } else if let Some((first, rest)) = lines.split_first() {
+                writeln!(groups, "{}", &first[2 + name.len()..]).unwrap();
+                for line in rest {
+                    writeln!(groups, "{line}").unwrap();
+                }
+            }
+        }
+        writeln!(groups).unwrap();
+    }
     command.help_template(format!(
-        "{{usage-heading}} {{usage}}\n\n{install}\n{author}\n{housekeeping}\n\
+        "{{usage-heading}} {{usage}}\n\n{groups}\
          {header}Options:{header:#}\n{{options}}{{after-help}}"
     ))
 }
@@ -166,7 +190,7 @@ fn help_section(name: &str) -> &'static str {
         "new" | "check" | "version" | "release" | "publish" | "yank" | "unyank" | "marketplace" => {
             "Author"
         }
-        "self" | "cache" | "completions" => "Housekeeping",
+        "self" | "cache" | "completions" | "help" => "Housekeeping",
         _ => "Install",
     }
 }
