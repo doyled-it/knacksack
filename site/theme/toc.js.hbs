@@ -1,0 +1,67 @@
+class MDBookSidebarScrollbox extends HTMLElement {
+    connectedCallback() {
+        this.innerHTML = '{{#toc}}{{/toc}}';
+        const chapterLinks = [...this.querySelectorAll('.chapter-link-wrapper > a[href]')];
+        const chapterPath = url => new URL(url).pathname.replace(/(?:\/index\.html|\.html|\/)$/, '');
+        const currentPath = chapterPath(location.href);
+
+        for (const link of chapterLinks) {
+            link.href = path_to_root + link.getAttribute('href');
+        }
+        const current = chapterLinks.find(link => chapterPath(link.href) === currentPath);
+        if (current) {
+            current.classList.add('active');
+            current.setAttribute('aria-current', 'page');
+        }
+
+        const foldState = new Map();
+        try {
+            for (const [key, open] of JSON.parse(sessionStorage.getItem('knacksack-folds') || '[]')) {
+                foldState.set(key, open);
+            }
+        } catch {
+            // Navigation remains available when storage is disabled.
+        }
+
+        for (const [index, toggle] of [...this.querySelectorAll('.chapter-fold-toggle')].entries()) {
+            const row = toggle.closest('.chapter-item');
+            const children = row.querySelector(':scope > ol');
+            const link = row.querySelector(':scope > .chapter-link-wrapper > a[href]');
+            const key = link.pathname;
+            const title = link.textContent.trim();
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'chapter-fold-toggle';
+            children.id = 'docs-group-' + index;
+            button.setAttribute('aria-controls', children.id);
+            toggle.replaceWith(button);
+
+            const setExpanded = expanded => {
+                row.classList.toggle('expanded', expanded);
+                button.setAttribute('aria-expanded', String(expanded));
+                button.setAttribute('aria-label', (expanded ? 'Collapse ' : 'Expand ') + title);
+            };
+            const currentBranch = current && row.contains(current);
+            const shortGroup = children.children.length <= 3;
+            setExpanded(currentBranch || (foldState.get(key) ?? shortGroup));
+            button.addEventListener('click', () => {
+                const expanded = button.getAttribute('aria-expanded') !== 'true';
+                setExpanded(expanded);
+                foldState.set(key, expanded);
+                try {
+                    sessionStorage.setItem('knacksack-folds', JSON.stringify([...foldState]));
+                } catch {
+                    // The button still works for the current page.
+                }
+            });
+        }
+        if (current) {
+            requestAnimationFrame(() => {
+                const clipped = current.getBoundingClientRect().bottom - this.getBoundingClientRect().bottom;
+                if (clipped > 0) this.scrollTop += clipped + 12;
+            });
+        }
+    }
+}
+
+window.customElements.define('mdbook-sidebar-scrollbox', MDBookSidebarScrollbox);

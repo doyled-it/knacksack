@@ -1,10 +1,12 @@
 """Tests for scripts/docs_site.py. Run: python3 -I -m unittest scripts/test_docs_site.py"""
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -221,15 +223,27 @@ class HtmlCheckTests(unittest.TestCase):
         write(self.build, "CNAME", "knacksack.doyled-it.com\n")
         self.assertIn("CNAME", "\n".join(docs_site.html_problems(self.build)))
 
-    def test_absolute_links_to_the_site_root_are_reported(self):
-        self.page("index.html", '<h1>H</h1><a href="/a.html">A</a>')
-        self.page("a.html", "<h1>A</h1>")
-        self.assertIn("relative", "\n".join(docs_site.html_problems(self.build)))
+    def test_links_and_assets_can_cross_between_the_landing_page_and_book(self):
+        self.page("index.html", '<h1>H</h1><a href="/docs/#topic">Docs</a>')
+        self.page("docs/index.html", '<h1 id="topic">Topic</h1><a href="/">Home</a>')
+        self.page("docs/404.html", '<h1>Missing</h1><script src="book.js"></script>')
+        write(self.build, "docs/book.js", "")
+        self.assertEqual(docs_site.html_problems(self.build), [])
+
+    def test_links_and_assets_cannot_escape_the_site(self):
+        self.page("docs/index.html", '<h1>H</h1><a href="../../outside">X</a>'
+                  '<script src="/../outside"></script><a href="/missing/">Missing</a>')
+        problems = "\n".join(docs_site.html_problems(self.build))
+        self.assertEqual(problems.count("leaves the site"), 2)
+        self.assertIn("/missing/ points at a missing file", problems)
 
 
 class ContrastTests(unittest.TestCase):
     def test_ratio_of_black_on_white_is_21(self):
         self.assertAlmostEqual(docs_site.contrast_ratio("#000000", "#ffffff"), 21.0, places=2)
+
+    def test_oklch_black_and_white_match_hex(self):
+        self.assertAlmostEqual(docs_site.contrast_ratio("oklch(0 0 0)", "oklch(1 0 0)"), 21.0)
 
     def test_short_hex_is_accepted(self):
         self.assertAlmostEqual(docs_site.contrast_ratio("#fff", "#000"), 21.0, places=2)
@@ -327,7 +341,8 @@ class TableCssTests(unittest.TestCase):
 class LayoutCheckTests(unittest.TestCase):
     def build(self, tmp):
         for name in ("index.html", "wide.html", "print.html", "404.html"):
-            (Path(tmp) / name).write_text("<html></html>", encoding="utf-8")
+            write(tmp, f"docs/{name}", "<html></html>")
+        write(tmp, "index.html", "<html></html>")
 
     def dom(self, items):
         import html
@@ -354,7 +369,14 @@ class LayoutCheckTests(unittest.TestCase):
             problems = docs_site.layout_problems(tmp, "chrome", run_browser=lambda *a: self.dom([]))
         self.assertEqual(problems, [])
 
-    def test_the_harness_lists_book_pages_and_both_widths_but_not_print_or_404(self):
+    def test_header_offset_is_reported_with_page_width_and_sidebar_state(self):
+        issue = {"w": 320, "page": "docs/index.html", "what": "header with sidebar visible", "top": 96}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.build(tmp)
+            problems = docs_site.layout_problems(tmp, "chrome", run_browser=lambda *a: self.dom([issue]))
+        self.assertEqual(problems, ["docs/index.html at 320px: header with sidebar visible starts at 96px instead of 0px"])
+
+    def test_the_harness_lists_landing_and_book_pages_and_all_widths_but_not_print_or_404(self):
         captured = {}
 
         def browser(binary, url, profile):
@@ -367,8 +389,8 @@ class LayoutCheckTests(unittest.TestCase):
             self.build(tmp)
             docs_site.layout_problems(tmp, "chrome", run_browser=browser)
         harness = captured["harness"]
-        self.assertIn('["index.html", "wide.html"]', harness)
-        self.assertIn("[390, 820]", harness)
+        self.assertIn('["docs/index.html", "docs/wide.html", "index.html"]', harness)
+        self.assertIn("[320, 390, 820, 1440]", harness)
 
     def test_a_browser_that_prints_no_result_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -379,6 +401,70 @@ class LayoutCheckTests(unittest.TestCase):
     def test_browser_is_taken_from_the_chrome_variable(self):
         self.assertEqual(docs_site.find_browser({"CHROME": sys.executable}), sys.executable)
         self.assertIsNone(docs_site.find_browser({"CHROME": "/no/such/browser"}))
+
+
+class OutputTests(unittest.TestCase):
+    def test_all_legacy_urls_redirect_to_the_book(self):
+        legacy_pages = (
+            "404", "authoring", "checksum", "commands", "concepts", "doctor-adopt",
+            "environment", "executable-parts", "getting-started", "install", "lock",
+            "manage-packages", "manifest", "migrate", "planned", "registry-deploy",
+            "registry-index", "registry-keys", "registry-mirror", "registry-service",
+            "registry-staging-checklist", "resolution", "sandbox", "toc", "try-local-changes",
+        )
+        expected = ["/index.html /docs/index.html 301"]
+        expected.extend(
+            f"/{page}{suffix} /docs/{page}.html 301"
+            for page in legacy_pages
+            for suffix in (".html", "", "/")
+        )
+        redirects = (docs_site.SITE / "_redirects").read_text(encoding="utf-8")
+        rules = [line for line in redirects.splitlines() if line and not line.startswith("#")]
+        self.assertCountEqual(rules, expected)
+
+    def test_build_stages_the_root_files_next_to_the_book(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "site"
+            write(build, "stale.html", "previous build")
+
+            def mdbook(command, **kwargs):
+                self.assertEqual(command, ["mdbook", "build", str(docs_site.SITE)])
+                write(build, "docs/index.html", "book entry point")
+                return subprocess.CompletedProcess(command, 0)
+
+            with (
+                patch.object(docs_site, "BUILD", build),
+                patch.object(docs_site, "cmd_stage", return_value=True),
+                patch.object(docs_site, "ensure_mdbook", return_value="mdbook"),
+                patch.object(docs_site.subprocess, "run", side_effect=mdbook),
+                patch.object(docs_site, "cmd_check", return_value=True) as check,
+            ):
+                self.assertTrue(docs_site.cmd_build())
+                check.assert_called_once_with()
+            self.assertEqual((build / "docs/index.html").read_text(), "book entry point")
+            self.assertFalse((build / "stale.html").exists())
+            assets = (docs_site.SITE / "assets").rglob("*")
+            root_files = ["index.html", "404.html", "_redirects"]
+            root_files.extend(path.relative_to(docs_site.SITE) for path in assets if path.is_file())
+            for name in root_files:
+                with self.subTest(file=name):
+                    self.assertEqual((build / name).read_bytes(), (docs_site.SITE / name).read_bytes())
+
+    def test_legacy_redirects_need_a_built_book_and_valid_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "site"
+            redirects = write(tmp, "source_redirects", "/commands.html /docs/commands.html 301\n")
+            self.assertIn("missing docs/index.html", docs_site.output_problems(build, redirects))
+            write(build, "index.html", "")
+            write(build, "404.html", "")
+            write(build, "docs/index.html", "")
+            write(build, "_redirects", redirects.read_text())
+            self.assertEqual(
+                docs_site.output_problems(build, redirects),
+                ["invalid legacy redirect: /commands.html /docs/commands.html 301"],
+            )
+            write(build, "docs/commands.html", "")
+            self.assertEqual(docs_site.output_problems(build, redirects), [])
 
 
 class WorkerConfigTests(unittest.TestCase):

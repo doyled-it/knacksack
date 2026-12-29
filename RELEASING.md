@@ -117,14 +117,20 @@ The docs site is served by Cloudflare Workers static assets at
 checks the site; it holds no Cloudflare token and has no deploy job.
 
 The build command, which runs on Linux x86_64 with `python3` and no Rust
-toolchain, downloads the pinned and checksum-verified mdBook and builds the site:
+toolchain, downloads the pinned and checksum-verified mdBook and builds the site.
 
 ```sh
 python3 -I scripts/docs_site.py build
 ```
 
-The deploy command is `npx wrangler deploy`. The layout check needs Chrome and
-is skipped when the build image has none.
+mdBook writes the book to `target/docs-site/docs/`. The build adds the landing
+page, root 404 page, shared assets and Cloudflare's `_redirects` file at the root of
+`target/docs-site`. Keep the old page URLs in `site/_redirects` when moving a
+published page.
+
+Deploy with `npx wrangler deploy`. For local layout verification at 320, 390,
+820 and 1440 px, set `DOCS_REQUIRE_BROWSER=1` when running the build. CI requires
+Chrome. The Cloudflare build skips the layout check when its image lacks Chrome.
 
 One-time dashboard steps, done by the maintainer in Cloudflare:
 
