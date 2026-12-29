@@ -15,6 +15,9 @@ use crate::{
     store::Store,
 };
 
+// Keep the original text in the structured diff and notes arrays.
+pub(crate) const LEGACY_JSON_POWER_NOTE: &str = "  Nothing enforces this yet.";
+
 pub(super) fn packages(old: &Lock, new: &Lock) -> Vec<String> {
     let mut by_name: BTreeMap<_, (Option<&LockedPackage>, Option<&LockedPackage>)> =
         BTreeMap::new();
@@ -53,7 +56,7 @@ pub(crate) fn approvals(
     trees: Option<&mut Trees<'_>>,
     reviewed: &[Needed],
 ) -> Vec<String> {
-    approvals_for_agents(old, new, verbose, trees, reviewed, &BTreeMap::new())
+    approvals_for_agents(old, new, verbose, trees, reviewed, &BTreeMap::new(), false)
 }
 
 pub(super) fn approvals_for_agents(
@@ -63,6 +66,7 @@ pub(super) fn approvals_for_agents(
     mut trees: Option<&mut Trees<'_>>,
     reviewed: &[Needed],
     unavailable_hooks: &BTreeMap<String, BTreeSet<String>>,
+    legacy_json_power_note: bool,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     // Parts that keep their approval are noise unless something else asks, or with `-v`.
@@ -182,7 +186,13 @@ pub(super) fn approvals_for_agents(
                 let after = trees.part_powers(&package.checksum, approval);
                 match (before, after) {
                     (Some(before), Some(after)) => {
-                        lines.extend(powers::changes(before.as_ref(), after.as_ref()));
+                        let changes = powers::changes(before.as_ref(), after.as_ref());
+                        let include_legacy_note =
+                            legacy_json_power_note && after.is_some() && !changes.is_empty();
+                        lines.extend(changes);
+                        if include_legacy_note {
+                            lines.push(LEGACY_JSON_POWER_NOTE.into());
+                        }
                     }
                     (None, _) => lines.push("  earlier powers are not available".to_owned()),
                     (_, None) => lines.push("  updated powers are not available".to_owned()),
@@ -670,6 +680,11 @@ mod tests {
         };
         let old = locked("1.0.0", "fs.write=['~/.cache/x']", &store);
         let new = locked("1.1.0", "net=['example.org']", &preview);
+        let changed = [
+            "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
+            "  the publisher no longer says it writes `~/.cache/x`",
+            "  the publisher now also says it connects to `example.org`",
+        ];
         assert_eq!(
             approvals(
                 &old,
@@ -678,12 +693,19 @@ mod tests {
                 Some(&mut Trees::new(&store, &preview)),
                 &[]
             ),
-            [
-                "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
-                "  the publisher no longer says it writes `~/.cache/x`",
-                "  the publisher now also says it connects to `example.org`",
-                &format!("  {}", crate::output::powers::DECLARED_NOTE),
-            ]
+            changed
+        );
+        assert_eq!(
+            approvals_for_agents(
+                &old,
+                &new,
+                false,
+                Some(&mut Trees::new(&store, &preview)),
+                &[],
+                &BTreeMap::new(),
+                true,
+            ),
+            [changed.as_slice(), &["  Nothing enforces this yet."]].concat()
         );
         std::fs::remove_dir_all(store.tree_path(&old.packages[0].checksum)).unwrap();
         assert_eq!(

@@ -71,8 +71,8 @@ fn add_help_describes_shared_marketplace_and_package_options() {
 }
 
 #[test]
-fn declaration_note_has_one_source() {
-    use knacksack::output::powers::DECLARED_NOTE;
+fn publisher_claim_note_has_one_source() {
+    use knacksack::output::powers::PUBLISHER_CLAIM_NOTE;
     use std::{fs, path::Path};
 
     fn find_duplicates(dir: &Path, duplicates: &mut Vec<String>) {
@@ -87,7 +87,7 @@ fn declaration_note_has_one_source() {
             let allowed = if path.ends_with("output/powers.rs") {
                 lines
                     .iter()
-                    .position(|line| line.starts_with("pub const DECLARED_NOTE: &str ="))
+                    .position(|line| line.starts_with("pub const PUBLISHER_CLAIM_NOTE: &str ="))
                     .map(|definition| {
                         let first = lines[..definition]
                             .iter()
@@ -100,7 +100,7 @@ fn declaration_note_has_one_source() {
                 None
             };
             for (number, line) in lines.into_iter().enumerate() {
-                if line.contains(DECLARED_NOTE)
+                if line.contains(PUBLISHER_CLAIM_NOTE)
                     && !allowed
                         .as_ref()
                         .is_some_and(|range| range.contains(&number))
@@ -116,7 +116,10 @@ fn declaration_note_has_one_source() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut duplicates,
     );
-    assert!(duplicates.is_empty(), "use DECLARED_NOTE in {duplicates:?}");
+    assert!(
+        duplicates.is_empty(),
+        "use PUBLISHER_CLAIM_NOTE in {duplicates:?}"
+    );
 }
 
 #[test]

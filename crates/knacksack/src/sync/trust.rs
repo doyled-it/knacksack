@@ -3416,7 +3416,7 @@ mod tests {
                 Run::On,
                 Launch::Command,
                 true,
-                crate::output::powers::DECLARED_NOTE,
+                "Nothing enforces this on this computer.",
             ),
             (
                 mac,
@@ -4474,14 +4474,6 @@ mod tests {
     fn an_empty_declaration_reports_the_publisher_claim_and_sandbox() {
         let part = hook(Case::New).with_powers(PowerTable::default());
         let lines = review_lines(std::slice::from_ref(&part), false);
-        let said = crate::output::powers::statement(Some(&PowerTable::default()));
-        assert_eq!(
-            said,
-            format!(
-                "The publisher declares nothing. {}",
-                crate::output::powers::DECLARED_NOTE
-            )
-        );
         assert!(
             lines.contains(&"The publisher declares nothing.".into()),
             "{lines:?}"

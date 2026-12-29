@@ -2,8 +2,8 @@
 //!
 //! `power_lines` turns a canonical table into sentences. The renderer sanitizes
 //! each entry and wraps it in backticks. The table is what the publisher says the
-//! part needs. Every sentence about it names the publisher and ends with
-//! [`DECLARED_NOTE`], because nothing enforces a declaration.
+//! part needs. Attribute the declaration to the publisher and let the sandbox
+//! status describe local enforcement. Without local status, add neutral attribution.
 
 use std::io::{self, Write};
 
@@ -20,9 +20,8 @@ const CONNECT: &str = "connects to";
 const ENVIRONMENT: &str = "reads environment variable";
 const RUN: &str = "runs";
 
-/// Said once after every statement about a declaration. #18 (sandbox) changes this
-/// wording when enforcement exists, so keep it in this one place.
-pub const DECLARED_NOTE: &str = "Nothing enforces this yet.";
+/// Attribution for a declaration shown without local sandbox status.
+pub const PUBLISHER_CLAIM_NOTE: &str = "This is the publisher's claim.";
 
 const UNDECLARED_STATEMENT: &str =
     "does not say what it may do: assume it can read and write anything and reach any server";
@@ -94,13 +93,13 @@ fn broad(entry: &str, is_path: bool, is_net: bool) -> bool {
     false
 }
 
-/// What the publisher says a part needs, as one attributed sentence that ends with
-/// [`DECLARED_NOTE`]. An absent table calls for caution and names no publisher claim.
+/// What the publisher says a part needs when no local sandbox status is available.
+/// An absent table calls for caution and names no publisher claim.
 pub fn statement(table: Option<&PowerTable>) -> String {
     let Some(table) = table else {
         return UNDECLARED_STATEMENT.to_owned();
     };
-    format!("{} {DECLARED_NOTE}", declaration(table))
+    format!("{} {PUBLISHER_CLAIM_NOTE}", declaration(table))
 }
 
 fn declaration(table: &PowerTable) -> String {
@@ -155,14 +154,11 @@ pub(crate) fn changes(before: Option<&PowerTable>, after: Option<&PowerTable>) -
                 .map(|line| format!("  {prefix} {}", line.plain())),
         );
     }
-    if !lines.is_empty() {
-        lines.push(format!("  {DECLARED_NOTE}"));
-    }
     lines
 }
 
 /// Write the attributed statement on one line. With `detail`, list the declared entries
-/// under it. An absent declaration is drawn in the warning colour.
+/// under it.
 pub(crate) fn write_prompt_declaration(
     out: &mut impl Write,
     theme: &Theme,
@@ -259,24 +255,24 @@ mod tests {
         "does not say what it may do: assume it can read and write anything and reach any server";
 
     #[test]
-    fn a_declaration_is_attributed_to_the_publisher_and_says_nothing_enforces_it() {
+    fn a_declaration_without_local_status_is_attributed_to_the_publisher() {
         let declared = table(&["~/.claude/projects", "./"], &[], &[], &[], &["git"]);
         assert_eq!(
             statement(Some(&declared)),
             format!(
-                "The publisher says it only reads `./` (broad) and `~/.claude/projects` and runs `git`. {DECLARED_NOTE}"
+                "The publisher says it only reads `./` (broad) and `~/.claude/projects` and runs `git`. {PUBLISHER_CLAIM_NOTE}"
             )
         );
         let hosts = table(&[], &[], &["example.test"], &[], &["git"]);
         assert_eq!(
             statement(Some(&hosts)),
             format!(
-                "The publisher says it only connects to `example.test` and runs `git`. {DECLARED_NOTE}"
+                "The publisher says it only connects to `example.test` and runs `git`. {PUBLISHER_CLAIM_NOTE}"
             )
         );
         assert_eq!(
             statement(Some(&PowerTable::default())),
-            format!("The publisher declares nothing. {DECLARED_NOTE}")
+            format!("The publisher declares nothing. {PUBLISHER_CLAIM_NOTE}")
         );
         assert_eq!(statement(None), UNDECLARED);
     }
@@ -291,7 +287,7 @@ mod tests {
         for table in &tables {
             let text = statement(Some(table));
             assert!(text.starts_with("The publisher "), "{text}");
-            assert!(text.ends_with(DECLARED_NOTE), "{text}");
+            assert!(text.ends_with(PUBLISHER_CLAIM_NOTE), "{text}");
             for fact in ["reads nothing", "writes nothing", "reaches no servers"] {
                 assert!(!text.contains(fact), "{text}");
             }
@@ -305,18 +301,18 @@ mod tests {
         let many = table(&[], &["./a", "./b"], &[], &["A", "B"], &["git", "ls"]);
         assert_eq!(
             statement(Some(&home)),
-            format!("The publisher says it only reads `~` (broad). {DECLARED_NOTE}")
+            format!("The publisher says it only reads `~` (broad). {PUBLISHER_CLAIM_NOTE}")
         );
         assert_eq!(
             statement(Some(&one)),
             format!(
-                "The publisher says it only reads environment variable `ProgramFiles(x86)`. {DECLARED_NOTE}"
+                "The publisher says it only reads environment variable `ProgramFiles(x86)`. {PUBLISHER_CLAIM_NOTE}"
             )
         );
         assert_eq!(
             statement(Some(&many)),
             format!(
-                "The publisher says it only writes `./a` and `./b`, reads environment variables `A` and `B` and runs `git` and `ls`. {DECLARED_NOTE}"
+                "The publisher says it only writes `./a` and `./b`, reads environment variables `A` and `B` and runs `git` and `ls`. {PUBLISHER_CLAIM_NOTE}"
             )
         );
     }
@@ -361,7 +357,7 @@ mod tests {
                     "  {line}\n  Declared entries:\n    reads `./` {broad}\n    reads `~/.claude/projects`\n    runs `git`\n"
                 )
             );
-            let empty = format!("  The publisher declares nothing. {DECLARED_NOTE}\n");
+            let empty = format!("  The publisher declares nothing. {PUBLISHER_CLAIM_NOTE}\n");
             let none = PowerTable::default();
             assert_eq!(render(Some(&none), false), empty);
             assert_eq!(render(Some(&none), true), empty);
@@ -387,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn changes_are_attributed_to_the_publisher_and_say_nothing_enforces_them() {
+    fn changes_are_attributed_to_the_publisher() {
         let old = table(&[], &["~/.cache/x"], &["example.test"], &[], &[]);
         let new = table(&[], &[], &["example.org", "example.test"], &[], &[]);
         assert_eq!(
@@ -395,7 +391,6 @@ mod tests {
             [
                 "  the publisher no longer says it writes `~/.cache/x`".to_owned(),
                 "  the publisher now also says it connects to `example.org`".to_owned(),
-                format!("  {DECLARED_NOTE}"),
             ]
         );
         assert!(changes(Some(&new), Some(&new)).is_empty());
@@ -406,10 +401,7 @@ mod tests {
         let new = table(&["~"], &[], &[], &[], &[]);
         assert_eq!(
             changes(None, Some(&new)),
-            [
-                "  the publisher now also says it reads `~` (broad)".to_owned(),
-                format!("  {DECLARED_NOTE}"),
-            ]
+            ["  the publisher now also says it reads `~` (broad)"]
         );
     }
 

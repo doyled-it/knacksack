@@ -76,6 +76,8 @@ pub struct Request<'a> {
     pub verbose: bool,
     /// Include raw hook IDs in structured recovery warnings.
     pub raw_hook_ids: bool,
+    /// Preserve the legacy powers note in structured diff and notes arrays.
+    pub legacy_json_power_note: bool,
     /// Rebuild generated copies with declared commands unwrapped.
     pub no_sandbox: bool,
     /// Override the default sandbox launch probe.
@@ -1118,6 +1120,7 @@ impl Engine<'_> {
                     Some(&mut trees),
                     &[],
                     &unavailable_hooks,
+                    request.legacy_json_power_note,
                 ));
                 if report.diff.is_empty() {
                     report.diff.push("No package changes".into());
@@ -1313,6 +1316,7 @@ impl Engine<'_> {
                         &report.needed
                     },
                     &unavailable_hooks,
+                    request.legacy_json_power_note,
                 ));
             }
             report.lock = prospective;
