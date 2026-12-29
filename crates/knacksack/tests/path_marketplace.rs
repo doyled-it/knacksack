@@ -147,6 +147,49 @@ fn warns_once_about_ignored_files_inside_selected_plugins() {
 }
 
 #[cfg(unix)]
+#[test]
+fn failed_ignored_file_scan_redacts_git_credentials_before_rendering() {
+    let fixture = Fixture::new();
+    let bin = fixture.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fixture.write("skills/.git", "gitdir: absent");
+    knacksack::exec_support::write_executable(&bin.join("claude"), b"#!/bin/sh\necho '2.1.347'\n");
+    knacksack::exec_support::write_executable(
+        &bin.join("git"),
+        r#"#!/bin/sh
+case " $* " in
+  *" --version "*) echo 'git version 2.45.0' ;;
+  *" ls-files "*)
+    printf 'fatal: could not read https://fixture-user:fixture-\033password@example.invalid/repo?token=fixture-token#fragment\007\n' >&2
+    exit 128
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+
+    let output = fixture
+        .ks()
+        .args(["sync", "--agent", "claude", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(contains_words(
+            "cause: fatal: could not read https://example.invalid/repo",
+        ));
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+    for hidden in [
+        "fixture-user",
+        "fixture-password",
+        "fixture-token",
+        "#fragment",
+        "\x1b",
+        "\x07",
+    ] {
+        assert!(!stderr.contains(hidden), "{stderr}");
+    }
+}
+
+#[cfg(unix)]
 fn clone_git_fixture(fixture: &Fixture, path: &std::ffi::OsStr) {
     use std::process::Command as Process;
 

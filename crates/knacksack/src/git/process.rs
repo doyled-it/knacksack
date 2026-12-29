@@ -1062,6 +1062,9 @@ impl Invocation {
         if let Some(url) = self.raw_url.as_ref() {
             stderr = stderr.replace(url, &redact_url(url));
         }
+        // Remove invisible characters before finding URL boundaries so they
+        // cannot split a credential into a fragment the redactor misses.
+        stderr.retain(|ch| matches!(ch, '\n' | '\t') || !crate::output::sanitize::is_unsafe(ch));
         stderr = redact_stderr(&stderr);
         let mut end = stderr.len().min(STDERR_EXCERPT);
         while !stderr.is_char_boundary(end) {
