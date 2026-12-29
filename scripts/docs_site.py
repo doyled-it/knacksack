@@ -234,6 +234,17 @@ async function run() {
       if (brand && brand.scrollWidth > brand.clientWidth + 1) {
         out.push({w, page, what: 'wordmark', scroll: brand.scrollWidth, client: brand.clientWidth});
       }
+      if (brand && testTheme) {
+        // Exercise a wider fallback even on hosts where the bundled font fits.
+        brand.style.fontFamily = 'monospace';
+        brand.style.fontSize = '2rem';
+        if (brand.scrollWidth > brand.clientWidth + 1) {
+          out.push({w, page, what: 'wordmark with a wider fallback font',
+            scroll: brand.scrollWidth, client: brand.clientWidth});
+        }
+        brand.style.removeProperty('font-family');
+        brand.style.removeProperty('font-size');
+      }
       if (header && sidebar) {
         const initiallyVisible = sidebar.checked;
         for (const visible of [!initiallyVisible, initiallyVisible]) {

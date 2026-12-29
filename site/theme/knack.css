@@ -248,15 +248,6 @@ th:last-child {
     min-width: 15ch;
 }
 
-@media (max-width: 389px) {
-    #main table .table-code-narrow-break {
-        display: inline-block;
-        max-inline-size: 100%;
-        white-space: normal;
-        overflow-wrap: anywhere;
-    }
-}
-
 /* Muted text for secondary lines. */
 .muted {
     color: var(--fg-muted);
@@ -322,6 +313,13 @@ blockquote:not(.blockquote-tag) {
     .content td code {
         display: inline-block;
         max-width: 100%;
+    }
+
+    #main table .table-code-narrow-break {
+        display: inline-block;
+        max-inline-size: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
     }
 
     .content td:first-child {
@@ -1024,5 +1022,11 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
     .site-header noscript {
         grid-column: 1 / -1;
         grid-row: 2;
+    }
+}
+
+@media (max-width: 360px) {
+    #mdbook-menu-bar .site-brand-name {
+        display: none;
     }
 }
