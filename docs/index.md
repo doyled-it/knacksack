@@ -16,7 +16,7 @@ Manage skills and plugins for Claude Code and Codex with `ks`.
 
 - [Install knacksack](install.md) from source.
 - [Install your first skill](getting-started.md) in about ten minutes.
-- [Migrate native plugins](migrate.md) from `claude plugin` or `codex plugin`.
+- [Move from `claude plugin` or `codex plugin`](migrate.md).
 
 ## Guides
 
@@ -44,4 +44,4 @@ Look up commands, settings or file formats:
 - [How knacksack works](concepts.md)
 - [How dependency resolution works](resolution.md)
 
-knacksack uses the GNU Affero General Public License v3.0 or later. [Source code](https://github.com/doyled-it/knacksack).
+knacksack is licensed under the GNU Affero General Public License v3.0 or later. [Source code](https://github.com/doyled-it/knacksack).
