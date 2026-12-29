@@ -40,8 +40,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  1.0s
-Preparing packages  1.1s
+Fetching packages  1.6s
+Preparing packages  1.9s
 Source
 hooky 1.0.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
@@ -91,8 +91,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.4s
-Preparing packages  0.6s
+Fetching packages  0.6s
+Preparing packages  0.8s
 Source
 hooky 1.0.0   new source
   from git+https://example.test/hooky. You have not installed anything from it
@@ -130,9 +130,9 @@ ks cannot verify this code.
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  0.8s
-Resolved 1 package in 667ms
-Installed 1 package in 1.64s
+Applying  1.0s
+Resolved 1 package in 892ms
+Installed 1 package in 1.86s
  + hooky 1.0.0 (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -160,8 +160,8 @@ digest = "sha256:644bce77ae3eafecd2c44697dfc0ec9eec3e60ef829cfffc20e41fd4365cf81
 powers = "sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee"
 $ ks update
 hooky 1.0.0 -> 1.0.1
-Resolved 1 package in 1.72s
-Updated 1 package in 2.27s
+Resolved 1 package in 2.44s
+Updated 1 package in 3.48s
  ~ hooky 1.0.1 (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -194,8 +194,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.6s
-Preparing packages  0.7s
+Fetching packages  1.2s
+Preparing packages  1.5s
 hooky 1.0.1 -> 1.0.2
 hooky's hook: session_start (hooks/hooks.json) (code shipped with this package changed since you approved 1.0.1)
 hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.1)
@@ -236,9 +236,9 @@ ks cannot verify this code.
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
 Let hooky run this code? yes
-Applying  0.8s
-Resolved 1 package in 749ms
-Updated 1 package in 1.54s
+Applying  1.8s
+Resolved 1 package in 1.54s
+Updated 1 package in 3.02s
  ~ hooky 1.0.2 (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -261,8 +261,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.5s
-Preparing packages  0.6s
+Fetching packages  1.4s
+Preparing packages  1.8s
 hooky 1.0.2 -> 1.0.3
 hooky's MCP server: demo-mcp is unchanged since 1.0.2
 hooky's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.0.2)
@@ -291,9 +291,9 @@ ks cannot verify this code.
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
 Let hooky run this code? yes
-Applying  0.8s
-Resolved 1 package in 691ms
-Updated 1 package in 1.29s
+Applying  2.0s
+Resolved 1 package in 1.84s
+Updated 1 package in 3.42s
  ~ hooky 1.0.3 (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -314,13 +314,12 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.5s
-Preparing packages  0.6s
+Fetching packages  1.4s
+Preparing packages  1.9s
 hooky 1.0.3 -> 1.0.4
 hooky's MCP server: demo-mcp is unchanged since 1.0.3
 hooky's hook: session_start (hooks/hooks.json) (the declared powers changed since you approved 1.0.3)
   the publisher now also says it connects to `example.org`
-  Nothing enforces this yet.
 Source
 hooky 1.0.4   known source
   from git+https://example.test/hooky.
@@ -347,9 +346,9 @@ ks cannot verify this code.
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
 Let hooky run this code? yes
-Applying  0.7s
-Resolved 1 package in 682ms
-Updated 1 package in 1.24s
+Applying  2.0s
+Resolved 1 package in 1.91s
+Updated 1 package in 2.77s
  ~ hooky 1.0.4 (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -409,8 +408,8 @@ Checking agents  0.0s
 Checking the lock  0.0s
 Resolving dependencies  0.0s
 Solving dependency constraints  0.0s
-Fetching packages  0.5s
-Preparing packages  0.6s
+Fetching packages  2.5s
+Preparing packages  3.2s
 Source
 hooky 1.0.4   new source
   from git+https://example.test/hooky. You have not installed anything from it
@@ -468,10 +467,10 @@ MCP server (demo-mcp)
   n  no, install nothing (default, same as Enter)
   c  change what is left out
 Let hooky run this code, without 1 hook? yes
-Preparing packages  0.7s
-Applying  0.7s
-Resolved 1 package in 653ms
-Installed 1 package in 1.65s
+Preparing packages  3.4s
+Applying  3.6s
+Resolved 1 package in 3.29s
+Installed 1 package in 5.30s
  + hooky 1.0.4 (Claude Code, Codex)
 
 Next  restart Claude Code and Codex to load the changes
@@ -504,7 +503,7 @@ HOME=<scratch>
 HOME=<scratch>
 $ ks check --against HEAD~1
 warning: hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed
-Checked 1 project in 146ms
+Checked 1 project in 1.72s
   1 warning
 [exit 0]
 [real-home audit: agent config identical]
