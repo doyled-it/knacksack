@@ -195,9 +195,40 @@ class HtmlCheckTests(unittest.TestCase):
 
     def test_a_good_site_has_no_problems(self):
         self.page("index.html", '<h1 id="home">Home</h1><h2>Part</h2><a href="a.html#x">A</a>')
-        write(self.build, "i.png", "x")
-        self.page("a.html", '<h1>A</h1><h2 id="x">X</h2><img src="i.png" alt="logo">')
+        write(self.build, "i-0123abcd.png", "x")
+        self.page("a.html", '<h1>A</h1><h2 id="x">X</h2><img src="i-0123abcd.png" alt="logo">')
         self.assertEqual(docs_site.html_problems(self.build), [])
+
+    def test_images_and_fonts_in_html_and_css_need_fingerprints(self):
+        self.page(
+            "docs/index.html",
+            '<h1>Home</h1><img src="/assets/logo.svg?v=1" alt="Logo">'
+            '<link rel="preload" as="font" href="/assets/reading.woff2">'
+            '<link rel="icon" href="/favicon.ico"><link rel="apple-touch-icon" href="/apple-touch-icon.png">'
+            '<a href="/assets/favicon.ico">Icon</a>',
+        )
+        for name in ("assets/logo.svg", "assets/reading.woff2", "assets/favicon.ico",
+                     "favicon.ico", "apple-touch-icon.png"):
+            write(self.build, name, "")
+        write(
+            self.build,
+            "docs/site-0123abcd.css",
+            '''@font-face { src: url("../assets/reading.woff2?#font"); }
+            a { background: url(../assets/mark.webp), URL( '/assets/grain.png' ); }
+            b { background: url(mark-0123abcd.svg), url(/favicon.ico), url(/apple-touch-icon.png); }
+            c { background: url(https://example.org/hi.png), url(data:image/png;base64,AA==), url(#mask); }''',
+        )
+        self.assertCountEqual(
+            docs_site.html_problems(self.build),
+            [
+                "docs/index.html: asset /assets/logo.svg?v=1 needs a fingerprint",
+                "docs/index.html: asset /assets/reading.woff2 needs a fingerprint",
+                "docs/index.html: link /assets/favicon.ico needs a fingerprint",
+                "docs/site-0123abcd.css: asset ../assets/reading.woff2?#font needs a fingerprint",
+                "docs/site-0123abcd.css: asset ../assets/mark.webp needs a fingerprint",
+                "docs/site-0123abcd.css: asset /assets/grain.png needs a fingerprint",
+            ],
+        )
 
     def test_broken_internal_link_and_anchor_are_reported(self):
         self.page("index.html", '<h1>Home</h1><a href="gone.html">G</a><a href="a.html#nope">N</a>')
@@ -344,7 +375,8 @@ class MdbookDownloadTests(unittest.TestCase):
 
 
 GOOD_TABLE_CSS = """
-.content table code { white-space: normal; overflow-wrap: break-word; }
+#main code:not(pre code) { white-space: pre-wrap; overflow-wrap: anywhere; }
+#main table code:not(pre code) { inline-size: fit-content; }
 @media (max-width: 600px) {
     .content table, .content tr, .content td { display: block; }
 }
@@ -360,14 +392,15 @@ class TableCssTests(unittest.TestCase):
         self.assertEqual(docs_site.css_table_problems(GOOD_TABLE_CSS), [])
 
     def test_code_that_cannot_wrap_is_reported(self):
-        css = GOOD_TABLE_CSS.replace("white-space: normal", "white-space: nowrap")
-        self.assertIn("white-space: normal", "\n".join(docs_site.css_table_problems(css)))
+        css = GOOD_TABLE_CSS.replace("white-space: pre-wrap", "white-space: nowrap")
+        self.assertIn("white-space: pre-wrap", "\n".join(docs_site.css_table_problems(css)))
 
-    def test_a_missing_rule_is_reported(self):
-        self.assertIn("cannot wrap", "\n".join(docs_site.css_table_problems("body { color: red; }")))
+    def test_code_that_prevents_cells_from_shrinking_is_reported(self):
+        css = GOOD_TABLE_CSS.replace("inline-size: fit-content", "inline-size: max-content")
+        self.assertIn("inline-size: fit-content", "\n".join(docs_site.css_table_problems(css)))
 
     def test_missing_phone_stacking_is_reported(self):
-        css = ".content table code { white-space: normal; overflow-wrap: anywhere; }"
+        css = GOOD_TABLE_CSS.split("@media")[0]
         self.assertIn("stack table rows", "\n".join(docs_site.css_table_problems(css)))
 
 

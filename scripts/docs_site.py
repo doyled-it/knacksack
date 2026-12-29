@@ -27,11 +27,13 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 import urllib.request
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
@@ -52,8 +54,17 @@ MDBOOK_SHA256 = {
 
 DIATAXIS_TYPES = ("tutorial", "how-to", "reference", "explanation", "landing")
 FINGERPRINT = re.compile(r"-[0-9a-f]{8}(?:\.min)?\.[^.]+$")
+FINGERPRINT_SUFFIXES = {
+    ".css", ".js", ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
+    ".webp", ".eot", ".otf", ".ttf", ".woff", ".woff2",
+}
+ROOT_ICON_ALIASES = ("/favicon.ico", "/apple-touch-icon.png")
 HTML_ASSET_URL = re.compile(r"""(?P<prefix>\b(?:href|src)\s*=\s*)(?P<quote>["'])(?P<url>[^"']+)(?P=quote)""")
-CSS_ASSET_URL = re.compile(r"""(?P<prefix>url\(\s*|@import\s+)(?P<quote>["']?)(?P<url>[^"')\s]+)(?P=quote)""")
+CSS_ASSET_URL = re.compile(
+    r"""(?P<prefix>\burl\(\s*|@import\s+)(?P<quote>["'])?"""
+    r"""(?P<url>(?(quote)(?:\\.|(?!(?P=quote))[^\\])+|[^"')\s]+))(?(quote)(?P=quote))""",
+    re.IGNORECASE,
+)
 
 # Colour pairs (foreground token, background token, minimum ratio) checked in every theme.
 CONTRAST_PAIRS = [
@@ -126,36 +137,21 @@ LAYOUT_HARNESS = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>layout</title></head><body><script>
 const widths = %(widths)s, pages = %(pages)s, out = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function checkThemeMenu(d, w, page) {
-  const toggle = d.getElementById('mdbook-theme-toggle');
-  const menu = d.getElementById('mdbook-theme-list');
-  const closed = () => toggle.getAttribute('aria-expanded') === 'false' && d.defaultView.getComputedStyle(menu).display === 'none';
-  toggle.click();
-  if (closed()) {
-    out.push({w, page, what: 'theme menu does not open'});
-    return;
-  }
-  d.querySelector('main').click();
-  if (!closed()) out.push({w, page, what: 'theme menu stays open after an outside click'});
-  if (closed()) toggle.click();
-  d.activeElement.dispatchEvent(new d.defaultView.KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
-  if (!closed() || d.activeElement !== toggle) {
-    out.push({w, page, what: 'Escape does not close the theme menu and return focus'});
-  }
-}
-
 function checkCodeBreaks(d, w, page) {
   const measure = d.createElement('canvas').getContext('2d');
   const range = d.createRange();
-  for (const code of d.querySelectorAll('#main :is(p, li, dt, dd) code:not(pre code, table code)')) {
+  for (const code of d.querySelectorAll('#main code:not(pre code)')) {
     if (!code.textContent.includes('-')) continue;
     const style = d.defaultView.getComputedStyle(code);
-    measure.font = style.fontSize + ' ' + style.fontFamily;
+    measure.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
     const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-    const available = code.closest('p, li, dt, dd').clientWidth - padding - 1;
+    const container = code.closest('p, li, dt, dd, th, td, h1, h2, h3, h4, h5, h6') || d.getElementById('main');
+    const containerStyle = d.defaultView.getComputedStyle(container);
+    const available = container.clientWidth - parseFloat(containerStyle.paddingLeft)
+      - parseFloat(containerStyle.paddingRight) - padding - 1;
     const walker = d.createTreeWalker(code, d.defaultView.NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      for (const segment of node.data.matchAll(/[^/]+/g)) {
+      for (const segment of node.data.matchAll(/[^/\s]+\/*/g)) {
         // A segment wider than its entire column may use the emergency wrap.
         if (measure.measureText(segment[0]).width > available) continue;
         for (const hyphen of segment[0].matchAll(/-(?=\S)/g)) {
@@ -178,10 +174,18 @@ async function run() {
       const f = document.createElement('iframe');
       f.style.cssText = 'position:fixed;left:0;top:0;border:0;visibility:hidden;height:800px;width:' + w + 'px';
       const testTheme = w === 320 && page === 'docs/index.html';
-      if (testTheme) localStorage.setItem('mdbook-theme', 'navy');
       f.src = '/' + page;
+      const loaded = new Promise((r) => { f.onload = r; });
       document.body.appendChild(f);
-      await new Promise((r) => { f.onload = r; });
+      await loaded;
+      if (testTheme) {
+        // Seed storage in the frame that will read it on the next navigation.
+        f.contentWindow.localStorage.setItem('mdbook-theme', 'navy');
+        await new Promise((r) => {
+          f.onload = r;
+          f.contentWindow.location.reload();
+        });
+      }
       await sleep(300);
       const d = f.contentDocument;
       d.querySelectorAll('#main .table-wrapper').forEach((el, i) => {
@@ -190,13 +194,13 @@ async function run() {
       const root = d.documentElement;
       if (testTheme) {
         const autoTheme = f.contentWindow.matchMedia('(prefers-color-scheme: dark)').matches ? 'coal' : 'light';
-        if (localStorage.getItem('mdbook-theme') !== null || !root.classList.contains(autoTheme) || root.classList.contains('navy')) {
+        const themeStorage = f.contentWindow.localStorage;
+        if (themeStorage.getItem('mdbook-theme') !== null || !root.classList.contains(autoTheme) || root.classList.contains('navy')) {
           out.push({w, page, what: 'saved navy theme did not fall back to Auto'});
         }
-        localStorage.removeItem('mdbook-theme');
+        themeStorage.removeItem('mdbook-theme');
       }
-      if (w === 390 && page === 'docs/index.html') checkThemeMenu(d, w, page);
-      if (w === 390 || w === 1440) checkCodeBreaks(d, w, page);
+      if ([390, 820, 1080, 1440].includes(w)) checkCodeBreaks(d, w, page);
       if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
       const header = d.querySelector('.site-header');
       const sidebar = d.getElementById('mdbook-sidebar-toggle-anchor');
@@ -265,14 +269,14 @@ def find_browser(env=None):
 def css_table_problems(css):
     """Static guard for the table rules, for runs where no browser is available."""
     problems = []
-    rule = re.search(r"\.content table code\s*\{([^}]*)\}", css)
-    if not rule:
-        return ["knack.css: no rule for `.content table code`, so inline code in table cells cannot wrap"]
-    body = rule.group(1)
-    if not re.search(r"white-space:\s*normal", body):
-        problems.append("knack.css: `.content table code` must set `white-space: normal`")
-    if not re.search(r"overflow-wrap:\s*(anywhere|break-word)", body):
-        problems.append("knack.css: `.content table code` must set `overflow-wrap: break-word` or `anywhere`")
+    code = re.search(r"#main code:not\(pre code\)[^{]*\{([^}]*)\}", css)
+    if not code or not re.search(r"white-space:\s*pre-wrap\b", code[1]):
+        problems.append("knack.css: inline code must set `white-space: pre-wrap` so table code can wrap")
+    if not code or not re.search(r"overflow-wrap:\s*anywhere\b", code[1]):
+        problems.append("knack.css: inline code must set `overflow-wrap: anywhere` for long tokens")
+    table_code = re.search(r"#main table code:not\(pre code\)[^{]*\{([^}]*)\}", css)
+    if not table_code or not re.search(r"inline-size:\s*fit-content\b", table_code[1]):
+        problems.append("knack.css: table code must set `inline-size: fit-content` so cells can shrink")
     phone = re.search(r"@media \(max-width: 600px\)\s*\{(.*)", css, re.S)
     if not phone or not re.search(r"\.content tr\s*,?[^{]*\{[^}]*", phone.group(1)) or "display: block" not in phone.group(1):
         problems.append("knack.css: the phone rules must stack table rows with `display: block`")
@@ -299,7 +303,158 @@ def _run_browser(browser, url, profile):
     return result.stdout
 
 
-def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_browser):
+def _check_browser_controls(browser, url, profile):
+    """Exercise real pointer and keyboard input through Chrome's DevTools pipe."""
+    # Chrome uses descriptors 3 and 4 for null-delimited JSON. Map both to
+    # the child end of a full-duplex socket before replacing the helper with Chrome.
+    launch = """import os, sys
+fd = int(sys.argv[1])
+os.dup2(fd, 3)
+os.dup2(fd, 4)
+if fd not in (3, 4):
+    os.close(fd)
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
+    parent, child = socket.socketpair()
+    with parent, child, subprocess.Popen(
+        [
+            sys.executable, "-I", "-c", launch, str(child.fileno()), browser,
+            "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
+            f"--user-data-dir={profile}", "--remote-debugging-pipe",
+        ],
+        pass_fds=(child.fileno(),),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        child.close()
+        parent.settimeout(15)
+        pending = b""
+        request_id = 0
+        session = None
+
+        def call(method, **params):
+            nonlocal pending, request_id
+            request_id += 1
+            request = {"id": request_id, "method": method, "params": params}
+            if session:
+                request["sessionId"] = session
+            parent.sendall(json.dumps(request).encode() + b"\0")
+            while True:
+                while b"\0" not in pending:
+                    chunk = parent.recv(65536)
+                    if not chunk:
+                        raise DocsError(f"the browser closed its DevTools pipe during {method}")
+                    pending += chunk
+                message, pending = pending.split(b"\0", 1)
+                response = json.loads(message)
+                if response.get("id") == request_id:
+                    if "error" in response:
+                        raise DocsError(f"{method}: {response['error']['message']}")
+                    return response["result"]
+
+        def evaluate(expression):
+            result = call("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
+            if "exceptionDetails" in result:
+                raise DocsError(f"browser controls: {result['result'].get('description', expression)}")
+            return result["result"].get("value")
+
+        def click(selector, hold=0):
+            x, y = evaluate(f"""(() => {{
+                const button = document.querySelector({json.dumps(selector)});
+                const r = button.getBoundingClientRect();
+                return [r.x + r.width / 2, r.y + r.height / 2];
+            }})()""")
+            call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+            if hold:
+                time.sleep(hold)
+            call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+
+        try:
+            target = call("Target.createTarget", url="about:blank")
+            session = call("Target.attachToTarget", targetId=target["targetId"], flatten=True)["sessionId"]
+            call("Emulation.setDeviceMetricsOverride", width=390, height=800, deviceScaleFactor=1, mobile=False)
+            call("Page.navigate", url=url)
+            deadline = time.monotonic() + 10
+            while not evaluate("Boolean(document.querySelector('.copy-code') && document.readyState === 'complete')"):
+                if time.monotonic() >= deadline:
+                    raise DocsError("the book page did not load for the browser controls check")
+                time.sleep(0.05)
+            return _check_book_controls(call, evaluate, click)
+        except OSError as error:
+            raise DocsError(f"browser controls: {error}") from error
+        finally:
+            # Close the pipe so Chrome can stop without a shutdown command.
+            parent.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def _check_book_controls(call, evaluate, click):
+    toggle = "#mdbook-theme-toggle"
+    state = """(() => {
+        const toggle = document.querySelector('#mdbook-theme-toggle');
+        const menu = document.querySelector('#mdbook-theme-list');
+        return [toggle.getAttribute('aria-expanded') === 'true',
+            getComputedStyle(menu).display !== 'none', document.activeElement === toggle];
+    })()"""
+    problems = []
+
+    def expect_open(expected, failure):
+        if evaluate(state)[:2] != [expected, expected]:
+            problems.append(failure)
+
+    def open_menu():
+        if not evaluate(state)[0]:
+            click(toggle)
+        expect_open(True, "theme menu does not open")
+
+    open_menu()
+    click(toggle)
+    expect_open(False, "theme menu stays open after a second toggle click")
+    open_menu()
+    evaluate("""document.querySelector('#mdbook-theme-toggle').addEventListener('pointerdown', event => {
+        event.preventDefault();
+        document.activeElement.blur();
+    }, {once: true})""")
+    click(toggle, hold=0.05)
+    expect_open(False, "theme menu stays open when a toggle press blurs without focusing the button")
+    open_menu()
+    click("main h1")
+    expect_open(False, "theme menu stays open after an outside click")
+    open_menu()
+    call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    if evaluate(state) != [False, False, True]:
+        problems.append("Escape does not close the theme menu and return focus")
+
+    button = ".copy-code"
+    status = "document.querySelector('.copy-status').textContent"
+    evaluate("""(() => {
+        // Control when the write resolves without touching the system clipboard.
+        Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: () => new Promise(resolve => { window.finishCopy = resolve; })}
+        });
+        document.querySelector('.copy-code').scrollIntoView({block: 'center'});
+    })()""")
+    click(button)
+    evaluate("window.finishCopy()")
+    if evaluate(status) != "Copied":
+        problems.append("copy does not display confirmation")
+    click(button)
+    if evaluate(status) != "":
+        problems.append("a second copy does not clear the previous confirmation")
+    evaluate("window.finishCopy()")
+    if evaluate(status) != "Copied":
+        problems.append("a second copy does not display confirmation")
+    if evaluate(f"new Promise(resolve => setTimeout(() => resolve({status}), 2300))"):
+        problems.append("copy confirmation stays visible")
+
+    return problems
+
+
+def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_browser, check_controls=None):
     """Check every page's layout at each width in a headless browser."""
     root = Path(build_dir)
     pages = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.html") if p.name not in NOT_BOOK_PAGES)
@@ -326,8 +481,14 @@ def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_b
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
         with tempfile.TemporaryDirectory() as profile:
-            dom = run_browser(browser, f"http://127.0.0.1:{server.server_address[1]}/__layout.html", profile)
+            dom = run_browser(browser, f"{origin}/__layout.html", profile)
+        problems = []
+        if check_controls is not None:
+            with tempfile.TemporaryDirectory() as profile:
+                failures = check_controls(browser, f"{origin}/docs/commands.html", profile)
+            problems.extend(f"docs/commands.html at 390px: {failure}" for failure in failures)
     finally:
         server.shutdown()
         server.server_close()
@@ -335,7 +496,6 @@ def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_b
     if not match:
         raise DocsError("the browser layout check produced no result")
     found = json.loads(html.unescape(match.group(1)))
-    problems = []
     for item in found:
         message = f"{item['page']} at {item['w']}px: {item['what']}"
         if "top" in item:
@@ -475,8 +635,10 @@ class _Page(html.parser.HTMLParser):
         a = dict(attrs)
         if "id" in a:
             self.ids.add(a["id"])
-        if tag in ("script", "iframe") and a.get("src"):
+        if a.get("src"):
             self.assets.append(a["src"])
+        if tag not in ("a", "base") and a.get("href"):
+            self.assets.append(a["href"])
         if tag == "base":
             self.base = a.get("href")
         if tag == "html":
@@ -489,10 +651,6 @@ class _Page(html.parser.HTMLParser):
         elif tag == "img":
             if a.get("alt") is None:
                 self.images_without_alt += 1
-            if a.get("src"):
-                self.assets.append(a["src"])
-        elif tag == "link" and a.get("href"):
-            self.assets.append(a["href"])
         elif re.fullmatch(r"h[1-6]", tag):
             self.headings.append((int(tag[1]), self._main_depth > 0))
         elif tag == "a":
@@ -514,8 +672,19 @@ class _Page(html.parser.HTMLParser):
             self.title += data
 
 
+def needs_fingerprint(base, reference):
+    url = urlsplit(urljoin(base, reference))
+    path = Path(unquote(url.path))
+    return (
+        not (url.scheme or url.netloc)
+        and path.suffix.lower() in FINGERPRINT_SUFFIXES
+        and path.as_posix() not in ROOT_ICON_ALIASES
+        and not FINGERPRINT.search(path.name)
+    )
+
+
 def html_problems(build_dir):
-    """Structural accessibility and link problems in a built site."""
+    """Structural accessibility, link and asset fingerprint problems in a built site."""
     build_dir = Path(build_dir).resolve()
     problems = []
     if any(build_dir.rglob("CNAME")):
@@ -528,9 +697,7 @@ def html_problems(build_dir):
     for rel, page in pages.items():
         for kind, references in (("asset", page.assets), ("link", page.links)):
             for reference in references:
-                url = urlsplit(reference)
-                path = Path(unquote(url.path))
-                if not (url.scheme or url.netloc) and path.suffix in {".css", ".js"} and not FINGERPRINT.search(path.name):
+                if needs_fingerprint(page.base or "/" + rel, reference):
                     problems.append(f"{rel}: {kind} {reference} needs a fingerprint")
         if rel == "docs/toc.html":
             continue
@@ -580,6 +747,12 @@ def html_problems(build_dir):
                 fragment = unquote(url.fragment)
                 if kind == "link" and fragment and target_rel in pages and fragment not in pages[target_rel].ids:
                     problems.append(f"{rel}: link {reference} points at a missing anchor #{fragment}")
+    for path in sorted(build_dir.rglob("*.css")):
+        rel = path.relative_to(build_dir).as_posix()
+        for match in CSS_ASSET_URL.finditer(path.read_text(encoding="utf-8")):
+            reference = match["url"]
+            if needs_fingerprint("/" + rel, reference):
+                problems.append(f"{rel}: asset {reference} needs a fingerprint")
     return problems
 
 
@@ -751,7 +924,7 @@ def cmd_stage():
 def _check_layout():
     browser = find_browser()
     if browser:
-        return _report("layout", layout_problems(BUILD, browser))
+        return _report("layout", layout_problems(BUILD, browser, check_controls=_check_browser_controls))
     if os.environ.get("DOCS_REQUIRE_BROWSER"):
         print("layout: no Chrome or Chromium found (set CHROME)", file=sys.stderr)
         return False
@@ -816,7 +989,8 @@ def bundle_site_assets(source, build_dir):
             if url.scheme or url.netloc or path not in files:
                 return match[0]
             target = url._replace(path=publish(path)).geturl()
-            return match["prefix"] + match["quote"] + target + match["quote"]
+            quote = match["quote"] or ""
+            return match["prefix"] + quote + target + quote
 
         return pattern.sub(replace, text)
 
@@ -850,7 +1024,8 @@ def bundle_site_assets(source, build_dir):
             output = build_dir / path.lstrip("/")
             output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, output)
-    for name in ("favicon.ico", "apple-touch-icon.png"):
+    for name in ROOT_ICON_ALIASES:
+        name = name.lstrip("/")
         shutil.copyfile(source / name, build_dir / name)
 
 

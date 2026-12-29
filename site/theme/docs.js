@@ -4,6 +4,7 @@ const docsSidebarCheckbox = document.getElementById('mdbook-sidebar-toggle-ancho
 const sidebarOverlay = window.matchMedia('(max-width: 959px)');
 const themeToggle = document.getElementById('mdbook-theme-toggle');
 const themeMenu = document.getElementById('mdbook-theme-list');
+let themeTogglePointer = null;
 
 function themeMenuIsOpen() {
     return themeToggle.getAttribute('aria-expanded') === 'true';
@@ -39,19 +40,26 @@ themeMenu.addEventListener('click', event => {
     if (event.target.matches('button.theme')) closeThemeMenu(true);
 });
 themeMenu.addEventListener('focusout', event => {
-    if (!themeMenuIsOpen() || themeMenu.contains(event.relatedTarget)) return;
+    if (!themeMenuIsOpen() || event.relatedTarget === themeToggle || themeMenu.contains(event.relatedTarget)) return;
     // Let focus leave naturally instead of returning it to the toggle.
     event.stopImmediatePropagation();
     if (event.relatedTarget) closeThemeMenu();
     else setTimeout(() => {
-        if (!themeMenu.contains(document.activeElement)) closeThemeMenu();
+        if (themeTogglePointer === null && !themeMenu.contains(document.activeElement)) closeThemeMenu();
     }, 0);
 }, true);
 document.addEventListener('pointerdown', event => {
-    if (themeMenuIsOpen() && !themeMenu.contains(event.target) && !themeToggle.contains(event.target)) {
+    if (themeToggle.contains(event.target)) {
+        themeTogglePointer = event.pointerId;
+    } else if (themeMenuIsOpen() && !themeMenu.contains(event.target)) {
         closeThemeMenu();
     }
 });
+for (const type of ['pointerup', 'pointercancel']) {
+    document.addEventListener(type, event => {
+        if (themeTogglePointer === event.pointerId) themeTogglePointer = null;
+    }, true);
+}
 
 function toggleSidebar() {
     docsSidebarCheckbox.click();
@@ -258,7 +266,7 @@ function appendCodeWords(parent, text) {
     }
 }
 
-for (const code of article.querySelectorAll(':is(p, li, dt, dd) code:not(pre code, table code)')) {
+for (const code of article.querySelectorAll('code:not(pre code)')) {
     const text = code.textContent;
     if (!text || code.childNodes.length !== 1 || code.firstChild.nodeType !== Node.TEXT_NODE) continue;
     const parts = text.match(/[^/]*\/+|[^/]+/g);
@@ -365,12 +373,21 @@ for (const code of article.querySelectorAll('pre > code')) {
     frame.className = 'code-frame';
     pre.before(frame);
     frame.append(pre, button, status);
+    let copyAttempt = 0;
+    let statusTimer;
     button.addEventListener('click', async () => {
+        const attempt = ++copyAttempt;
+        clearTimeout(statusTimer);
+        status.textContent = '';
+        let message;
         try {
             await navigator.clipboard.writeText(consoleCommands ?? code.textContent);
-            status.textContent = 'Copied';
+            message = 'Copied';
         } catch {
-            status.textContent = 'Could not copy';
+            message = 'Could not copy';
         }
+        if (attempt !== copyAttempt) return;
+        status.textContent = message;
+        statusTimer = setTimeout(() => { status.textContent = ''; }, 2000);
     });
 }

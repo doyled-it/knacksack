@@ -114,7 +114,7 @@ pre {
     text-decoration: none;
 }
 
-#main :is(p, li, dt, dd) code:not(pre code, table code),
+#main code:not(pre code),
 #main :is(.prose-code-part, .prose-code-word) {
     display: inline-block;
     box-sizing: border-box;
@@ -124,7 +124,7 @@ pre {
     overflow-wrap: anywhere;
 }
 
-#main :is(p, li, dt, dd) code.prose-code-path {
+#main code.prose-code-path:not(pre code) {
     display: inline;
     white-space: normal;
     overflow-wrap: normal;
@@ -216,13 +216,10 @@ th {
     text-align: start;
 }
 
-/* Code in a cell wraps at its spaces, so a long command no longer widens the table.
-   break-word splits a single token only when it cannot fit; "anywhere" would let the
-   table shrink a short name such as "version" to a few letters. The last (prose) column
-   keeps a readable minimum width. */
-.content table code {
-    white-space: normal;
-    overflow-wrap: break-word;
+/* Let table cells shrink to fit while code keeps the shared word and path wrapping. */
+#main table code:not(pre code),
+#main table :is(.prose-code-part, .prose-code-word) {
+    inline-size: fit-content;
 }
 
 td:last-child,
