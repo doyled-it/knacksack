@@ -186,6 +186,7 @@ cargo test --workspace --locked
 - In top-level help, align descriptions across all command groups. At narrow widths, put every description on the next line with the same indent.
 - Exit codes: 0 ok, 1 failure, 2 usage or a blocking part launch failure, 3 reserved for a listed command that is not built (none today), 4 `--locked` would change the lock, 126 nonblocking part launch failure before exec.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
+- In executable reviews and local queries, identify unknown hook types and display any authored command as a definition field.
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.
 - `ks lock` prefers the existing lock and atomically replaces it only when resolution changes it. Keep the satisfying-lock path offline and refresh path checksums on it. Resolve without the command lock when the state directory is unavailable. With `--locked`, report a stale lock with exit 4 and leave it unwritten. Show warnings and notes even with `--quiet`. See [dependency resolution](docs/resolution.md).
 - `ks self update --check` reports update availability without downloading assets or writing to the install directory. Cargo and Homebrew installs report their package manager upgrade command.

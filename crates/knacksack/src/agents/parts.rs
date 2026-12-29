@@ -126,6 +126,7 @@ pub(crate) enum HookLaunch {
     Exec(Vec<String>),
     Script(Vec<String>),
     Http(String),
+    Unknown(String),
 }
 
 impl HookLaunch {
@@ -145,7 +146,9 @@ impl HookLaunch {
                     crate::output::script::Launch::Other => None,
                 }
             }
-            _ => None,
+            Some(handler) => {
+                unknown_hook_description(handler, hook.as_object()?).map(Self::Unknown)
+            }
         }
     }
 }
@@ -222,6 +225,12 @@ fn launch_warnings(part: &executable::ExecPart) -> Vec<capabilities::Capability>
         let Some(fields) = fields else {
             continue;
         };
+        if part.kind == PartKind::Hook
+            && let Some(handler) = fields.get("type").and_then(Value::as_str)
+            && unknown_hook_type(handler)
+        {
+            continue;
+        }
         let args: Vec<_> = fields
             .get("args")
             .and_then(Value::as_array)
@@ -316,6 +325,9 @@ fn hook_action(hook: &JsonObject) -> String {
     match hook.get("type").and_then(Value::as_str) {
         None | Some("command") => {}
         Some(handler) => {
+            if let Some(description) = unknown_hook_description(handler, hook) {
+                return description;
+            }
             if handler == "http"
                 && let Some(url) = hook.get("url").and_then(Value::as_str)
             {
@@ -345,6 +357,33 @@ fn hook_action(hook: &JsonObject) -> String {
         }
     }
     action
+}
+
+fn unknown_hook_type(handler: &str) -> bool {
+    !matches!(
+        handler,
+        "command" | "http" | "prompt" | "agent" | "mcp_tool"
+    )
+}
+
+fn unknown_hook_description(handler: &str, hook: &JsonObject) -> Option<String> {
+    use crate::{git::process::redact_stderr, output::sync::review_field};
+
+    if !unknown_hook_type(handler) {
+        return None;
+    }
+    let handler = review_field(handler);
+    let command = hook
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|command| !command.is_empty());
+    Some(match command {
+        Some(command) => format!(
+            "Unknown hook type `{handler}`. The definition lists command `{}`.",
+            review_field(&redact_stderr(command))
+        ),
+        None => format!("Unknown hook type `{handler}`. The definition has no command."),
+    })
 }
 
 fn header_helpers(definition: &JsonObject) -> impl Iterator<Item = &str> {

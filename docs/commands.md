@@ -165,6 +165,9 @@ why a command cannot be shown. The default review leaves out the plain "loads ..
 line for a module, because its capability line already says it runs inside
 the agent; `-v` shows it.
 
+For an unknown hook type, the review and local queries display the hook type
+and the command field if its definition supplies one.
+
 ## ks lock
 
 Resolve the dependencies in `ks.toml` and write `ks.lock`.

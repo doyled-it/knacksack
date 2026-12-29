@@ -1690,6 +1690,7 @@ fn write_hook_launch_details(
     budget: &mut HookPreview,
 ) -> io::Result<()> {
     let mut launches = Vec::new();
+    let mut unknown = BTreeSet::new();
     for part in row {
         let fallback;
         let definitions = if part.hook_launch.is_empty() {
@@ -1720,6 +1721,11 @@ fn write_hook_launch_details(
                     }
                 }
                 HookLaunch::Http(_) => {}
+                HookLaunch::Unknown(description) => {
+                    if unknown.insert(description.clone()) {
+                        write_wrapped(out, theme, Style::new(), description, "    ", "      ")?;
+                    }
+                }
                 HookLaunch::Exec(args) | HookLaunch::Script(args) => {
                     launches.push((part.event_key(), args.clone()));
                 }
@@ -3669,6 +3675,27 @@ mod tests {
         part.review_detail = source.review_detail;
         part.launch_warnings = source.launch_warnings;
         part
+    }
+
+    #[test]
+    fn unknown_hook_review_describes_the_authored_command() {
+        let part = fixture_hook_definitions(&[serde_json::json!({
+            "type": "custom",
+            "command": "example-hook --check",
+        })]);
+        let expected =
+            "Unknown hook type `custom`. The definition lists command `example-hook --check`.";
+        assert_eq!(part.action(), expected);
+        let preview = review_lines(&[part], false).join("\n");
+        assert!(preview.contains("`example-hook --check`"), "{preview}");
+
+        let empty = fixture_hook_definitions(&[serde_json::json!({"type": "custom"})]);
+        assert_eq!(
+            empty.action(),
+            "Unknown hook type `custom`. The definition has no command."
+        );
+        let preview = review_lines(&[empty], false).join("\n");
+        assert!(preview.contains("has no command"), "{preview}");
     }
 
     #[test]
