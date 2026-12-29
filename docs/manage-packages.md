@@ -53,7 +53,7 @@ error: hooky's hook and MCP server need confirmation on this machine
 
 Add `--trust` to accept every listed part without a prompt, for example in a script. `--trust` never skips a part.
 
-A declared power is a statement from the publisher. `ks` shows it and records it, and does not enforce it. `ks why` and `ks info` word it the same way. See [planned work](planned.md#powers-and-the-confirmation-prompt) for the sandbox that will.
+A declared power is a statement from the publisher. `ks` shows it, records it, and on macOS and Linux runs the part inside a sandbox built from it. The review says for each part whether this computer can hold it to the declaration. Parts the agent runs itself, such as HTTP hooks and remote MCP servers, and every part on Windows, run without those limits. `ks why` and `ks info` word it the same way. See [how knacksack sandboxes plugin commands](sandbox.md) for what each platform enforces.
 
 ### When an update asks again
 
