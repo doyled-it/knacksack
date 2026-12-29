@@ -243,3 +243,8 @@ and sandbox diagrams at 390 and 1440 px in both light and dark themes. The
 comparison table fits the article at desktop widths and stacks on phones.
 The site tests passed all 59 cases, and both Rust command documentation
 tests passed.
+
+The review follow-up reran the layout check and refreshed all 16 screenshots.
+In Chrome's accessibility tree, each figure had a name from its visible caption.
+The staging tests also confirmed that a standalone fallback colour without
+theme styling fails validation.

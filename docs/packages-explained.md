@@ -2,22 +2,42 @@
 
 # Skills, plugins and marketplaces
 
-A skill gives an agent a workflow. A plugin bundles components for installation. A marketplace tells an installer where to find plugins.
+A skill gives an agent a workflow. A plugin bundles components, and a marketplace tells an installer where to find plugins.
 
-![A marketplace lists plugins, and a plugin can contain skills and executable parts. Description follows.](diagrams/package-types.svg)
+![How marketplaces, plugins and skills fit together](diagrams/package-types.svg)
 
-1. A **marketplace** lists plugins and their source locations. A listing can point to a folder in the marketplace or a separate repository.
-2. A **plugin** can bundle skills, Markdown commands and agent definitions, command hooks, and MCP servers. Command hooks and local MCP servers can start programs.
-3. A **skill** is a folder with `SKILL.md`. The agent loads the instructions when relevant. Skills can also ship scripts the instructions ask the agent to run.
+1. A **marketplace** lists plugins and their sources. A listing can point to a folder in the marketplace or a separate repository.
+2. A **plugin** can bundle skills, commands and agent definitions. It can also bundle hooks, servers and monitors.
+3. A **skill** is a folder with `SKILL.md`, which the agent loads when relevant. The agent can invoke scripts bundled with a skill.
 
-| What it is | What marks it | Can it run code | Example |
-| --- | --- | --- | --- |
-| **Skill:** task instructions | `SKILL.md` | The agent can invoke bundled scripts | `ks add review --path ./review` |
-| **Plugin:** installable bundle | `plugin.json` in the agent's plugin directory | Command hooks and local servers can start programs | `ks add tools --git https://example.org/tools.git` |
-| **Marketplace:** catalog of plugin sources | `marketplace.json` in the paths shown above | The catalog is data | `ks add tools --marketplace team` |
+| What it is | What marks it | Can it run code |
+| --- | --- | --- |
+| **Skill** | `SKILL.md` | Bundled scripts, frontmatter hooks and Claude Code shell commands |
+| **Plugin** | Optional `plugin.json` in `.claude-plugin/`, or a Codex compatibility manifest in `.codex-plugin/` | Command hooks, local MCP and LSP servers, and monitors can start programs |
+| **Marketplace** | `.claude-plugin/marketplace.json` or `.agents/plugins/marketplace.json` | The catalog is data |
 
-Claude Code loads bundled agent definitions. knacksack skips Codex plugins that contain only agent definitions and packaging files. The two agents also differ in which hooks and servers they load.
+These examples add a local skill, a plugin from Git and a plugin from a marketplace.
 
-In `ks.toml`, standalone skills and plugins are package dependencies. Marketplace aliases such as `team` provide sources for those dependencies. knacksack wraps a standalone skill in a plugin for installation and generates an agent-specific manifest.
+```console
+$ ks add review --path ./review
+$ ks add tools --git https://example.org/tools.git
+$ ks add tools --marketplace team=https://example.org/market.git
+```
 
-knacksack asks for confirmation when executable parts need approval. On supported systems it sandboxes eligible commands with publisher-declared powers. See [how the sandbox works](sandbox.md) or [how to author packages](authoring.md).
+The last command declares `team` and adds the `tools` plugin from it. In `ks.toml`, marketplace aliases provide sources for package dependencies.
+
+## How the agents differ
+
+- **Claude Code.** Claude Code loads bundled agent definitions. Skills, commands and agent definitions can contain hooks in their Markdown frontmatter.
+- **Codex.** Codex turns plugin commands into skills. It ignores plugin `agents/` and skips MCP servers from project-scope plugins.
+- **Agent-only plugins.** knacksack skips these on Codex when they contain only agent definitions and packaging files.
+
+## What knacksack reviews
+
+knacksack packages standalone skills as plugins for installation and generates a manifest for each agent.
+
+knacksack asks for confirmation when executable parts, including supported Markdown hooks, need approval.
+
+Claude Code runs shell commands written as `` !`command` `` when a skill loads. knacksack does not review or sandbox those commands.
+
+On supported systems, the sandbox limits eligible commands to the access the publisher lists. See [how the sandbox works](sandbox.md) and [how to author packages](authoring.md).

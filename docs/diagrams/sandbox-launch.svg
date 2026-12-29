@@ -1,14 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 462" role="img" aria-labelledby="sandbox-launch-title sandbox-launch-desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 534" role="img" aria-labelledby="sandbox-launch-title sandbox-launch-desc">
   <title id="sandbox-launch-title">How a plugin command runs in the sandbox</title>
-  <desc id="sandbox-launch-desc">The agent invokes a generated launcher. It resolves powers and filters the environment before launching under Seatbelt on macOS or Landlock on Linux.</desc>
-  <rect class="diagram-paper" width="360" height="462" rx="12" fill="#f3f4ee"/>
+  <desc id="sandbox-launch-desc">The agent invokes a generated launcher. It applies the allowed access on macOS and Linux. Windows runs the command without the knacksack sandbox.</desc>
+  <rect class="diagram-paper" width="360" height="534" rx="12" fill="#f3f4ee"/>
   <g font-family="system-ui, sans-serif" font-size="13">
     <g class="diagram-panel" fill="#eaede1" stroke="#828570">
       <rect x="12" y="12" width="336" height="43" rx="7"/>
       <rect x="12" y="73" width="336" height="50" rx="7"/>
       <rect x="12" y="141" width="336" height="50" rx="7"/>
-      <rect x="12" y="217" width="164" height="233" rx="7"/>
-      <rect x="184" y="217" width="164" height="233" rx="7"/>
+      <rect x="12" y="217" width="164" height="251" rx="7"/>
+      <rect x="184" y="217" width="164" height="251" rx="7"/>
+      <rect x="12" y="480" width="336" height="42" rx="7"/>
     </g>
     <path class="diagram-line" d="M180 55v16m-4-5 4 5 4-5 M180 123v16m-4-5 4 5 4-5 M180 191v12 M94 215v-12h172v12 M90 210l4 5 4-5 M262 210l4 5 4-5" fill="none" stroke="#515b1e" stroke-width="1.5" stroke-linejoin="round"/>
     <g class="diagram-card" fill="#f3f4ee" stroke="#828570">
@@ -16,15 +17,15 @@
       <rect x="194" y="252" width="144" height="66" rx="5"/>
     </g>
     <g class="diagram-accent" fill="#dce3bf" stroke="#515b1e">
-      <rect x="22" y="329" width="144" height="110" rx="5"/>
-      <rect x="194" y="329" width="144" height="110" rx="5"/>
+      <rect x="22" y="329" width="144" height="128" rx="5"/>
+      <rect x="194" y="329" width="144" height="128" rx="5"/>
     </g>
     <g class="diagram-text" fill="#272819" text-anchor="middle">
       <text x="180" y="39" font-size="15" font-weight="700">Agent calls the generated command</text>
-      <text class="diagram-mono" x="180" y="94" font-family="monospace" font-weight="700">&lt;state_dir&gt;/bin/ks exec</text>
-      <text x="180" y="113">Reads the part ID and declared powers</text>
-      <text x="180" y="162" font-size="15" font-weight="700">Resolve grants for this launch</text>
-      <text x="180" y="181">Filter environment and set private TMPDIR</text>
+      <text class="diagram-mono" x="180" y="94" font-family="monospace" font-weight="700">ks exec</text>
+      <text x="180" y="113">Reads the access the publisher lists</text>
+      <text x="180" y="162" font-size="15" font-weight="700">Work out allowed access</text>
+      <text x="180" y="181">Filter environment and set a private temp folder</text>
       <text x="94" y="240" font-size="15" font-weight="700">macOS</text>
       <text x="266" y="240" font-size="15" font-weight="700">Linux</text>
       <text x="94" y="272" font-weight="700">Run under Seatbelt</text>
@@ -33,16 +34,19 @@
       <text x="266" y="272" font-weight="700">Run under Landlock</text>
       <text x="266" y="290">File and direct</text>
       <text x="266" y="306">execution limits</text>
-      <text x="94" y="349" font-weight="700">Empty net</text>
+      <text x="94" y="349" font-weight="700">No hosts declared</text>
       <text x="94" y="367">No outbound traffic</text>
       <text x="94" y="388" font-weight="700">Declared hosts</text>
       <text x="94" y="406">Loopback HTTP proxy</text>
       <text x="94" y="423">checks destinations</text>
-      <text x="266" y="349" font-weight="700">Empty net</text>
-      <text x="266" y="367">Blocks TCP at ABI 4+</text>
-      <text x="266" y="388" font-weight="700">Declared hosts</text>
-      <text x="266" y="406">TCP unrestricted</text>
-      <text x="266" y="423">No proxy</text>
+      <text x="94" y="440" font-size="11">Clients must honor it</text>
+      <text x="266" y="349" font-weight="700">No hosts declared</text>
+      <text x="266" y="367">Blocks TCP</text>
+      <text x="266" y="383">on Linux 6.7+</text>
+      <text x="266" y="402" font-weight="700">Declared hosts</text>
+      <text x="266" y="420">TCP unrestricted</text>
+      <text x="266" y="442">UDP stays available</text>
+      <text x="180" y="505">Windows runs commands without this sandbox</text>
     </g>
   </g>
 </svg>

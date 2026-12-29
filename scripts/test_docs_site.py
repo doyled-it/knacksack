@@ -85,14 +85,20 @@ class StageTests(unittest.TestCase):
         )
 
     def test_stage_inlines_a_diagram_before_its_visible_description(self):
-        write(self.docs, "diagrams/flow.svg", self.diagram())
-        markdown = '![Flow. Description follows.](diagrams/flow.svg)\n\n1. A full description.\n'
+        write(self.docs, "diagrams/flow.svg", self.diagram(
+            '<g class="diagram-paper"><rect fill="none"/><rect/></g>'
+        ))
+        markdown = '![Flow & checks](diagrams/flow.svg)\n\n1. A full description.\n'
         write(self.docs, "a.md", markdown)
         docs_site.stage(self.docs, self.site, self.out)
         staged = (self.out / "a.md").read_text()
         figure, description = staged.split("\n\n", 1)
-        self.assertTrue(figure.startswith('<figure class="site-diagram" role="group"><svg'))
-        self.assertTrue(figure.endswith("</svg></figure>"))
+        self.assertTrue(
+            figure.startswith('<figure class="site-diagram" aria-labelledby="flow-caption"><svg')
+        )
+        self.assertTrue(
+            figure.endswith('</svg><figcaption id="flow-caption">Flow &amp; checks</figcaption></figure>')
+        )
         self.assertIn('aria-labelledby="flow-title flow-desc"', figure)
         self.assertEqual(description, "1. A full description.\n")
         self.assertEqual((self.docs / "a.md").read_text(), markdown)
@@ -100,12 +106,15 @@ class StageTests(unittest.TestCase):
     def test_stage_validates_even_unreferenced_diagrams(self):
         for svg, problem in (
             ("<svg>", "invalid XML"),
-            (self.diagram().replace("<desc", "<text").replace("</desc>", "</text>"), "title and desc"),
+            (self.diagram().replace('<desc id="flow-desc">A short summary.</desc>', ""), "title and desc"),
             (self.diagram("<script/>"), "script"),
             (self.diagram('<text onclick="alert(1)">Run</text>'), "onclick"),
             (self.diagram('<rect href="https://example.org/asset.svg"/>'), "href"),
             (self.diagram('<rect fill="url(https://example.org/paint.svg)"/>'), "fill"),
             (self.diagram('<rect fill="red"/>'), "fill"),
+            (self.diagram('<rect fill="#272819"/>'), "diagram theme class"),
+            (self.diagram('<g class="diagram-mono"><rect/></g>'), "diagram theme class"),
+            (self.diagram('<g class="diagram-paper"><rect fill="#272819"/></g>'), "diagram theme class"),
             (self.diagram('<rect style="fill:#fff"/>'), "style"),
             (self.diagram().replace("flow-title flow-desc", "elsewhere"), "aria-labelledby"),
             ('<!DOCTYPE svg SYSTEM "https://example.org/diagram.dtd">' + self.diagram(), "doctype"),

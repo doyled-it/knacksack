@@ -252,7 +252,7 @@ def summary_pages(text):
     return pages
 
 
-_DIAGRAM_IMAGE = re.compile(r"^!\[[^\]]+\]\(diagrams/([a-z0-9-]+\.svg)\)\s*$")
+_DIAGRAM_IMAGE = re.compile(r"^!\[([^\]]+)\]\(diagrams/([a-z0-9-]+\.svg)\)\s*$")
 _SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 _SVG_ELEMENTS = {"svg", "title", "desc", "g", "rect", "path", "text"}
 _SVG_ATTRIBUTES = {
@@ -262,6 +262,10 @@ _SVG_ATTRIBUTES = {
 }
 # Waxed Canvas light colours keep standalone diagrams readable in either GitHub theme.
 _SVG_FALLBACKS = {"none", "#f3f4ee", "#eaede1", "#dce3bf", "#272819", "#575b47", "#515b1e", "#828570"}
+_SVG_THEME_CLASSES = {
+    "fill": {"diagram-paper", "diagram-panel", "diagram-card", "diagram-accent", "diagram-text", "diagram-muted"},
+    "stroke": {"diagram-panel", "diagram-card", "diagram-accent", "diagram-line"},
+}
 
 
 def read_diagram(path):
@@ -276,6 +280,8 @@ def read_diagram(path):
     prefix = f"{{{_SVG_NAMESPACE}}}"
     if root.tag != prefix + "svg":
         raise DocsError(f"{path}: needs an SVG root")
+    # SVG inherits paint, and CSS classes override presentation attributes.
+    inherited_paint = {root: {"fill": "black", "stroke": "none"}}
     for element in root.iter():
         tag = element.tag.removeprefix(prefix)
         if not element.tag.startswith(prefix) or tag not in _SVG_ELEMENTS:
@@ -285,6 +291,15 @@ def read_diagram(path):
                 raise DocsError(f"{path}: unsupported SVG attribute {name}")
             if name in {"fill", "stroke"} and value not in _SVG_FALLBACKS:
                 raise DocsError(f"{path}: {name} must use a diagram fallback colour")
+        classes = set(element.get("class", "").split())
+        paint = {
+            name: "theme" if classes & _SVG_THEME_CLASSES[name] else element.get(name, inherited)
+            for name, inherited in inherited_paint[element].items()
+        }
+        if tag in {"rect", "path", "text"} and any(value not in {"none", "theme"} for value in paint.values()):
+            raise DocsError(f"{path}: painted {tag} needs a diagram theme class for each fill or stroke")
+        for child in element:
+            inherited_paint[child] = paint
         element.tag = tag
     labels = [root.findall(tag) for tag in ("title", "desc")]
     if any(len(nodes) != 1 or not (nodes[0].text or "").strip() for nodes in labels):
@@ -307,13 +322,17 @@ def inline_diagrams(text, diagrams, page):
     for number, line, in_fence in _non_code_lines(text):
         match = None if in_fence else _DIAGRAM_IMAGE.fullmatch(line)
         if match:
-            name = match[1]
+            caption, name = match.groups()
             if name not in diagrams:
                 raise DocsError(f"{page}:{number}: missing diagram {name}")
             if name in used:
                 raise DocsError(f"{page}:{number}: diagram {name} appears more than once")
             used.add(name)
-            lines[number - 1] = f'<figure class="site-diagram" role="group">{diagrams[name]}</figure>\n'
+            caption_id = f"{Path(name).stem}-caption"
+            lines[number - 1] = (
+                f'<figure class="site-diagram" aria-labelledby="{caption_id}">{diagrams[name]}'
+                f'<figcaption id="{caption_id}">{html.escape(caption)}</figcaption></figure>\n'
+            )
     return "".join(lines)
 
 

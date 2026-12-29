@@ -19,27 +19,27 @@
     </g>
     <path class="diagram-line" d="M124 58v18m-4-5 4 5 4-5 M124 124v18m-4-5 4 5 4-5 M124 190v18m-4-5 4 5 4-5 M124 256v18m-4-5 4 5 4-5 M124 322v18m-4-5 4 5 4-5 M124 388v18m-4-5 4 5 4-5 M124 454v18m-4-5 4 5 4-5 M236 101h22m-5-4 5 4-5 4 M236 299h22m-5-4 5 4-5 4" fill="none" stroke="#515b1e" stroke-width="1.5" stroke-linejoin="round"/>
     <g class="diagram-text" fill="#272819" font-weight="700">
-      <text x="26" y="31">Read project inputs</text>
-      <text x="26" y="97">Check stamp and installs</text>
+      <text x="26" y="31">One run at a time</text>
+      <text x="26" y="97">Check what is installed</text>
       <text x="26" y="163">Reuse the lock or resolve</text>
       <text x="26" y="229">Fetch, verify and plan</text>
       <text x="26" y="295">Review executable parts</text>
       <text x="26" y="361">Save changes</text>
-      <text x="26" y="427">Build and apply by agent</text>
-      <text x="124" y="498" text-anchor="middle">Verify changes and stamp</text>
-      <text x="304" y="97" text-anchor="middle">Audit</text>
-      <text x="304" y="112" text-anchor="middle">passes</text>
-      <text x="304" y="295" text-anchor="middle">Stop</text>
-      <text x="304" y="310" text-anchor="middle">apply</text>
+      <text x="26" y="427">Prepare plugins for each agent</text>
+      <text x="124" y="490" text-anchor="middle">Check installs and</text>
+      <text x="124" y="505" text-anchor="middle">record success</text>
+      <text x="304" y="105" text-anchor="middle">Up to date</text>
+      <text x="304" y="295" text-anchor="middle">Nothing</text>
+      <text x="304" y="310" text-anchor="middle">changes</text>
     </g>
     <g class="diagram-muted" fill="#575b47" font-size="12">
-      <text x="26" y="48">Take the scope command lock</text>
-      <text x="26" y="114">Fast path for a current installation</text>
+      <text x="26" y="48">Read your configuration</text>
+      <text x="26" y="114">Nothing to change if up to date</text>
       <text x="26" y="180">Choose package sources and versions</text>
-      <text x="26" y="246">Probe the launcher if needed</text>
+      <text x="26" y="246">Test the sandbox if needed</text>
       <text x="26" y="312">Confirm where approval is needed</text>
       <text x="26" y="378">Edited manifest, then changed lock</text>
-      <text x="26" y="444">Install and record ownership</text>
+      <text x="26" y="444">Install and record what ks installed</text>
       <text x="304" y="268" text-anchor="middle">declined</text>
     </g>
   </g>
