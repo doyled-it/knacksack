@@ -2,6 +2,8 @@ use std::{fs, path::Path, time::Instant};
 
 use assert_cmd::{Command, cargo::cargo_bin_cmd};
 use knacksack::lock::Lock;
+#[cfg(unix)]
+use predicates::prelude::PredicateBooleanExt;
 use predicates::{Predicate, function::function, str::contains};
 
 const CATALOG: &str = r#"{"name":"example-org","plugins":[{"name":"roadmap","source":"./plugins/roadmap"},{"name":"helper","source":"./plugins/helper"}]}"#;
@@ -143,7 +145,11 @@ fn warns_once_about_ignored_files_inside_selected_plugins() {
         .assert()
         .success()
         .stderr(contains_words("could not count Git-ignored files"))
-        .stderr(contains_words("cause: fatal: not a git repository"));
+        .stderr(
+            contains_words("cause: fatal: not a git repository").or(contains_words(
+                "cause: fatal: gitfile does not point to a valid repository",
+            )),
+        );
 }
 
 #[cfg(unix)]
