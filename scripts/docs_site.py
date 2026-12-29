@@ -34,7 +34,7 @@ import tempfile
 import threading
 import urllib.request
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 DOCS = REPO / "docs"
@@ -51,6 +51,9 @@ MDBOOK_SHA256 = {
 }
 
 DIATAXIS_TYPES = ("tutorial", "how-to", "reference", "explanation", "landing")
+FINGERPRINT = re.compile(r"-[0-9a-f]{8}(?:\.min)?\.[^.]+$")
+HTML_ASSET_URL = re.compile(r"""(?P<prefix>\b(?:href|src)\s*=\s*)(?P<quote>["'])(?P<url>[^"']+)(?P=quote)""")
+CSS_ASSET_URL = re.compile(r"""(?P<prefix>url\(\s*|@import\s+)(?P<quote>["']?)(?P<url>[^"')\s]+)(?P=quote)""")
 
 # Colour pairs (foreground token, background token, minimum ratio) checked in every theme.
 CONTRAST_PAIRS = [
@@ -126,6 +129,8 @@ async function run() {
     for (const page of pages) {
       const f = document.createElement('iframe');
       f.style.cssText = 'position:fixed;left:0;top:0;border:0;visibility:hidden;height:800px;width:' + w + 'px';
+      const testTheme = w === 320 && page === 'docs/index.html';
+      if (testTheme) localStorage.setItem('mdbook-theme', 'navy');
       f.src = '/' + page;
       document.body.appendChild(f);
       await new Promise((r) => { f.onload = r; });
@@ -135,6 +140,13 @@ async function run() {
         if (el.scrollWidth > el.clientWidth + 1) out.push({w, page, what: 'table ' + (i + 1), scroll: el.scrollWidth, client: el.clientWidth});
       });
       const root = d.documentElement;
+      if (testTheme) {
+        const autoTheme = f.contentWindow.matchMedia('(prefers-color-scheme: dark)').matches ? 'coal' : 'light';
+        if (localStorage.getItem('mdbook-theme') !== null || !root.classList.contains(autoTheme) || root.classList.contains('navy')) {
+          out.push({w, page, what: 'saved navy theme did not fall back to Auto'});
+        }
+        localStorage.removeItem('mdbook-theme');
+      }
       if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
       const header = d.querySelector('.site-header');
       const sidebar = d.getElementById('mdbook-sidebar-toggle-anchor');
@@ -450,6 +462,12 @@ def html_problems(build_dir):
         parser.feed(path.read_text(encoding="utf-8"))
         pages[path.relative_to(build_dir).as_posix()] = parser
     for rel, page in pages.items():
+        for kind, references in (("asset", page.assets), ("link", page.links)):
+            for reference in references:
+                url = urlsplit(reference)
+                path = Path(unquote(url.path))
+                if not (url.scheme or url.netloc) and path.suffix in {".css", ".js"} and not FINGERPRINT.search(path.name):
+                    problems.append(f"{rel}: {kind} {reference} needs a fingerprint")
         if rel == "docs/toc.html":
             continue
         if not page.lang:
@@ -717,6 +735,73 @@ def clean_environment(env):
     return {k: v for k, v in env.items() if not k.upper().startswith("MDBOOK_")}
 
 
+def bundle_site_assets(source, build_dir):
+    """Publish shared assets under names that include their final content hashes."""
+    files = {
+        "/assets/" + path.relative_to(source).as_posix(): path
+        for path in source.rglob("*")
+        if path.is_file()
+    }
+    published = {}
+    visiting = set()
+
+    def rewrite(pattern, text, base):
+        def replace(match):
+            url = urlsplit(urljoin(base, match["url"]))
+            path = unquote(url.path)
+            if url.scheme or url.netloc or path not in files:
+                return match[0]
+            target = url._replace(path=publish(path)).geturl()
+            return match["prefix"] + match["quote"] + target + match["quote"]
+
+        return pattern.sub(replace, text)
+
+    def publish(path):
+        if path not in published:
+            if path in visiting:
+                raise DocsError(f"circular stylesheet reference to {path}")
+            visiting.add(path)
+            file = files[path]
+            if file.suffix == ".css":
+                data = rewrite(CSS_ASSET_URL, file.read_text(encoding="utf-8"), path).encode()
+            else:
+                data = file.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()[:8]
+            target = Path(path).with_name(f"{file.stem}-{digest}{file.suffix}").as_posix()
+            output = build_dir / target.lstrip("/")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(data)
+            published[path] = target
+            visiting.remove(path)
+        return published[path]
+
+    for page in build_dir.rglob("*.html"):
+        base = "/" + page.relative_to(build_dir).as_posix()
+        before = page.read_text(encoding="utf-8")
+        after = rewrite(HTML_ASSET_URL, before, base)
+        if before != after:
+            page.write_text(after, encoding="utf-8")
+    for path, file in files.items():
+        if file.suffix == ".txt":
+            output = build_dir / path.lstrip("/")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, output)
+    for name in ("favicon.ico", "apple-touch-icon.png"):
+        shutil.copyfile(source / name, build_dir / name)
+
+
+def write_cache_headers(build_dir):
+    # Cloudflare joins matching assignments unless the more specific rule detaches first.
+    rules = ["/*\n  Cache-Control: no-cache\n"]
+    for path in sorted(build_dir.rglob("*")):
+        if path.is_file() and FINGERPRINT.search(path.name):
+            url = "/" + path.relative_to(build_dir).as_posix()
+            rules.append(f"{url}\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n")
+    if len(rules) > 100:
+        raise DocsError("the generated _headers exceeds Cloudflare's 100-rule limit")
+    (build_dir / "_headers").write_text("\n".join(rules), encoding="utf-8")
+
+
 def cmd_build():
     if not cmd_stage():
         return False
@@ -727,9 +812,10 @@ def cmd_build():
     result = subprocess.run([str(mdbook), "build", str(SITE)], env=env, check=False)
     if result.returncode != 0:
         return False
-    shutil.copytree(SITE / "assets", BUILD / "assets")
     for name in ("index.html", "404.html", "_redirects"):
         shutil.copyfile(SITE / name, BUILD / name)
+    bundle_site_assets(SITE / "assets", BUILD)
+    write_cache_headers(BUILD)
     return cmd_check()
 
 

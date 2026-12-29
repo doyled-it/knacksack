@@ -1,5 +1,6 @@
 """Tests for scripts/docs_site.py. Run: python3 -I -m unittest scripts/test_docs_site.py"""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -177,6 +178,21 @@ class HtmlCheckTests(unittest.TestCase):
     def page(self, name, body, title="T"):
         write(self.build, name, PAGE.format(title=title, body=body))
 
+    def test_local_styles_and_scripts_need_fingerprints_on_every_page(self):
+        write(self.build, "assets/palette.css", "")
+        write(self.build, "docs/toc.js", "")
+        write(self.build, "docs/book-1234abcd.min.js", "")
+        self.page("index.html", '<h1>Home</h1><link rel="stylesheet" href="/assets/palette.css">')
+        self.page(
+            "docs/toc.html",
+            '<script src="toc.js"></script><script src="book-1234abcd.min.js"></script>'
+            '<script src="https://example.org/library.js"></script>',
+        )
+        problems = docs_site.html_problems(self.build)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("index.html: asset /assets/palette.css needs a fingerprint", problems)
+        self.assertIn("docs/toc.html: asset toc.js needs a fingerprint", problems)
+
     def test_a_good_site_has_no_problems(self):
         self.page("index.html", '<h1 id="home">Home</h1><h2>Part</h2><a href="a.html#x">A</a>')
         write(self.build, "i.png", "x")
@@ -226,8 +242,8 @@ class HtmlCheckTests(unittest.TestCase):
     def test_links_and_assets_can_cross_between_the_landing_page_and_book(self):
         self.page("index.html", '<h1>H</h1><a href="/docs/#topic">Docs</a>')
         self.page("docs/index.html", '<h1 id="topic">Topic</h1><a href="/">Home</a>')
-        self.page("docs/404.html", '<h1>Missing</h1><script src="book.js"></script>')
-        write(self.build, "docs/book.js", "")
+        self.page("docs/404.html", '<h1>Missing</h1><script src="book-1234abcd.js"></script>')
+        write(self.build, "docs/book-1234abcd.js", "")
         self.assertEqual(docs_site.html_problems(self.build), [])
 
     def test_links_and_assets_cannot_escape_the_site(self):
@@ -446,7 +462,12 @@ class OutputTests(unittest.TestCase):
 
             def mdbook(command, **kwargs):
                 self.assertEqual(command, ["mdbook", "build", str(docs_site.SITE)])
-                write(build, "docs/index.html", "book entry point")
+                write(
+                    build,
+                    "docs/index.html",
+                    '<link href="/assets/chrome.css" rel="stylesheet"><img src="/assets/logo.svg" alt="">',
+                )
+                write(build, "docs/book-1234abcd.js", "mdBook resource")
                 return subprocess.CompletedProcess(command, 0)
 
             with (
@@ -458,14 +479,29 @@ class OutputTests(unittest.TestCase):
             ):
                 self.assertTrue(docs_site.cmd_build())
                 check.assert_called_once_with()
-            self.assertEqual((build / "docs/index.html").read_text(), "book entry point")
             self.assertFalse((build / "stale.html").exists())
-            assets = (docs_site.SITE / "assets").rglob("*")
-            root_files = ["index.html", "404.html", "_redirects"]
-            root_files.extend(path.relative_to(docs_site.SITE) for path in assets if path.is_file())
-            for name in root_files:
-                with self.subTest(file=name):
-                    self.assertEqual((build / name).read_bytes(), (docs_site.SITE / name).read_bytes())
+            chrome, = (build / "assets").glob("chrome-*.css")
+            font, = (build / "assets/fonts").glob("atkinson-next-*.woff2")
+            logo, = (build / "assets").glob("logo-*.svg")
+            favicon, = (build / "assets").glob("favicon-32-*.png")
+            touch_icon, = (build / "assets").glob("apple-touch-icon-*.png")
+            self.assertIn(f'url("/assets/fonts/{font.name}")', chrome.read_text())
+            for name in ("index.html", "404.html"):
+                self.assertIn(f'href="/assets/{favicon.name}"', (build / name).read_text())
+            page = (build / "docs/index.html").read_text()
+            self.assertIn(f'href="/assets/{chrome.name}"', page)
+            self.assertIn(f'src="/assets/{logo.name}"', page)
+            for path in (chrome, font, logo, favicon, touch_icon):
+                self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest()[:8], path.name)
+            self.assertFalse((build / "assets/chrome.css").exists())
+            self.assertEqual((build / "apple-touch-icon.png").read_bytes(), touch_icon.read_bytes())
+            self.assertEqual((build / "favicon.ico").read_bytes()[:6], b"\x00\x00\x01\x00\x02\x00")
+            headers = (build / "_headers").read_text()
+            self.assertIn("/*\n  Cache-Control: no-cache\n", headers)
+            self.assertIn(f"/assets/{chrome.name}\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable", headers)
+            self.assertIn("/docs/book-1234abcd.js\n  ! Cache-Control\n", headers)
+            self.assertNotIn("/apple-touch-icon.png\n", headers)
+            self.assertEqual((build / "_redirects").read_bytes(), (docs_site.SITE / "_redirects").read_bytes())
 
     def test_legacy_redirects_need_a_built_book_and_valid_targets(self):
         with tempfile.TemporaryDirectory() as tmp:
