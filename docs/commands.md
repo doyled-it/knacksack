@@ -200,6 +200,10 @@ $ ks sync [options]
 - For parts that need confirmation, shows the source, what can run per agent and the powers the publisher declares. Use `-v` to see the module line that describes what loads into Claude Code. The default view shows the capability that says the module runs inside the agent.
 - Reviews and local queries show unknown hook types with any commands and arguments supplied by their definitions.
 
+- The review covers hooks, servers, monitors, modules and command settings.
+- Server review includes MCP and language servers.
+- Local `ks why` and `ks info` use the same declaration wording.
+
 See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining and leaving out parts.
 
 **JSON output**
@@ -261,6 +265,20 @@ $ ks update [<package>] [options]
 - Reports versions or short commits, packages added or removed, marketplace changes and executable part changes.
 - A part whose definition or shared code changed needs a new confirmation.
 - If resolution or fetching fails, keeps the existing lock.
+
+<a id="when-approvals-carry-over"></a>
+
+**When updates need approval**
+
+| Change | Approval |
+| --- | --- |
+| Markdown body with frontmatter-only hashing | None. |
+| Version bump without shared code changes | None. |
+| One loader hook definition | That hook only. |
+| Hashed frontmatter, script or other shared package file | All executable parts. Look for “code shipped with this package changed”. |
+| Declared powers | That part. The preview shows powers gained or lost. |
+
+See [digest inputs](executable-parts.md).
 
 ## ks outdated
 
