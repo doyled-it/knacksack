@@ -2,9 +2,14 @@
 
 # Migrate from claude plugin and codex plugin
 
-If you installed plugins with `claude plugin install` or `codex plugin add`, start with `ks adopt --dry-run` in the project. For user-scope plugins, including Codex native installs, run `ks adopt -g --dry-run`. Review the marketplace, dependency, and version shown for each plugin, then run the same command without `--dry-run` to adopt it. See [the adopt reference](doctor-adopt.md#ks-adopt) for the removal checks and reinstall journal.
+Preview adoption in the project. For user-scope plugins, including Codex native installs, use `-g`.
 
-Use the manual steps below for plugins that need a different source or that the preview reports as blocked.
+```sh
+ks adopt --dry-run
+ks adopt -g --dry-run
+```
+
+Review each plugin's marketplace, dependency and version. Rerun without `--dry-run` to adopt. Use [manual migration](#move-one-plugin-to-ks-manually) for blocked plugins or a different source. See [removal checks and the reinstall journal](doctor-adopt.md#ks-adopt).
 
 ## Equivalent commands
 
@@ -12,20 +17,17 @@ Each entry shows what you ran and what to run with `ks`.
 
 ### Install a plugin
 
-You ran, in Claude Code or Codex:
+Use a marketplace name to install the same plugin with `ks`.
 
 ```sh
+# Native commands
 claude plugin install <plugin>@<marketplace>
 codex plugin add <plugin>@<marketplace>
-```
 
-Run this instead:
-
-```sh
 ks add <plugin> --marketplace <marketplace>
 ```
 
-Declare the marketplace in `[marketplaces]` in `ks.toml` first, unless it is the built-in `claude-plugins-official`. When the name is ambiguous, pass a source instead: `--git`, `--registry` or `--path`.
+Declare the marketplace in `ks.toml` unless it is the built-in `claude-plugins-official`. For ambiguous names, specify `--git`, `--registry` or `--path`.
 
 ### Add a marketplace
 
@@ -47,59 +49,46 @@ For a checkout on disk, see [Try your changes before you publish](try-local-chan
 
 ### Update a plugin
 
-You ran:
+Use `ks outdated` to check available versions, then update the plugin.
 
 ```sh
+# Native command
 claude plugin update <plugin>
-```
 
-Run this instead:
-
-```sh
 ks update <plugin>
 ```
 
-`ks outdated` shows what is available first.
-
 ### Uninstall a plugin
 
-You ran:
+Remove the plugin installed by `ks`.
 
 ```sh
+# Native commands
 claude plugin uninstall <plugin>
 codex plugin remove <plugin>@<marketplace>
-```
 
-Run this instead:
-
-```sh
 ks remove <plugin>
 ```
 
-This removes only what `ks` installed.
-
 ### See what is installed
 
-You ran:
+Show locked packages and their status in each agent.
 
 ```sh
+# Native commands
 claude plugin list
 codex plugin list
-```
 
-Run this instead:
-
-```sh
 ks list
 ```
 
-`ks list` shows the packages in the lock and their status in each agent. It does not show plugins you installed another way.
+Use the native commands to see plugins installed outside `ks`.
 
 `ks add` installs for every agent that is present. Use `--agent claude` or `--agent codex` to install for one.
 
 ## Move one plugin to ks manually
 
-Run `ks adopt --dry-run` first, or `ks adopt -g --dry-run` for a user-scope plugin. If the plugin needs manual migration, find its native key.
+If the adoption preview shows that you need to migrate manually, find the plugin's native key.
 
 ```sh
 claude plugin list

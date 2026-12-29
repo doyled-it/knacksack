@@ -2,9 +2,10 @@
 
 # knacksack
 
-knacksack is a package manager for agent skills and plugins. Its command is `ks`. It installs, updates and removes skills and plugins for Claude Code and Codex, resolves what they depend on, and records exactly what is installed in a lock file. If you write skills, the same tool scaffolds, checks, versions and releases them.
+Use `ks` to install, update and remove skills and plugins for Claude Code and Codex. It resolves dependencies and locks the exact installation. Use it to scaffold, check, version and release your own packages too.
 
-knacksack is in early development and has not had a release. The pages say where something is not available yet.
+> [!NOTE]
+> knacksack is in early development and has yet to release. See [installation options](install.md).
 
 ## Start here
 

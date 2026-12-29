@@ -2,11 +2,9 @@
 
 # Tutorial: install a skill from a folder
 
-In this tutorial you create a small skill, install it into Claude Code and Codex with `ks`, look at what `ks` wrote, and remove it again. It takes about ten minutes and needs no account and no network. You will not publish anything.
+Create, install and remove a local skill in about ten minutes. You need [`ks`](install.md), Git and at least one agent, Claude Code or Codex. The tutorial works offline without an account or publication.
 
-Before you start you need `ks` ([install it](install.md)), Git, and Claude Code or Codex. The output below was recorded from the real `ks` driving the real agents, with paths shortened to `~/demo`. Your timings will differ.
-
-A skill folder used this way is a path package. It is the quickest source to learn with. A package from a Git repository or the registry goes through the same commands, as the [how-to guide](manage-packages.md) shows.
+This is a path package. [The package guide](manage-packages.md) uses the same commands for Git and registry sources. The saved output comes from real agents, with paths shortened to `~/demo` and timings that can vary.
 
 ## 1. Make a project
 
@@ -71,7 +69,7 @@ Checked 1 skill in 1ms
 
 ## 5. Install it
 
-Back in `demo`, add the skill by its folder. Run this from `demo` and not from inside `hello-skill`: `ks add` refuses to run in a package folder.
+From `demo`, add the skill by its folder. `ks add` refuses to run inside `hello-skill`, which is a package folder.
 
 ```sh
 ks add hello-skill --path hello-skill
@@ -87,9 +85,10 @@ warning: restart Codex to load the changes
 note: created ~/demo/ks.toml
 ```
 
-`ks add` created the project manifest `ks.toml`, resolved the skill, wrote the lock `ks.lock`, and installed the skill for both agents. The warnings are things only you can do. Restart each agent so it loads the skill. The trust warning means an agent has not yet been told to trust this project. Open the project in the agent and review the prompt it shows. You can skip that for this tutorial if you do not plan to open the project in an agent.
+`ks add` created `ks.toml`, resolved the skill, wrote `ks.lock` and installed it for each available agent.
 
-If only one of the agents is on your machine, `ks` installs for that one.
+- Restart each agent to load the skill.
+- If an agent asks you to trust the project, open it in that agent and review the prompt. You can skip this if you only plan to follow the terminal steps.
 
 ## 6. Look at what ks wrote
 
@@ -132,7 +131,7 @@ source = "path+hello-skill"
 checksum = "sha256:cce0e5e449c8cde0e19ccf5cabb045a114b30485ddc473bd419592b29157a4ea"
 ```
 
-The checksum is a fingerprint of the skill's files. With the two files written exactly as above, yours matches this one; if you changed a file, it will not. If you commit `ks.toml` and `ks.lock`, a colleague can run `ks sync` and get the same installation. The [lock format](lock.md) describes each field.
+The checksum fingerprints the skill files. It matches the example when both files match. Commit the manifest and lock so a colleague can reproduce the installation with `ks sync`. See [the lock format](lock.md).
 
 `ks` also told each agent about the project. In `.claude/settings.local.json`:
 
@@ -182,7 +181,7 @@ The skill is uninstalled from both agents and `ks.toml` has an empty `[dependenc
 
 ## What you can do now
 
-You made a package, installed it into two agents with one command, and read the manifest and lock that describe the installation. Next:
+Use the same workflow with other sources or when you publish your own package.
 
 - Install packages from Git, a marketplace or the registry: [add, update and remove packages](manage-packages.md).
 - Turn the skill into a plugin or publish it: [author a skill, plugin or marketplace](authoring.md).

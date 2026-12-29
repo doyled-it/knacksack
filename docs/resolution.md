@@ -2,13 +2,9 @@
 
 # Dependency resolution
 
-`ks lock` resolves the `[dependencies]` in your project or global `ks.toml`.
-It writes the resulting dependency graph to `ks.lock` beside the manifest.
-Run `ks lock -g` for the global configuration. The lock records each package's
-canonical source, selected version when available, and tree checksum. Git
-packages also record a commit. Path packages use the current directory contents
-for their checksum. See the [lockfile format](lock.md) and
-[checksum format](checksum.md).
+`ks lock` resolves project dependencies and writes `ks.lock` beside `ks.toml`. Use `ks lock -g` for global dependencies.
+
+The lock records the canonical source, version when available and tree checksum. Git sources also record a commit. Path sources use the directory's current contents. See the [lock format](lock.md) and [checksum format](checksum.md).
 
 ## Package sources and names
 

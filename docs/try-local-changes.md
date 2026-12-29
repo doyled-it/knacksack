@@ -2,9 +2,7 @@
 
 # Try your changes before you publish
 
-Use a marketplace checkout to test your plugin in Claude Code and Codex. Start
-in the project where you want to use the plugin. This example assumes the
-marketplace checkout is in the sibling folder `../skills`.
+Test a plugin in both agents from a marketplace checkout. Start in the consuming project with the checkout in `../skills`.
 
 1. Add the checkout to the project's [`ks.toml`](manifest.md#marketplaces).
 

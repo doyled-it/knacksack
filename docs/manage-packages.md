@@ -2,33 +2,49 @@
 
 # Add, update and remove packages
 
-Run these commands in a project, or add `-g` to act on the global installation. Every command that changes anything edits `ks.toml`, then `ks.lock`, then your agents, in that order. The [command reference](commands.md) lists every option.
+Run from a project or use `-g` for the global installation. Changes apply in order: `ks.toml`, `ks.lock`, agents. See [all options](commands.md).
 
 ## Add a package
 
 Pick the source that matches where the package lives.
 
 ```sh
-ks add superpowers                              # a name: looked up in the registry and your marketplaces
-ks add superpowers@^7                           # with a version requirement
+# By name, with or without a version requirement
+ks add superpowers
+ks add superpowers@^7
+
+# From Git, or a subdirectory in a Git repository
 ks add example --git https://example.org/team/skills.git
-ks add roadmap --git https://example.org/team/skills.git --subdir plugins/roadmap
-ks add example --marketplace tools              # a marketplace declared in ks.toml
-ks add example --registry team/example          # an exact registry package
-ks add local-skill --path skills/local-skill    # a folder inside the project
+ks add roadmap --git https://example.org/team/skills.git \
+  --subdir plugins/roadmap
+
+# From a declared marketplace or an exact registry entry
+ks add example --marketplace tools
+ks add example --registry team/example
+
+# From a project folder
+ks add local-skill --path skills/local-skill
 ```
 
-A name with no source is looked up in the registry and in every marketplace you declare. If more than one source matches, `ks add` stops and names them. Pick one with an explicit source. See [dependency resolution](resolution.md#package-sources-and-names).
+- A bare name searches the registry and declared marketplaces. If multiple sources match, `ks` names them. Choose an explicit source. See [source resolution](resolution.md#package-sources-and-names).
+- Pin Git with `--rev <commit>`, `--tag <tag>` or `--branch <branch>`. Select one agent with `--agent claude` or `--agent codex`.
+- Use [`--without`](commands.md#excluding-parts) to exclude a part.
 
-To pin a Git source, add `--rev <commit>`, `--tag <tag>` or `--branch <branch>`. To leave part of a package out, add `--without <part>`. To install for one agent only, add `--agent claude` or `--agent codex`.
+To declare a Git marketplace and add several packages from it in one edit:
 
-Success looks like `Installed 1 package in 2.4s`. Restart instructions appear under `Next` when needed.
+```sh
+ks add --marketplace team-skills=https://example.org/team/skills roadmap helper
+```
+
+This adds `team-skills` to `[marketplaces]`. To use an unpublished branch, push it first and use the repository's HTTPS URL.
+
+Success looks like `Installed 1 package in 2.4s`. Check `Next` for restart instructions.
 
 <a id="confirm-hooks-and-mcp-servers"></a>
 
 ## Confirm executable parts
 
-`ks` asks in one prompt before it installs executable parts that need confirmation on this machine, even when the lock already holds an approval. Along with hooks and MCP servers, the prompt can list language servers, monitors, modules and command settings for the agent that uses them. The review shows why each part needs confirmation and what the publisher says it needs. Use `-v` to see the full list of declared entries. A full review ends with a question like this:
+`ks` reviews executable parts in one prompt when this machine needs confirmation, even with approvals in the lock. It shows each part's agent, reason and declared powers: hooks, MCP and language servers, monitors, modules and command settings. Use `-v` for every declared entry.
 
 ```text
 ? Let hooky run this code?
@@ -37,11 +53,20 @@ Success looks like `Installed 1 package in 2.4s`. Restart instructions appear un
   c  choose parts to leave out
 ```
 
-Press `y` to install, or press Enter or `n` to decline. When offered, press `c` to open the picker. In the checkbox picker, move with the arrow keys, press Space to clear groups, then press Enter to review your choices. Enter `y` at the next confirmation to install the rest. See [the sync reference](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals) for keyboard controls and the line picker.
+| Key | Action |
+| --- | --- |
+| `y` | Approve and install. |
+| `n` or Enter | Decline. Exits 1 and preserves the manifest, lock, approvals and agent settings. |
+| `c` | Open the exclusion picker when offered. |
 
-An exclusion applies to every agent. Leaving out a loader hook event excludes every hook for that event. Leaving out a frontmatter hook removes its whole skill, command or agent definition. A frontmatter hook without a skippable container stays with its package. You can choose exclusions only for direct dependencies. To exclude part of a transitive dependency, add it directly with `ks add <package> --without <part>`. The exclusions remain in the dependency's `without` list in `ks.toml` on later updates. Declining exits 1 and leaves the manifest, lock, approvals and agent settings unchanged.
+In the picker, move with arrows or `j` and `k`, toggle with Space and press Enter to review the selection. Esc or Ctrl-C returns to confirmation with your previous choices. Set `TERM=dumb` to answer one line per group. Press `y` at confirmation to install the rest. See [sync approvals](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals).
 
-Every sentence about powers starts with "The publisher says" because a declaration is a claim. The review says separately whether this computer can hold the part to it. A part whose publisher declared nothing reads as able to do anything. Treat it that way.
+- Exclusions apply to all agents and stay in the manifest's `without` list on update.
+- Excluding a loader hook event removes every hook for that event. Excluding a frontmatter hook removes its skill, command or agent definition. A hook without a skippable container stays.
+- The picker can exclude parts of direct dependencies only. Add a transitive package directly with `ks add <package> --without <part>` to exclude a part.
+
+> [!IMPORTANT]
+> “The publisher says” introduces a claim. Treat a part with no declared powers as able to do anything. The review shows the limits this machine can apply.
 
 Without a terminal the command refuses instead of asking:
 
@@ -51,9 +76,9 @@ error: hooky's hook and MCP server need confirmation on this machine
         or run `ks add hooky --git https://example.org/hooky.git --trust`
 ```
 
-Add `--trust` to accept every listed part without a prompt, for example in a script. `--trust` never skips a part.
+In scripts, `--trust` accepts every listed part without a prompt or exclusions.
 
-A declared power is a statement from the publisher. `ks` shows it and records it, and on macOS and Linux it wraps the commands it can in a sandbox built from it. Some parts still run without those limits, for example parts the agent runs itself, parts with no declaration, every part on Windows, and Linux without Landlock. `ks why` and `ks info` word it the same way. See [how knacksack sandboxes plugin commands](sandbox.md) for what each platform enforces.
+The lock records the declaration. macOS and Linux enforce it for wrapped commands. See [which parts run without enforcement](sandbox.md). `ks why` and `ks info` use the review's wording.
 
 ### When an update asks again
 
@@ -68,17 +93,16 @@ The lock records an approval for each executable part the installation uses. An 
 
 ## See what is outdated
 
-```sh
-ks outdated
-```
+Use `ks outdated` to compare locked versions with compatible and latest releases.
 
-```text
+```console
+$ ks outdated
 Package  Current  Compatible  Latest  Registry
 hooky    1.0.0    1.1.0       1.1.0   -
 plain    1.0.0    1.1.0       1.1.0   -
 ```
 
-*Compatible* is the newest version your requirement allows. *Latest* is the newest that exists.
+*Compatible* is the newest version your requirement allows. *Latest* is the newest available version.
 
 ## Update
 
@@ -95,9 +119,13 @@ plain 1.0.0 -> 1.1.0
 hooky's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.0.0)
 ```
 
-The preview also lists the executable parts that need a new confirmation. When nothing asks, it prints no per-part lines (`-v` shows them). `ks update hooky` updates one package. After an update that changes the definition or code of an installed executable part, each agent may need two restarts, because the previous version can run once more on the first start. An update that changes only skills or text asks for one restart and gives no such cause.
+- The preview lists parts that need approval. Add `-v` to show per-part lines when none need review.
+- Use `ks update hooky` to update one package.
+- Changed executable definitions or code can need two restarts because the old version can run at the first start. Skill- or text-only updates ask for one restart without that cause.
 
 ## Remove
+
+Remove a direct dependency with `ks remove`.
 
 ```sh
 ks remove plain
@@ -108,6 +136,23 @@ Removed 1 dependency in 1.82s
 ```
 
 A package that another dependency still needs stays installed.
+
+## Start with an empty manifest
+
+Create a manifest to commit or edit by hand.
+
+```sh
+ks init
+# For the global manifest:
+ks init -g
+```
+
+```toml
+# Packages this project installs. Add one with `ks add <name>`.
+[dependencies]
+```
+
+Run [`ks lock`](commands.md#ks-lock) after editing dependencies. For an orphan lock, restore `ks.toml` or delete the lock to start again.
 
 ## Install exactly what the lock says
 
@@ -134,4 +179,7 @@ error: could not reach the registry
 
 ## Recover from a failed install
 
-A failed fetch leaves the manifest, lock and installations unchanged. If the install step fails after the lock is written, both files keep the change. Fix the cause and run `ks sync`.
+A failed fetch leaves the manifest, lock and installations unchanged.
+
+> [!IMPORTANT]
+> If installation fails after writing the lock, both files keep the change. Fix the cause and run `ks sync`.

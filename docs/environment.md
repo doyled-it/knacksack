@@ -15,7 +15,7 @@ Holds the global `ks.toml` and `ks.lock`, and `registry.toml`. Override with `KN
 
 ### Cache
 
-Holds downloaded package trees, repositories and marketplace and registry downloads. It is safe to delete: `ks` fetches again what it needs, which takes the network and the package sources. [`ks cache clean`](commands.md#ks-cache-clean) removes it and says how much space it freed. Override with `KNACKSACK_CACHE_DIR`.
+Holds package trees, repositories, and marketplace and registry downloads. Override with `KNACKSACK_CACHE_DIR`. [`ks cache clean`](commands.md#ks-cache-clean) reports bytes freed. Later fetches need the network and the sources.
 
 - Linux: `~/.cache/knacksack`
 - macOS: `~/Library/Caches/knacksack`
@@ -23,7 +23,10 @@ Holds downloaded package trees, repositories and marketplace and registry downlo
 
 ### State
 
-Holds the marketplaces `ks` generates for your agents, ownership markers, command locks, and the `version-warnings/` history. Do not delete it: Claude Code loads plugins from it. Override with `KNACKSACK_STATE_DIR`.
+Holds generated marketplaces, ownership markers, command locks and the `version-warnings/` history. Override with `KNACKSACK_STATE_DIR`.
+
+> [!WARNING]
+> Keep this folder. Claude Code loads plugins from it.
 
 - Linux: `~/.local/share/knacksack`
 - macOS: `~/Library/Application Support/knacksack`

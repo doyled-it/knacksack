@@ -2,7 +2,12 @@
 
 # Registry deployment
 
-A Cloudflare Worker serves the public index from R2 and forwards registry writes and health requests to one SQLite-backed Durable Object per environment. That object checks publish requests, records workflow pins and holds, and writes signed index updates with metadata committed last. The hourly job releases due holds and retries stale or missing metadata. The daily job re-signs the index and exports pins and holds to the private R2 prefix `_state/`. See the [service reference](registry-service.md) and [index format](registry-index.md).
+A Cloudflare Worker serves the public index from R2. One SQLite-backed Durable Object per environment handles writes and health requests. It verifies publishes, records workflow pins and holds, and commits signed metadata last.
+
+- **Hourly:** release due holds and retry stale or missing metadata.
+- **Daily:** re-sign the index and export pins and holds to the private R2 prefix `_state/`.
+
+See the [service reference](registry-service.md) and [index format](registry-index.md).
 
 ## Environments
 

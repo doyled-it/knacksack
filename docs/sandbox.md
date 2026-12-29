@@ -2,21 +2,11 @@
 
 <!-- diataxis: explanation -->
 
-A powers table records what a publisher says an executable part needs. During
-sync, knacksack uses the table to wrap command hooks, stdio MCP servers, LSP
-server commands, monitor commands, command settings, and remote MCP header
-helpers. An empty table applies the system and plugin runtime grants with no
-extra permissions. A command with no table runs as authored.
+A powers table records what a publisher says an executable part needs. During sync, `ks` uses that declaration and the system profile to generate wrappers for eligible commands.
 
-The agent handles HTTP hooks, prompt hooks, remote MCP requests and in-process
-modules itself. For a remote MCP server with a header helper, the sandbox
-applies only to the helper. Claude Code shell commands that need user
-configuration substitutions inside encoded shell text also run as authored.
-
-The review separates declared powers, the limits this computer can apply, and
-what knacksack found in the code. Findings are observations from the files it
-read. The launcher gets its rules from the publisher's table and the system
-profile.
+- **Wrapped:** command hooks, stdio MCP servers, LSP commands, monitors, command settings and remote MCP header helpers. An empty table applies only system and plugin runtime grants. A command without a table runs as authored.
+- **Agent-run:** HTTP and prompt hooks, remote MCP requests and in-process modules. A remote MCP sandbox covers its header helper only. Claude Code commands that need configuration substitutions inside encoded shell text run as authored.
+- **Review:** shows the declaration, what this computer enforces and the code observations. The launcher gets its rules from the declaration and system profile.
 
 ## What each platform enforces
 
@@ -119,30 +109,10 @@ the status comes from the program or the system sandbox launcher.
 
 ## When a command fails
 
-Run `ks doctor` in the same scope to check for a missing launcher and Linux
-enforcement limits. Use `ks doctor -v` for the recent proxy denial count. It
-helps distinguish blocked proxy traffic from other launch or network failures. Ask the publisher
-to update the declaration when a required destination is absent.
-
-An agent that already runs inside a sandbox can prevent the sync launch probe
-from starting. When the probe fails, sync keeps unchanged wrappers and leaves
-new or changed commands unwrapped for that run. Run `ks sync` from an
-environment that can start the sandbox to rebuild those commands.
-
-`ks sync --no-sandbox` builds without wrappers for the scope. Run plain
-`ks sync` to restore them on a supported system. When either change replaces
-hook trust managed by ks for Codex, sync asks for fresh confirmation before
-switching the installation. An unattended run keeps the current generation
-and warns when only that review is pending. Repeat the same command with
-`--trust` to accept the grants without a prompt. Restart the affected agents
-after sync switches the generation.
-
-Claude Code uses the version in the generated plugin and marketplace manifests.
-Its generated version includes a fingerprint of the generated files, while
-the lock and `ks list` retain the source version. Sync refreshes an existing
-marketplace registration through Claude Code's CLI before it reports the
-switch. Doctor reports recorded Claude Code copies with stale hook or MCP
-commands.
+- **Missing launcher or Linux limits.** Run `ks doctor` in the same scope. Use `-v` for the proxy denial count to distinguish blocked proxy traffic from other failures. Ask the publisher to declare missing destinations.
+- **Launch probe fails.** An agent's own sandbox can prevent the probe. Sync keeps unchanged wrappers and leaves new or changed commands unwrapped. Run `ks sync` where the sandbox can start to rebuild them.
+- **Disable or restore wrappers.** Run `ks sync --no-sandbox` for this scope, or plain `ks sync` to restore wrappers on a supported system. Replacing managed Codex hook trust requires fresh consent. An unattended run keeps the generation and warns if only that review is pending. Repeat with `--trust` to grant approval without a prompt, then restart affected agents.
+- **Stale Claude Code commands.** Claude Code reads the generated manifests' version, which includes a fingerprint of the generated files. The lock and `ks list` keep the source version. Sync refreshes existing marketplace registrations through Claude Code's CLI before reporting the switch. Doctor reports recorded copies with stale hook or MCP commands.
 
 ## Reading JSON
 

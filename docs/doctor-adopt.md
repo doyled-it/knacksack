@@ -4,22 +4,19 @@
 
 ## `ks doctor`
 
-```text
-ks doctor [--fix] [--offline] [--yes]
+Check managed installations, native plugin inventory and locked registry packages.
+
+```console
+$ ks doctor [--fix] [--offline] [--yes]
 ```
 
-Doctor checks managed settings and generated files against ks ownership records.
-It reports differences found by the agents, duplicate plugin names, plugins
-installed outside ks, unused marketplaces, and state for missing projects.
-It checks the selected lock for yanked versions and malware takedowns.
-Terminal output groups findings under `This project` or `Global scope` and
-`Machine-wide checks` when those groups have findings.
+- Compares managed settings and generated files with ownership records.
+- Reports agent findings, duplicate names, native plugins, unused marketplaces and state for missing projects.
+- Checks the selected lock for yanks and malware takedowns.
+- Groups terminal findings under `This project` or `Global scope`, and `Machine-wide checks`, when those groups have findings.
 
-Doctor and adopt skip only regular `.pyc` files directly inside a
-`__pycache__` folder the package does not ship. Python can load a planted or
-edited bytecode file in such a folder without doctor or adopt detecting it.
-Run `ks doctor -v` to list the skipped folders.
-Codex hook trust grants still compare the full cache contents.
+> [!WARNING]
+> Doctor and adopt skip regular `.pyc` files directly inside an unshipped `__pycache__` folder. Python can load planted or edited bytecode there without detection. Run `ks doctor -v` to list skipped folders. Codex hook grants still compare the full cache.
 
 Doctor starts agent processes to list installed plugins and to read marketplace
 details for duplicate checks and verbose output. For
@@ -135,8 +132,10 @@ name) and `folder` (the cache folder path relative to the plugin root).
 
 ## `ks adopt`
 
-```text
-ks adopt [--dry-run] [--yes] [--trust] [--agent claude|codex]
+Preview or migrate native plugins into knacksack management.
+
+```console
+$ ks adopt [--dry-run] [--yes] [--trust] [--agent claude|codex]
          [--remove-project-scope] [<plugin>...]
 ```
 

@@ -2,17 +2,9 @@
 
 # How knacksack works
 
-knacksack separates three things: what you ask for, what was resolved, and what is installed. Each has its own file or folder, and each command moves one step along the line.
+`ks.toml` declares what you want. `ks` writes the source, version, commit and file checksum of every resolved package, including transitive dependencies. Commit [`ks.lock`](lock.md) so others install the same bytes.
 
-## The manifest says what you want
-
-`ks.toml` lists the packages a project or a user wants, with a version requirement and sometimes a source. You edit it by hand or with `ks add` and `ks remove`. A package you author uses the same file format, so a single `ks.toml` can describe both what a folder is and what it needs. See [ks.toml](manifest.md).
-
-## The lock says what was chosen
-
-`ks.lock` records every package that was resolved, including the ones your packages depend on. For each it records the source, the version, the commit and a checksum of the files. The lock is written by `ks` and is meant to be committed, so that everyone installs the same bytes. See [ks.lock](lock.md).
-
-A package is identified by where it comes from, not by the marketplace it was listed in. Two marketplaces that point at the same repository and folder offer the same package. Two different sources that share a name are an error that names both. [Dependency resolution](resolution.md) has the details.
+Source and folder identify a package across marketplaces. If two distinct sources share a name, resolution fails and names both. See [dependency resolution](resolution.md).
 
 ## The agents are told what to load
 

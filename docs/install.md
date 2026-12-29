@@ -2,9 +2,10 @@
 
 # Install knacksack
 
-knacksack has not had a release yet, so the prebuilt packages below are not live. Building from source works today. This page will lose the notice when the first release is published.
+Build `ks` with Git 2.30 or newer. Installing packages also needs Claude Code or Codex.
 
-You need Git 2.30 or newer on your machine, and at least one of Claude Code or Codex if you want to install anything for an agent.
+> [!NOTE]
+> Prebuilt packages become available with the first release.
 
 ## Build from source
 
@@ -35,7 +36,7 @@ You need a Rust toolchain at version 1.89 or newer ([rustup](https://rustup.rs/)
 
 ## Prebuilt packages (not available yet)
 
-These are the channels the first release will use. None of them works until that release is out.
+
 
 | Channel | Command |
 | --- | --- |
@@ -48,10 +49,22 @@ Release archives for macOS, Linux and Windows will also be attached to each GitH
 
 ## Shell completions
 
-`ks completions <shell>` prints a completion script for bash, zsh, fish, PowerShell or Elvish, covering both `ks` and `knacksack`. The [command reference](commands.md#ks-completions) gives the line to add to your shell's startup file.
+`ks completions <shell>` prints completions for both `ks` and `knacksack`.
+
+Add the line for your shell to its startup file. It runs `ks` when the shell starts.
+
+| Shell | File | Line |
+| --- | --- | --- |
+| bash | `~/.bashrc` | `eval "$(ks completions bash)"` |
+| zsh | `~/.zshrc`, after `autoload -Uz compinit && compinit` | `eval "$(ks completions zsh)"` |
+| fish | `~/.config/fish/config.fish`, inside `if status is-interactive` | `ks completions fish \| source` |
+| PowerShell | the file named by `$PROFILE` | `ks completions powershell \| Out-String \| Invoke-Expression` |
+| Elvish | `~/.config/elvish/rc.elv` | `eval (ks completions elvish \| slurp)` |
+
+The macOS system bash (3.2) needs `eval` because it cannot use `source <(...)`. Open a new shell, type `ks ` and press Tab to verify completions.
 
 ## Update
 
-An installation made by the install script or a release archive updates itself with `ks self update`. `ks self update --check` only reports whether an update exists. Installs made with Cargo or Homebrew print the upgrade command for that tool instead.
+Use `ks self update` for installs from the script or release archive. Add `--check` to check availability only. Cargo and Homebrew installs print their upgrade command.
 
 Next, follow the [tutorial](getting-started.md).

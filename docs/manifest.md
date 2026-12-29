@@ -2,9 +2,9 @@
 
 # ks.toml
 
-`ks.toml` is the manifest. A project has one next to its `ks.lock`, and the global scope has one in the knacksack config folder. The same format describes a package you publish and the packages you want to install, and one file can do both, like `Cargo.toml`.
+`ks.toml` declares dependencies, describes a package you publish, or does both. Projects keep it beside `ks.lock`. The global copy lives in the knacksack config folder.
 
-[`ks init`](commands.md#ks-init) creates an empty one. Unknown keys are an error. `ks` edits the file in place when you use `ks add` and `ks remove`, so comments, key order and line endings stay as you wrote them.
+[`ks init`](commands.md#ks-init) creates an empty manifest. Unknown keys fail validation. `ks add` and `ks remove` edit in place, keeping comments, key order and line endings.
 
 ## Top-level tables
 

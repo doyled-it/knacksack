@@ -10,23 +10,15 @@ ks new --plugin example-plugin
 ks new --marketplace example-marketplace
 ```
 
-To scaffold inside an empty directory, enter it and omit the name. The
-directory name must start with a lowercase ASCII letter or digit. It can
-contain up to 64 letters, digits, dots, underscores, and hyphens, with
-letters kept lowercase. Scaffolding refuses to overwrite existing files.
+Enter an empty directory and omit the name to scaffold there. Names start with a lowercase ASCII letter or digit and contain at most 64 lowercase letters, digits, dots, underscores or hyphens. Scaffolding refuses to overwrite files.
 
-A standalone skill contains `ks.toml` and `SKILL.md`. From a plugin root,
-run `ks new --skill example-skill` to create
-`skills/example-skill/SKILL.md` with no separate manifest, then run
-`ks check` in the plugin. Give the skill a name when adding it to a plugin.
-Use `ks new --skill --standalone example-skill` to create a separate skill
-package from inside a plugin or marketplace.
-At a marketplace root, `ks new --skill example-skill` creates a standalone
-skill folder beside `ks.toml`.
+| Where you run `ks new --skill` | What it writes |
+| --- | --- |
+| Standalone folder or marketplace root | A skill folder with `ks.toml` and `SKILL.md`. |
+| Plugin root | `skills/<name>/SKILL.md` without a separate manifest. Supply the name, then run `ks check` in the plugin. |
+| Plugin or marketplace with `--standalone` | A separate skill package. |
 
-A new plugin includes a starter skill at `skills/<name>/SKILL.md`. Keep the
-frontmatter name equal to the skill folder's name and put the name and
-description on one line each.
+A new plugin includes `skills/<name>/SKILL.md`. Match the frontmatter name to the skill folder. Keep the name and description to one line each.
 
 ## Add a plugin to a marketplace
 
@@ -39,17 +31,9 @@ ks marketplace build
 ks check
 ```
 
-`ks new --plugin` creates the plugin under `plugins/` and adds its path to
-`[[marketplace.plugin]]` in the root `ks.toml`. If every listed local plugin has
-the same parent directory, the command uses that directory. Run
-`ks marketplace build` after adding plugins to refresh the generated files.
-Create marketplaces outside existing marketplace directories.
-
-The marketplace description is optional. Each local plugin path is relative
-to the marketplace folder and stays inside it. The build takes a local
-plugin's name, version, and optional description from its own `[package]`
-table. Removing a local plugin's description from `[package]` removes it from
-the generated Claude Code catalog entry.
+- `ks new --plugin` adds the path to `[[marketplace.plugin]]` and scaffolds under `plugins/`, or under the common parent of all listed local plugins. Local paths are relative to the marketplace and stay inside it.
+- Run `ks marketplace build` to refresh generated files. The build reads each local plugin's name, version and optional description from `[package]`. Removing its description removes it from the generated Claude Code entry.
+- Marketplace descriptions are optional. Create each marketplace outside existing ones.
 
 ### List a plugin from another Git repository
 
@@ -65,29 +49,12 @@ rev = "0123456789abcdef0123456789abcdef01234567"
 description = "Tools maintained in a separate repository"
 ```
 
-Use an HTTPS or SSH URL for `git` and omit any query or fragment. The
-build copies the URL into both marketplace files as written, so a URL that
-carries credentials is an error in `ks check` and `ks marketplace build`:
-user information on an `https` URL (a token is often the user name) or a
-password on an `ssh` URL. Use `ssh://git@host/...` or a git credential
-helper, and keep credentials out of ks.toml and the generated files. Only
-user information is checked: a token placed elsewhere in the URL is not
-detected. Give each entry a unique name, including
-among local plugins. The entry's `name` must match the plugin's own name
-in the remote repository. `description` is optional and appears in
-`.claude-plugin/marketplace.json`. List local and remote entries in the
-order you want them to appear.
+- Use HTTPS or SSH, with no query or fragment. Each name must be unique across local and remote entries and match the remote plugin's name. List entries in display order. An optional `description` goes in `.claude-plugin/marketplace.json`.
+- Pin with `rev` (full 40-character lowercase hex commit), `tag`, or both. Add `rev` for a reproducible pin because tags can move. To follow the default branch, set `unpinned = true` and omit both. Marketplace entries reject `branch`.
+- Use forward slashes and no parent components such as `..` in `subdir`. Omit it for a root plugin. Both agents accept the source shapes below and reject `git-subdir` with path `.`.
 
-Pin the entry with `rev`, `tag`, or both. Use the full 40-character
-lowercase hexadecimal commit hash for `rev` and a Git tag name for
-`tag`. A tag can move, so add `rev` for a reproducible pin. To follow
-the default branch, set `unpinned = true` and omit both pin fields.
-Marketplace entries reject `branch`.
-
-Set `subdir` to the plugin directory within the repository. Use forward
-slashes and omit parent components such as `..`. Omit `subdir` for a
-plugin at the repository root. Both agents accept these source objects
-and reject a `git-subdir` source with a path of `.`.
+> [!WARNING]
+> The build copies the URL to both catalogs. Check and build reject HTTPS user information and SSH passwords, but cannot detect tokens elsewhere in a URL. Keep credentials out of manifests and catalogs. Use `ssh://git@host/...` or a Git credential helper.
 
 ```json
 {"source":"git-subdir","url":"https://example.org/team/tools.git","path":"plugins/example-tools","ref":"v1.2.3","sha":"0123456789abcdef0123456789abcdef01234567"}
@@ -97,44 +64,29 @@ and reject a `git-subdir` source with a path of `.`.
 {"source":"url","url":"https://example.org/team/tools.git","ref":"v1.2.3","sha":"0123456789abcdef0123456789abcdef01234567"}
 ```
 
-Both catalogs use the same source shape. The build includes `ref` when
-`tag` is set and `sha` when `rev` is set. Remote repositories supply
-their own plugin metadata. To bump or release a remote plugin, run
-`ks version` or `ks release` from its own repository.
+Both catalogs use the same shape, with `ref` from `tag` and `sha` from `rev` when set. Remote plugins supply their own metadata. Run `ks version` or `ks release` in that plugin's repository.
 
 ## Build the marketplace catalogs
 
-Run `ks marketplace build` from the marketplace folder. It writes
-`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`
-at the root, and `.claude-plugin/plugin.json` and
-`.codex-plugin/plugin.json` in each listed local plugin. The catalogs list
-plugins in the order in `ks.toml`. The build matches existing entries by name,
-keeps hand-written keys such as `author` and `dependencies`, and preserves
-their order and nested values. New entries start with generated keys only,
-and entries removed from `ks.toml` disappear. When renaming a plugin, update
-its name in both catalogs before rebuilding to carry over its hand-written keys.
+From the marketplace folder, run:
 
-In `.claude-plugin/marketplace.json`, the build writes each entry's `name`
-and `source`. It writes `description` when the manifest supplies one and
-keeps the entry's existing description otherwise. It updates `owner.name`
-and preserves other owner keys such as `email` and `url`. In either catalog,
-the build drops entry-level `version`, `sha`, and `ref` when a plugin switches
-between local and remote sources or changes its remote repository or subdirectory.
+```sh
+ks marketplace build
+```
 
-In marketplace catalogs, existing keys keep their positions and new
-generated keys are appended in sorted order. In `plugin.json` files, the
-build sorts generated fields and preserves the order of hand-written fields.
-The build writes JSON with two-space indentation and a trailing newline. In
-`.agents/plugins/marketplace.json`, it writes `name`, `source`, `category`,
-and `policy`. The category comes from the matching entry in
-`.claude-plugin/marketplace.json`, then the existing entry in
-`.agents/plugins/marketplace.json`, with `Productivity` as the default. The policy
-sets `installation` to `AVAILABLE` and `authentication` to `ON_INSTALL`.
-These defaults come from the local compatibility fixture. The build also
-derives `.codex-mcp.json` from a plugin's `.mcp.json`, using plugin-relative
-paths in place of `${CLAUDE_PLUGIN_ROOT}/` and setting `cwd` to `.` for
-servers with a command. The generated hooks files omit the `modules` key. See the
-[compatibility proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/agent-assumptions.md#4-codex-plugin-parts-partial).
+| Where | Files written |
+| --- | --- |
+| Marketplace root | `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json` |
+| Each listed local plugin | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` |
+
+- Lists plugins in manifest order and matches existing entries by name. Preserves hand-written keys such as `author` and `dependencies`, their order and nested values. New entries have generated keys only. Removed entries disappear. Rename a plugin in both catalogs before rebuilding to carry over its keys.
+- Drops entry `version`, `sha` and `ref` when switching between local and remote or changing the remote repository or subdirectory.
+- Catalog keys keep their positions. New keys are appended in sorted order. Plugin manifests sort generated fields and keep hand-written field order. JSON uses two spaces and a trailing newline.
+- The Claude Code catalog updates `name`, `source` and `owner.name`, keeping other owner keys such as `email` and `url`. It writes supplied descriptions and preserves existing remote descriptions if omitted.
+- The Codex catalog writes `name`, `source`, `category` and `policy`. The category comes from the Claude Code entry, then the existing Codex entry, then defaults to `Productivity`. The fixture's policy defaults are `installation = AVAILABLE` and `authentication = ON_INSTALL`.
+- Derives `.codex-mcp.json` from `.mcp.json`. Replaces `${CLAUDE_PLUGIN_ROOT}/` with plugin-relative paths and sets `cwd` to `.` for command servers. Generated hook files omit `modules`. See [the compatibility proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/agent-assumptions.md#4-codex-plugin-parts-partial).
+
+### Write shared hook commands
 
 Use `"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/my-hook.sh"` for shared hook
 commands. In Codex 0.170.0, both `${PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}`
@@ -157,9 +109,7 @@ changes so the cache picks up the new files. In the local fixture,
 
 ## Check your work
 
-Run `ks check` from the root of the skill, plugin, or marketplace. It checks
-`ks.toml`, skill frontmatter, plugin metadata, and executable powers declarations.
-To declare powers, add a table keyed by the part's ID.
+Run `ks check` from the skill, plugin or marketplace root to validate its manifest, skill frontmatter, plugin metadata and declared powers. Key each powers table by the part's ID.
 
 | Part | Powers table |
 | --- | --- |
@@ -214,26 +164,12 @@ directory. If the plugin also has other loadable components, `ks check`
 reports this as a note. If only agent definitions and packaging files
 remain, it warns and suggests `agents = ["claude"]` in `[package]`.
 
-From the marketplace root, `ks check` checks each local plugin's components,
-skill frontmatter, and powers. It validates remote entries and warns about
-tag-only pins and entries that follow the default branch, and fails on
-credentials in Git URLs. It compares
-generated metadata with what the build would write and reports local plugin
-findings with paths relative to the marketplace root. The status line counts
-local and remote plugins separately.
+**Marketplace checks**
 
-The default check runs offline. Run `ks check --remote` to contact each
-Git repository and verify that it advertises any declared tag. If Git
-doesn't advertise a pinned commit, the check warns because the commit
-may still exist in the repository. If both pins are set, the check warns
-when the tag points to a different commit than `rev`. Both modes leave
-remote plugin contents and the plugin's own name unverified.
-
-Each remote probe has a 30-second timeout. It disables Git terminal
-prompts and uses `ssh -o BatchMode=yes` when neither `GIT_SSH_COMMAND`
-nor `GIT_SSH` is set. The check does not inspect Git's `core.sshCommand`
-setting. Set `GIT_SSH_COMMAND` explicitly if the probe needs a custom SSH
-command.
+- Checks local components, frontmatter and powers, then compares generated metadata with build output. Findings use paths relative to the marketplace root. The status line counts local and remote plugins separately.
+- Validates remote entries, warns about tag-only and default branch pins, and rejects credentials in Git URLs.
+- Works offline by default. With `--remote`, checks advertised tags and commits. An unadvertised pin may still exist. If both pins are set, warns when the tag points to a different commit. Neither mode verifies remote contents or the plugin's own name.
+- Each probe stops after 30 seconds and disables Git terminal prompts. It uses `ssh -o BatchMode=yes` unless `GIT_SSH_COMMAND` or `GIT_SSH` is set. It does not read Git's `core.sshCommand` setting. Set `GIT_SSH_COMMAND` for custom SSH.
 
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
@@ -260,16 +196,16 @@ and package trees already in the cache for the working lock. It warns when a
 selector matches no part or a remaining skill, command, or agent file refers to
 an excluded part. See the [exclusion selectors](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#exclusion-selectors).
 
-Run `ks check --against HEAD~1` from the folder containing `ks.lock` to review
-trust changes. It runs the usual checks and compares the working lock with the
-lock at the Git ref. Use a branch, tag, commit ID, or relative ref. This also
-works in a project without authoring files. It prints one warning per added
-or changed approval, such as `hooky 1.0.4: approval for hook session_start
-(hooks/hooks.json) changed, its declared powers changed`. Changes are
-reported as code or definition changes, declared powers changes, or both. Use
-`-v` to see the digests. If the Git ref has no lock, every approval in the
-working lock is new. An unchanged set of approvals produces no approval
-warnings. An unresolved ref is an error.
+**Review lock approvals**
+
+Review the trust a pull request adds from the folder holding `ks.lock`. Compare with a branch, tag, commit or relative ref. This works in a project without authoring files.
+
+```sh
+ks check --against HEAD~1
+```
+
+- Runs the usual checks and warns once per added or changed approval. Use `-v` for digests. See [how the comparison reports changes](commands.md#ks-check).
+- If the ref has no lock, every approval is new. An unchanged set produces no warnings. A ref that cannot be resolved is an error.
 
 `ks check` exits 1 for errors and 0 when there are only warnings.
 `ks check --json` writes one document to stdout with `problems` and
@@ -287,18 +223,10 @@ ks version patch
 ks check
 ```
 
-Use `major`, `minor`, or `patch` to increment that component. Each bump
-resets the lower components and clears prerelease and build metadata.
-To enter a prerelease, pass an exact version such as `ks version 1.3.0-rc.1`.
-The version must have greater SemVer precedence than the current one.
-Changing only build metadata does not increase precedence.
-
-From the marketplace root, add `--plugin <name>` with the listed plugin's
-package name. The command updates the package's `ks.toml` and regenerates both
-`plugin.json` files for a plugin. A `plugin.json` with CRLF line endings is
-rewritten with LF line endings. `--dry-run` previews those writes.
-Use `--json` to get one document with the old version, new version, and files.
-Commit the changes before releasing.
+- A `major`, `minor` or `patch` bump resets lower components and clears prerelease and build metadata. Supply an exact version for a prerelease, such as `1.3.0-rc.1`. It must have greater SemVer precedence. A build metadata change alone does not qualify.
+- From a marketplace root, add `--plugin <name>` with the listed package name.
+- Updates `ks.toml` and regenerates both plugin manifests, converting CRLF line endings there to LF. `--dry-run` previews the writes. `--json` reports the old version, new version and files in one document.
+- Commit the changes before releasing.
 
 ## Release the committed version
 
@@ -311,29 +239,12 @@ ks release --dry-run
 ks release
 ```
 
-Fix any `ks check` errors before releasing. Commit or stash tracked changes
-throughout the repository and clear untracked files from the package folder.
-The release tags the current commit with an annotated `v<version>` tag. If a
-marketplace in the same Git repository lists the plugin, the tag is
-`<plugin>--v<version>`.
+- Fix check errors, commit or stash tracked changes throughout the repository, and clear untracked files from the package folder.
+- Releases get an annotated `v<version>` tag, or `<plugin>--v<version>` if a marketplace in the repository lists that plugin.
+- The command names the upstream remote (default `origin`), checks that its tracking refs from the last fetch or push contain HEAD, then pushes the tag and creates the hosted release.
+- Use an HTTPS, SSH or SCP-style remote. It selects GitHub for `github.com` and GitLab for hostnames starting with `gitlab.`. For other hosts, use `--host github` or `--host gitlab`.
+- Supply `--notes <text>`, or `--notes=<text>` when the notes start with a dash. By default GitHub generates notes and GitLab uses the tag as its description. GitHub marks SemVer prereleases.
+- `--no-push` creates only the local tag. `--dry-run` checks prerequisites and prints the planned commands. `--json` emits one result document.
 
-The command shows the branch's upstream remote, or `origin` when there is no
-upstream. It checks that HEAD is in the selected remote's tracking refs from
-the last fetch or push, then pushes the tag and creates the hosted release.
-The remote URL can use HTTPS, SSH, or Git's SCP-style syntax. The command
-selects GitHub for `github.com` and GitLab for hostnames beginning with
-`gitlab.`. For other hosts, supply `--host github` or `--host gitlab`.
-
-Pass `--notes <text>` to supply release notes. Use `--notes=<text>` if the notes
-start with a dash. Without notes, GitHub generates
-them and GitLab uses the tag as the description. GitHub marks SemVer
-prereleases as prereleases. `--no-push` creates only the local tag.
-`--dry-run` checks the prerequisites and prints the commands it would run.
-`--json` emits a single result document.
-
-If hosted release creation fails after the push, resolve the error and rerun
-`ks release` with the same options. When the remote tag points at the current
-commit and the hosted release is absent, the command resumes at release
-creation. A remote tag at another commit or an existing hosted release stops
-the command. If the hosting CLI is missing, the diagnostic prints the command
-to create the release manually.
+> [!TIP]
+> If hosted release creation fails after pushing the tag, fix the error and retry with the same options. It resumes if the remote tag points at HEAD and no hosted release exists. A tag at another commit or an existing release stops it. If the hosting CLI is missing, the diagnostic gives the manual command.
