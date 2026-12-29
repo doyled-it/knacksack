@@ -234,3 +234,12 @@ of the sandbox page at 390, 820 and 1280 px in the dark theme confirmed that
 the introductory text wraps inside the content area. The site shows the
 sidebar entry under Background on desktop and collapses the sidebar at phone
 and tablet widths. The docs script tests passed all 50 cases.
+
+## Package and workflow diagrams
+
+The mdBook 0.5.4 build passed the required Chrome layout check at 320, 390,
+820 and 1440 px. Visual inspection covered the package types, project, sync
+and sandbox diagrams at 390 and 1440 px in both light and dark themes. The
+comparison table fits the article at desktop widths and stacks on phones.
+The site tests passed all 59 cases, and both Rust command documentation
+tests passed.
