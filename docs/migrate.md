@@ -17,7 +17,8 @@ $ ks adopt -g --dry-run
 - Check the marketplace, dependency and version in the preview.
 - Rerun without `--dry-run` to adopt.
 - **Blocker or different source.** [Move the plugin manually](#move-one-plugin-to-ks-manually).
-- See [verification and the reinstall journal](doctor-adopt.md#ks-adopt) before removing native copies.
+- `ks adopt` removes native copies after verification.
+- See [verification and the reinstall journal](doctor-adopt.md#ks-adopt).
 
 <a id="equivalent-commands"></a>
 
@@ -36,11 +37,10 @@ $ ks adopt -g --dry-run
 | `codex plugin list` | `ks list` for locked packages and agent status. |
 
 - Use native lists for installs outside knacksack.
-- **Marketplace is not built in.** Declare it first.
-- `claude-plugins-official` is built in.
-- **Name is ambiguous.** Choose a source with [`ks add`](commands.md#ks-add).
+- Declare the marketplace first, unless it is the built-in `claude-plugins-official`.
+- Disambiguate with [`--git`, `--registry` or `--path`](commands.md#ks-add).
+- `ks add` targets all present agents.
 - **One agent only.** Pass `--agent claude` or `--agent codex`.
-- All present agents are the default.
 
 ## Move one plugin to ks manually
 
@@ -65,7 +65,7 @@ $ ks adopt -g --dry-run
 3. Remove the native copy promptly to avoid duplicates:
 
    ```console
-   $ claude plugin uninstall example-tools --keep-data
+   $ claude plugin uninstall example-tools@<marketplace> --keep-data
    $ codex plugin remove example-tools@<marketplace>
    ```
 
