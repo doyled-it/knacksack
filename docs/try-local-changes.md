@@ -4,51 +4,32 @@
 
 Test a plugin in both agents from a marketplace checkout. Start in the consuming project with the checkout in `../skills`.
 
-1. Add the checkout to the project's [`ks.toml`](manifest.md#marketplaces).
+1. Register `../skills` in the project's [manifest](manifest.md#marketplaces):
 
    ```toml
    [marketplaces]
    work = { path = "../skills" }
    ```
 
-2. Install from it and review any hooks or MCP servers it asks to run.
+2. Install and [review hooks and MCP servers](manage-packages.md#confirm-executable-parts).
 
-   ```sh
-   ks add roadmap --marketplace work
+   ```console
+   $ ks add roadmap --marketplace work
    ```
 
-   The review shows the resolved folder and the path declared in the
-   marketplace. At `Let roadmap run this code?`, enter `y` to install or
-   press Enter or enter `n` to decline. If `c` appears, enter it to choose
-   parts to leave out, then review the selection and enter `y` to confirm.
-   See [the picker controls](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals).
+   Review shows both declared and resolved paths. For external checkouts, `ks why roadmap` shows both again.
 
-   Run `ks why roadmap` to see both paths again when the checkout is outside the
-   project.
+3. Edit the plugin, run `ks sync` and restart the agents. Sync picks up edits without watching the checkout, and asks again for changed hooks and MCP servers.
 
-3. Edit the plugin in the checkout, then run `ks sync` and restart the agents.
-   The checkout is never watched. Changed hooks and MCP servers ask for approval
-   again on the next sync.
+4. Run `ks check` in the checkout before pushing. [Rebuild stale catalogs](authoring.md#build-the-marketplace-catalogs) and recheck.
 
-4. From the marketplace checkout, run `ks check` before you push. If it reports
-   stale catalog files, run `ks marketplace build` and check again.
-   See the [authoring guide](authoring.md#check-your-work).
-
-5. To switch back, replace the folder entry with the marketplace's
-   [Git repository URL](manifest.md#marketplaces) and run `ks sync` from the
-   project. Review the hooks and MCP servers again. The approvals from the
-   folder checkout do not carry over to the Git source.
+5. To switch back, replace the path with the [Git URL](manifest.md#marketplaces) and sync from the project. Review parts again. Folder approvals do not transfer.
 
 ## Troubleshooting
 
-- **The marketplace folder `../skills` does not exist.** Check out the
-  marketplace at that path or remove the entry from the `ks.toml` named in the error.
-- **Git-ignored files will be installed.** Folder installs include ignored
-  files inside plugins. Run `ks sync -v` to see up to 20 paths when changes are
-  about to be installed. Move files such as `.env` out of the plugin tree.
-- **`ks.lock` is out of date.** On another machine, check that the marketplace
-  catalog and files match the original checkout, or run `ks lock` to accept
-  the differences.
-- **Release refused because it uses local dependencies.** Replace the local
-  marketplace or out-of-package path dependency with a Git source, or remove
-  the dependency before releasing.
+| Problem | Action |
+| --- | --- |
+| Missing checkout | Clone to `../skills` or remove the entry from the manifest named in the error. |
+| Git-ignored files | Folder installs include ignored files inside plugins. Sync warns once per marketplace when installing them. Use `-v` for up to 20 paths. Move files such as `.env` outside the plugin. |
+| Stale lock on another machine | Match the original catalog and files, or accept changes with `ks lock`. |
+| Release refuses local dependencies | Replace the local marketplace or out-of-package path with Git, or remove the dependency. |

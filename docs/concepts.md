@@ -2,28 +2,19 @@
 
 # How knacksack works
 
-`ks.toml` declares what you want. `ks` writes the source, version, commit and file checksum of every resolved package, including transitive dependencies. Commit [`ks.lock`](lock.md) so others install the same bytes.
+`ks.toml` declares requirements. Commit [`ks.lock`](lock.md), which records sources, versions, commits and file checksums for the full dependency graph, so others install the same bytes.
 
 Source and folder identify a package across marketplaces. If two distinct sources share a name, resolution fails and names both. See [dependency resolution](resolution.md).
 
 ## The agents are told what to load
 
-Claude Code and Codex each load plugins in their own way. `ks` builds a plugin folder for each agent from the same files and registers it where that agent looks: a generated marketplace for Claude Code, and the Codex command line for Codex. `ks` records which entries it created and edits only those, so settings you wrote yourself stay untouched.
+`ks` builds both agents' plugin folders from the same files. It registers a generated marketplace for Claude Code and uses the CLI for Codex. Ownership records limit edits to managed entries.
 
-Because the lock holds a checksum of each package's files, `ks` can check that what is on disk is what was locked, and `ks sync` can reconcile the installation with the lock without asking the network anything.
+Tree checksums let `ks sync` reconcile the installed files against the lock offline.
 
 ## Code that runs needs your say-so
 
-Before installing an executable part that needs approval on this machine,
-`ks` shows what the agent runs or loads and what the publisher says it needs. That includes plugin hooks, hooks in skill or command frontmatter,
-MCP servers, language servers, modules, monitors and command settings.
-The lock records which parts you approved. If a newer version changes
-a part's definition, its declared powers or code it could run, `ks update`
-asks for a new approval. The publisher's declaration tells you what it
-claims the part needs. On macOS and Linux, `ks` runs the commands it
-can wrap inside a sandbox built from that declaration. See the
-[confirmation guide](manage-packages.md#confirm-executable-parts) and
-[how knacksack sandboxes plugin commands](sandbox.md).
+When approval is needed, `ks` shows what each agent runs or loads and what the publisher declares. The lock records approvals. Updates ask again for definition, powers or runnable code changes. See [review and reapproval](manage-packages.md#confirm-executable-parts) and [sandbox eligibility on macOS and Linux](sandbox.md).
 
 ## Commands and their steps
 

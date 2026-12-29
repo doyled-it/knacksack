@@ -2,32 +2,28 @@
 
 # Tutorial: install a skill from a folder
 
-Create, install and remove a local skill in about ten minutes. You need [`ks`](install.md), Git and at least one agent, Claude Code or Codex. The tutorial works offline without an account or publication.
+Install and remove a path package in about ten minutes with [`ks`](install.md), Git and Claude Code or Codex. No account, network or publishing required.
 
-This is a path package. [The package guide](manage-packages.md) uses the same commands for Git and registry sources. The saved output comes from real agents, with paths shortened to `~/demo` and timings that can vary.
+Output comes from real agents. Paths are shortened to `~/demo` and timings vary.
 
 ## 1. Make a project
 
-`ks` stops looking for a project at the nearest Git repository root (or your home folder), so give the demo its own repository.
+Create a Git root for the demo so project discovery stops there. See [scope](commands.md#global-options).
 
-```sh
-mkdir demo
-cd demo
-git init
+```console
+$ mkdir demo
+$ cd demo
+$ git init
 ```
 
 ## 2. Create a skill
 
-```sh
-ks new --skill hello-skill
-```
+Scaffold `hello-skill` with `ks.toml` and `SKILL.md`.
 
-```text
+```console
+$ ks new --skill hello-skill
 Created skill `hello-skill` in 2 files
-  next: cd hello-skill and run ks check
 ```
-
-`ks new` made a folder `hello-skill` with two files: `ks.toml`, which describes the package, and `SKILL.md`, which holds the skill.
 
 ## 3. Write the skill
 
@@ -53,64 +49,40 @@ description = "Greets the user and names the current project."
 
 ## 4. Check it
 
-Run the checker from inside the skill folder.
+Validate the manifest and frontmatter from the skill folder.
 
-```sh
-cd hello-skill
-ks check
-cd ..
-```
-
-```text
+```console
+$ cd hello-skill
+$ ks check
 Checked 1 skill in 1ms
+$ cd ..
 ```
 
-`ks check` read the manifest and the skill's front matter and found nothing wrong. It exits 0, so a script can rely on it.
+Success exits 0.
 
 ## 5. Install it
 
-From `demo`, add the skill by its folder. `ks add` refuses to run inside `hello-skill`, which is a package folder.
+Run from `demo`. [`ks add`](commands.md#ks-add) refuses package folders such as `hello-skill`.
 
-```sh
-ks add hello-skill --path hello-skill
-```
-
-```text
+```console
+$ ks add hello-skill --path hello-skill
 Installed 1 package in 2.37s
-warning: restart Claude Code to load the changes
-warning: the agent has yet to trust this project
-  cause: ~/demo
-  help: open the project in the agent to review its trust prompt
-warning: restart Codex to load the changes
-note: created ~/demo/ks.toml
 ```
 
-`ks add` created `ks.toml`, resolved the skill, wrote `ks.lock` and installed it for each available agent.
-
-- Restart each agent to load the skill.
-- If an agent asks you to trust the project, open it in that agent and review the prompt. You can skip this if you only plan to follow the terminal steps.
+`ks` creates the manifest, resolves and locks the skill, then installs for each available agent. Restart those agents. If you open the project in an agent that has yet to trust it, review that agent's trust prompt.
 
 ## 6. Look at what ks wrote
 
-```sh
-ks list
-```
+List the package, version (`untagged` for folders), source and status per agent, then view its tree.
 
-```text
+```console
+$ ks list
 hello-skill  untagged  path+hello-skill  claude: installed  codex: installed
-```
-
-The columns are the package, its version (`untagged` for a folder), its source, and its status in each agent.
-
-```sh
-ks tree
-```
-
-```text
+$ ks tree
 hello-skill untagged
 ```
 
-Open `ks.toml`. `ks add` wrote one entry for you.
+`ks.toml` declares the folder:
 
 ```toml
 [dependencies]
@@ -131,9 +103,9 @@ source = "path+hello-skill"
 checksum = "sha256:cce0e5e449c8cde0e19ccf5cabb045a114b30485ddc473bd419592b29157a4ea"
 ```
 
-The checksum fingerprints the skill files. It matches the example when both files match. Commit the manifest and lock so a colleague can reproduce the installation with `ks sync`. See [the lock format](lock.md).
+Your checksum matches the example if both files match. Commit `ks.toml` and `ks.lock` so others can reproduce the install with `ks sync`. See the [lock format](lock.md).
 
-`ks` also told each agent about the project. In `.claude/settings.local.json`:
+Claude Code enables it in `.claude/settings.local.json`:
 
 ```json
 {"enabledPlugins": {"hello-skill@ks-p-c4bcc16e": true}}
@@ -150,40 +122,29 @@ The part after the `@` is generated from your project's location, so it will dif
 
 ## 7. Run sync
 
-```sh
-ks sync
-```
+With no changes, audit the lock and installed skill without the network or agent startup.
 
-```text
+```console
+$ ks sync
 Audited 1 package in 5ms
 ```
 
-Nothing had changed, so `ks sync` checked the lock against the installation without starting an agent or using the network.
-
 ## 8. Remove it
 
-```sh
-ks remove hello-skill
-ks list
-```
+Remove the skill from both agents and empty the manifest's `[dependencies]`.
 
-```text
+```console
+$ ks remove hello-skill
 Removed 1 dependency in 1.57s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
-```
-
-```text
+$ ks list
 No packages
 ```
 
-The skill is uninstalled from both agents and `ks.toml` has an empty `[dependencies]` table.
-
 ## What you can do now
 
-Use the same workflow with other sources or when you publish your own package.
-
-- Install packages from Git, a marketplace or the registry: [add, update and remove packages](manage-packages.md).
-- Turn the skill into a plugin or publish it: [author a skill, plugin or marketplace](authoring.md).
-- Already use `claude plugin` or `codex plugin`: [migrate from the agents' own commands](migrate.md).
-- Test a plugin from your own marketplace checkout in both agents. [Try your changes before you publish](try-local-changes.md).
+- [Use the same commands with Git, marketplace and registry packages](manage-packages.md).
+- [Package or publish your skill](authoring.md).
+- [Migrate native installs](migrate.md).
+- [Test from a marketplace checkout](try-local-changes.md).

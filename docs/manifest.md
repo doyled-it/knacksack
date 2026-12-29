@@ -2,20 +2,18 @@
 
 # ks.toml
 
-`ks.toml` declares dependencies, describes a package you publish, or does both. Projects keep it beside `ks.lock`. The global copy lives in the knacksack config folder.
-
-[`ks init`](commands.md#ks-init) creates an empty manifest. Unknown keys fail validation. `ks add` and `ks remove` edit in place, keeping comments, key order and line endings.
+Projects keep `ks.toml` beside `ks.lock`. Global scope uses the [config folder](environment.md#config). [`ks init`](commands.md#ks-init) creates an empty manifest. Unknown keys fail validation. Add and remove preserve comments, order and line endings.
 
 ## Top-level tables
 
-| Table | Used for |
+| Entry | Purpose |
 | --- | --- |
-| `[package]` | Describes a package you publish. |
-| `[dependencies]` | The packages a project or the global scope installs. |
-| `[marketplaces]` | Extra marketplaces to look names up in. Read only from the root manifest. |
-| `[marketplace]` and `[[marketplace.plugin]]` | Describes a marketplace you publish. |
-| `agents` | Limits the agents a package or manifest targets. |
-| `[hooks.<id>]`, `[mcp.<server>]`, `[lsp.<server>]`, `[monitor.<name>]`, `[module."<path>"]`, `[setting.<key>]` | Declare the powers of executable plugin parts. |
+| `[package]` | Package metadata. |
+| `[dependencies]` | Project or global installs. |
+| `[marketplaces]` | Extra lookup sources (root only). |
+| `[marketplace]`, `[[marketplace.plugin]]` | Marketplace publishing. |
+| `agents` | Package or manifest targets. |
+| `[hooks.<id>]`, `[mcp.<server>]`, `[lsp.<server>]`, `[monitor.<name>]`, `[module."<path>"]`, `[setting.<key>]` | Executable powers. |
 
 ## [package]
 
@@ -29,16 +27,15 @@
 
 ## [dependencies]
 
-Each key is a package name. The value is a version requirement string or a table.
+Keys follow the package naming rule. Use a SemVer string or a table. A bare name or version-only entry uses [root-only short-name lookup](resolution.md#package-sources-and-names).
 
 ```toml
 [dependencies]
 superpowers = "^7"
+example = { marketplace = "tools" }
 roadmap = { git = "https://github.com/example-org/skills", subdir = "plugins/roadmap", version = "^1.3" }
-local-skill = { path = "skills/local-skill" }
+example-skill = { path = "skills/example-skill" }
 ```
-
-A string is a version requirement for a name that `ks` looks up (a short name). A table can carry these keys.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -49,27 +46,17 @@ A string is a version requirement for a name that `ks` looks up (a short name). 
 | `registry` | string | The exact registry package, as `owner/name`. Its name part must equal the dependency name. |
 | `path` | string | A folder inside the project. Relative, `/` separators, no `..` parts. |
 | `rev`, `branch`, `tag` | string | Pin a Git source to a commit, branch or tag. |
-| `without` | array of strings | Parts of the package to leave out, using the selectors listed below. |
+| `without` | array of strings | Parts of the package to leave out, using [part selectors](commands.md#excluding-parts). |
 | `agents` | array of strings | Install for these agents only. |
 
-A source key (`git`, `marketplace`, `registry` or `path`) says where the package comes from. `ks` rejects a table that breaks these rules:
-
-- Set only one of `git`, `marketplace` and `path`. `registry` cannot be combined with any of them.
-- Set only one of `rev`, `branch` and `tag`. A pin needs `git` or `marketplace`.
-- `subdir` needs `git`.
-- `registry` cannot be combined with `subdir` or a pin. Use `version` to choose a release.
-- A pinned Git dependency can only use `version = "*"`.
-- Each `without` entry is `hooks`, `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`, `setting:<key>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands` or `agents`. Use the resolved plugin-root-relative path for a module. `hook:<event>` masks hooks from plugin hook loaders. Use `skills/<name>` or `commands/<name>` to leave out a frontmatter hook together with its skill or command.
-- A dependency name follows the package name rule: 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.
-
-A bare name or a name with only `version` is a short name, resolved only in the root manifest: `ks` checks the registry, every marketplace you declare and the built-in one. The [resolution page](resolution.md) explains the order and the pins.
+- Choose at most one source: `git`, `marketplace`, `registry` or `path`.
+- Choose at most one pin: `rev`, `branch` or `tag`. Pins need `git` or `marketplace` and allow only `version = "*"`.
+- `subdir` needs `git`. With `registry`, use `version` to select a release.
+- For `without`, use the [exclusion selectors](commands.md#excluding-parts),. Use the resolved plugin-relative path for modules. Frontmatter hooks require container exclusions.
 
 ## [marketplaces]
 
-Declares marketplaces beyond the built-in `claude-plugins-official`. A string
-identifies a Git repository. An inline table with `url` identifies an HTTPS
-marketplace manifest. An inline table with `path` identifies a working-tree folder.
-Use `ks add <package>... --marketplace <alias>=<url>` to add a Git marketplace and its dependencies in the same edit.
+Declare extra marketplaces alongside `claude-plugins-official`. Use a Git string, an HTTPS manifest with `url`, or a working-tree folder with `path`. [`ks add --marketplace <alias>=<url>`](commands.md#ks-add) can declare Git and add packages together.
 
 ```toml
 [marketplaces]
@@ -78,20 +65,13 @@ tools = { url = "https://example.org/catalog/marketplace.json" }
 work = { path = "../skills" }
 ```
 
-Folder paths use forward slashes. In a project, use an absolute path or a
-path relative to the manifest folder starting with `./` or `../`. A global
-manifest requires an absolute path. Tilde and environment variables are
-unsupported, as are UNC, device and drive-relative paths.
-
-The folder must contain `.claude-plugin/marketplace.json` or
-`.agents/plugins/marketplace.json`. The first takes precedence. A catalog's
-local source must stay inside the folder. Symlinks within those plugin trees
-or on the way to their manifests are refused. See
-[Try your changes before you publish](try-local-changes.md).
+- Use forward slashes and either an absolute path or a manifest-relative `./` or `../` path. Global scope requires absolute. Tilde, environment variables and UNC, device and drive-relative paths are unsupported.
+- The folder needs `.claude-plugin/marketplace.json` (preferred) or `.agents/plugins/marketplace.json`.
+- Local sources must stay inside the folder. No symlinks in plugin trees or on the path to manifests. See [testing a checkout](try-local-changes.md).
 
 ## Authoring tables
 
-The tables for [marketplaces you publish](authoring.md#add-a-plugin-to-a-marketplace) and for [declaring powers](authoring.md#check-your-work) are described in the authoring guide, where the commands that use them are.
+Use the authoring guide for [marketplace entries](authoring.md#add-a-plugin-to-a-marketplace) and [powers](authoring.md#check-your-work).
 
 | Table | Keys |
 | --- | --- |
