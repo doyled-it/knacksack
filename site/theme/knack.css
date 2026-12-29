@@ -162,22 +162,24 @@ table {
     border-collapse: collapse;
 }
 
-th,
-td {
+.content :is(th, td) {
     border: 1px solid var(--table-border-color);
     padding: 0.6rem 1rem;
     vertical-align: top;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
 }
 
 th {
     text-align: start;
 }
 
-/* Let long commands and prose reflow without widening the table. */
+/* Code in a cell wraps at its spaces, so a long command no longer widens the table.
+   break-word splits a single token only when it cannot fit; "anywhere" would let the
+   table shrink a short name such as "version" to a few letters. The last (prose) column
+   keeps a readable minimum width. */
 .content table code {
     white-space: normal;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
 }
 
 td:last-child,
@@ -287,7 +289,7 @@ html {
     padding-block-start: var(--menu-bar-height);
 }
 
-#mdbook-menu-bar.site-header {
+#mdbook-menu-bar.site-header.menu-bar {
     position: fixed;
     inset-inline: 0;
     inset-block-start: 0 !important;
@@ -552,8 +554,13 @@ html {
 
 .breadcrumbs li {
     display: flex;
+    align-items: center;
     gap: 0.6em;
     min-width: 0;
+}
+
+.breadcrumbs a {
+    padding-block: 2px;
 }
 
 .breadcrumbs li:not(:last-child) {
@@ -763,7 +770,7 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
         --menu-bar-height: 96px;
     }
 
-    #mdbook-menu-bar.site-header {
+    #mdbook-menu-bar.site-header.menu-bar {
         display: grid;
         grid-template-columns: 36px minmax(0, 1fr) 36px;
         grid-template-rows: 44px 44px;
@@ -803,7 +810,8 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
         gap: 12px;
     }
 
-    .site-header .browse-docs {
+    .site-header noscript {
         grid-column: 1 / -1;
+        grid-row: 2;
     }
 }

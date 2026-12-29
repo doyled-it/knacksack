@@ -1,10 +1,12 @@
 """Tests for scripts/docs_site.py. Run: python3 -I -m unittest scripts/test_docs_site.py"""
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -367,6 +369,13 @@ class LayoutCheckTests(unittest.TestCase):
             problems = docs_site.layout_problems(tmp, "chrome", run_browser=lambda *a: self.dom([]))
         self.assertEqual(problems, [])
 
+    def test_header_offset_is_reported_with_page_width_and_sidebar_state(self):
+        issue = {"w": 320, "page": "docs/index.html", "what": "header with sidebar visible", "top": 96}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.build(tmp)
+            problems = docs_site.layout_problems(tmp, "chrome", run_browser=lambda *a: self.dom([issue]))
+        self.assertEqual(problems, ["docs/index.html at 320px: header with sidebar visible starts at 96px instead of 0px"])
+
     def test_the_harness_lists_landing_and_book_pages_and_all_widths_but_not_print_or_404(self):
         captured = {}
 
@@ -395,6 +404,52 @@ class LayoutCheckTests(unittest.TestCase):
 
 
 class OutputTests(unittest.TestCase):
+    def test_all_legacy_urls_redirect_to_the_book(self):
+        legacy_pages = (
+            "404", "authoring", "checksum", "commands", "concepts", "doctor-adopt",
+            "environment", "executable-parts", "getting-started", "install", "lock",
+            "manage-packages", "manifest", "migrate", "planned", "registry-deploy",
+            "registry-index", "registry-keys", "registry-mirror", "registry-service",
+            "registry-staging-checklist", "resolution", "sandbox", "toc", "try-local-changes",
+        )
+        expected = ["/index.html /docs/index.html 301"]
+        expected.extend(
+            f"/{page}{suffix} /docs/{page}.html 301"
+            for page in legacy_pages
+            for suffix in (".html", "", "/")
+        )
+        redirects = (docs_site.SITE / "_redirects").read_text(encoding="utf-8")
+        rules = [line for line in redirects.splitlines() if line and not line.startswith("#")]
+        self.assertCountEqual(rules, expected)
+
+    def test_build_stages_the_root_files_next_to_the_book(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "site"
+            write(build, "stale.html", "previous build")
+
+            def mdbook(command, **kwargs):
+                self.assertEqual(command, ["mdbook", "build", str(docs_site.SITE)])
+                write(build, "docs/index.html", "book entry point")
+                return subprocess.CompletedProcess(command, 0)
+
+            with (
+                patch.object(docs_site, "BUILD", build),
+                patch.object(docs_site, "cmd_stage", return_value=True),
+                patch.object(docs_site, "ensure_mdbook", return_value="mdbook"),
+                patch.object(docs_site.subprocess, "run", side_effect=mdbook),
+                patch.object(docs_site, "cmd_check", return_value=True) as check,
+            ):
+                self.assertTrue(docs_site.cmd_build())
+                check.assert_called_once_with()
+            self.assertEqual((build / "docs/index.html").read_text(), "book entry point")
+            self.assertFalse((build / "stale.html").exists())
+            assets = (docs_site.SITE / "assets").rglob("*")
+            root_files = ["index.html", "404.html", "_redirects"]
+            root_files.extend(path.relative_to(docs_site.SITE) for path in assets if path.is_file())
+            for name in root_files:
+                with self.subTest(file=name):
+                    self.assertEqual((build / name).read_bytes(), (docs_site.SITE / name).read_bytes())
+
     def test_legacy_redirects_need_a_built_book_and_valid_targets(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp) / "site"

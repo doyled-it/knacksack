@@ -7,7 +7,7 @@ Usage:
     python3 -I scripts/docs_site.py check     check an existing build
 
 The check also loads every page in a headless Chrome or Chromium at phone, tablet and desktop
-widths and fails when a table or the page scrolls sideways. Set CHROME to a browser
+widths to check header position and sideways scrolling. Set CHROME to a browser
 binary to choose one. Set DOCS_REQUIRE_BROWSER=1 (CI does) to fail when none is found;
 otherwise the browser step is skipped with a note.
 
@@ -116,6 +116,16 @@ async function run() {
       });
       const root = d.documentElement;
       if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
+      const header = d.querySelector('.site-header');
+      const sidebar = d.getElementById('mdbook-sidebar-toggle-anchor');
+      if (header && sidebar) {
+        const initiallyVisible = sidebar.checked;
+        for (const visible of [!initiallyVisible, initiallyVisible]) {
+          if (sidebar.checked !== visible) sidebar.click();
+          const top = header.getBoundingClientRect().top;
+          if (top !== 0) out.push({w, page, top, what: 'header with sidebar ' + (visible ? 'visible' : 'hidden')});
+        }
+      }
       f.remove();
     }
   }
@@ -181,7 +191,7 @@ def _run_browser(browser, url, profile):
 
 
 def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_browser):
-    """Load every page at each width in a headless browser and report sideways scrolling."""
+    """Check every page's layout at each width in a headless browser."""
     root = Path(build_dir)
     pages = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.html") if p.name not in NOT_BOOK_PAGES)
     harness = (LAYOUT_HARNESS % {"widths": json.dumps(list(widths)), "pages": json.dumps(pages)}).encode()
@@ -217,8 +227,12 @@ def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_b
         raise DocsError("the browser layout check produced no result")
     found = json.loads(html.unescape(match.group(1)))
     return [
-        f"{item['page']} at {item['w']}px: {item['what']} scrolls sideways "
-        f"({item['scroll']}px of content in {item['client']}px)"
+        f"{item['page']} at {item['w']}px: {item['what']} "
+        + (
+            f"starts at {item['top']}px instead of 0px"
+            if "top" in item
+            else f"scrolls sideways ({item['scroll']}px of content in {item['client']}px)"
+        )
         for item in found
     ]
 

@@ -37,11 +37,29 @@ const docsSearch = document.getElementById('mdbook-searchbar');
 if (docsSearch) {
     // mdBook lazily loads the search index when it opens the search panel.
     const panel = document.getElementById('mdbook-search-wrapper');
-    docsSearch.addEventListener('focus', () => {
+    const toggle = document.getElementById('mdbook-search-toggle');
+    function openSearch() {
         if (panel.classList.contains('hidden')) {
             const scrollTop = window.scrollY;
-            document.getElementById('mdbook-search-toggle').click();
+            const { selectionStart, selectionEnd, selectionDirection } = docsSearch;
+            toggle.click();
+            docsSearch.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
             window.scrollTo({ top: scrollTop, behavior: 'instant' });
+        }
+    }
+    docsSearch.addEventListener('focus', openSearch);
+    docsSearch.addEventListener('input', openSearch);
+    panel.addEventListener('focusout', event => {
+        if (!panel.contains(event.relatedTarget) && !panel.classList.contains('hidden')) {
+            toggle.click();
+        }
+    });
+    panel.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !panel.classList.contains('hidden')) {
+            event.preventDefault();
+            event.stopPropagation();
+            docsSearch.focus({ preventScroll: true });
+            toggle.click();
         }
     });
 }
