@@ -2,18 +2,25 @@
 
 # knacksack
 
-Use `ks` to install, update and remove skills and plugins for Claude Code and Codex. It resolves dependencies and locks the exact installation. Use it to scaffold, check, version and release your own packages too.
+Manage skills and plugins for Claude Code and Codex with `ks`.
+
+- Install, update or remove a package.
+- Resolve dependencies and lock the exact installation.
+- Scaffold or check a package you write.
+- Set the version, then release it.
 
 > [!NOTE]
 > knacksack is in early development and has yet to release. See [installation options](install.md).
 
 ## Start here
 
-- [Tutorial: install a skill from a folder](getting-started.md) takes ten minutes.
-- [Install knacksack](install.md) says what works today.
-- Using `claude plugin` or `codex plugin` already? [Migrate](migrate.md).
+- [Install knacksack](install.md) from source.
+- [Install your first skill](getting-started.md) in about ten minutes.
+- [Migrate native plugins](migrate.md) from `claude plugin` or `codex plugin`.
 
 ## Guides
+
+Choose a task:
 
 - [Add, update and remove packages](manage-packages.md)
 - [Author a skill, plugin or marketplace](authoring.md)
@@ -21,12 +28,20 @@ Use `ks` to install, update and remove skills and plugins for Claude Code and Co
 
 ## Reference
 
-- [Commands](commands.md), [ks.toml](manifest.md), [environment and exit codes](environment.md) and [planned work](planned.md)
-- Formats: [ks.lock](lock.md), [tree checksum](checksum.md), [executable parts](executable-parts.md) and [registry index](registry-index.md)
+Look up commands, settings or file formats:
+
+- [Commands](commands.md)
+- [Manifest](manifest.md)
+- [Environment and exit codes](environment.md)
+- [Planned work](planned.md)
+- [Lock format](lock.md)
+- [Tree checksum](checksum.md)
+- [Executable parts](executable-parts.md)
+- [Registry index](registry-index.md)
 
 ## Background
 
 - [How knacksack works](concepts.md)
-- [Dependency resolution](resolution.md)
+- [How dependency resolution works](resolution.md)
 
-knacksack is licensed under the GNU Affero General Public License v3.0 or later. The source is at [github.com/doyled-it/knacksack](https://github.com/doyled-it/knacksack).
+knacksack uses the GNU Affero General Public License v3.0 or later. [Source code](https://github.com/doyled-it/knacksack).
