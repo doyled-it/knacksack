@@ -39,15 +39,19 @@ themeMenu.addEventListener('click', event => {
 themeMenu.addEventListener('click', event => {
     if (event.target.matches('button.theme')) closeThemeMenu(true);
 });
-themeMenu.addEventListener('focusout', event => {
-    if (!themeMenuIsOpen() || event.relatedTarget === themeToggle || themeMenu.contains(event.relatedTarget)) return;
-    // Let focus leave naturally instead of returning it to the toggle.
-    event.stopImmediatePropagation();
-    if (event.relatedTarget) closeThemeMenu();
-    else setTimeout(() => {
-        if (themeTogglePointer === null && !themeMenu.contains(document.activeElement)) closeThemeMenu();
-    }, 0);
-}, true);
+for (const control of [themeMenu, themeToggle]) {
+    control.addEventListener('focusout', event => {
+        const insideThemeControls = target => themeToggle.contains(target) || themeMenu.contains(target);
+        if (!themeMenuIsOpen() || insideThemeControls(event.relatedTarget)) return;
+        // Let focus leave naturally instead of returning it to the toggle.
+        event.stopImmediatePropagation();
+        const dismiss = target => {
+            if (themeTogglePointer === null && !insideThemeControls(target)) closeThemeMenu();
+        };
+        if (event.relatedTarget) dismiss(event.relatedTarget);
+        else setTimeout(() => dismiss(document.activeElement), 0);
+    }, true);
+}
 document.addEventListener('pointerdown', event => {
     if (themeToggle.contains(event.target)) {
         themeTogglePointer = event.pointerId;
@@ -266,7 +270,7 @@ function appendCodeWords(parent, text) {
     }
 }
 
-for (const code of article.querySelectorAll('code:not(pre code)')) {
+for (const code of article.querySelectorAll('code:not(pre code, table code)')) {
     const text = code.textContent;
     if (!text || code.childNodes.length !== 1 || code.firstChild.nodeType !== Node.TEXT_NODE) continue;
     const parts = text.match(/[^/]*\/+|[^/]+/g);

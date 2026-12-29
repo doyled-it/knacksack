@@ -114,7 +114,7 @@ pre {
     text-decoration: none;
 }
 
-#main code:not(pre code),
+#main code:not(pre code, table code),
 #main :is(.prose-code-part, .prose-code-word) {
     display: inline-block;
     box-sizing: border-box;
@@ -197,6 +197,7 @@ pre code.hljs .shell-flag {
 
 /* Keep wide tables inside the article and stack rows on phones. */
 .table-wrapper {
+    container: table-frame / inline-size;
     max-width: 100%;
     overflow-x: auto;
 }
@@ -216,15 +217,44 @@ th {
     text-align: start;
 }
 
-/* Let table cells shrink to fit while code keeps the shared word and path wrapping. */
-#main table code:not(pre code),
-#main table :is(.prose-code-part, .prose-code-word) {
-    inline-size: fit-content;
+/* Auto table layout reserves the width of each ordinary token. */
+#main table code:not(pre code) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+}
+
+#main table .table-code-words {
+    white-space: pre-wrap;
+}
+
+#main table :is(.table-code-token, .table-code-narrow-break) {
+    white-space: nowrap;
+}
+
+#main table .table-code-break {
+    display: inline-block;
+    max-inline-size: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 td:last-child,
 th:last-child {
     min-width: 20ch;
+}
+
+/* Leave room for the code in the first two columns of a wider table. */
+:is(td, th):nth-child(n+3):last-child {
+    min-width: 15ch;
+}
+
+@media (max-width: 389px) {
+    #main table .table-code-narrow-break {
+        display: inline-block;
+        max-inline-size: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
 }
 
 /* Muted text for secondary lines. */
@@ -256,8 +286,8 @@ blockquote:not(.blockquote-tag) {
     overflow-x: auto;
 }
 
-@media (max-width: 600px) {
-    /* A phone has no room for columns. Each row becomes one block: the first cell is the
+@container table-frame (max-width: 600px) {
+    /* A narrow table has no room for columns. Each row becomes one block: the first cell is the
        term, the others follow on their own lines, labelled with their column heading when
        the table has more than two columns. The script in index.hbs restores the table
        roles that display:block removes. */
@@ -304,7 +334,9 @@ blockquote:not(.blockquote-tag) {
         content: attr(data-label) ": ";
         font-weight: 600;
     }
+}
 
+@media (max-width: 600px) {
     body {
         font-size: 1.6rem;
     }

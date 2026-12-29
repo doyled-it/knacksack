@@ -375,9 +375,9 @@ class MdbookDownloadTests(unittest.TestCase):
 
 
 GOOD_TABLE_CSS = """
-#main code:not(pre code) { white-space: pre-wrap; overflow-wrap: anywhere; }
-#main table code:not(pre code) { inline-size: fit-content; }
-@media (max-width: 600px) {
+#main table code:not(pre code) { white-space: nowrap; }
+#main table .table-code-break { white-space: normal; overflow-wrap: anywhere; }
+@container table-frame (max-width: 600px) {
     .content table, .content tr, .content td { display: block; }
 }
 """
@@ -391,17 +391,37 @@ class TableCssTests(unittest.TestCase):
     def test_wrapping_code_and_stacked_rows_pass(self):
         self.assertEqual(docs_site.css_table_problems(GOOD_TABLE_CSS), [])
 
-    def test_code_that_cannot_wrap_is_reported(self):
-        css = GOOD_TABLE_CSS.replace("white-space: pre-wrap", "white-space: nowrap")
-        self.assertIn("white-space: pre-wrap", "\n".join(docs_site.css_table_problems(css)))
+    def test_code_that_breaks_short_tokens_is_reported(self):
+        css = GOOD_TABLE_CSS.replace("white-space: nowrap", "white-space: pre-wrap")
+        self.assertIn("white-space: nowrap", "\n".join(docs_site.css_table_problems(css)))
 
-    def test_code_that_prevents_cells_from_shrinking_is_reported(self):
-        css = GOOD_TABLE_CSS.replace("inline-size: fit-content", "inline-size: max-content")
-        self.assertIn("inline-size: fit-content", "\n".join(docs_site.css_table_problems(css)))
+    def test_missing_emergency_wrap_is_reported(self):
+        css = GOOD_TABLE_CSS.replace("overflow-wrap: anywhere", "overflow-wrap: normal")
+        self.assertIn("overflow-wrap: anywhere", "\n".join(docs_site.css_table_problems(css)))
 
-    def test_missing_phone_stacking_is_reported(self):
-        css = GOOD_TABLE_CSS.split("@media")[0]
+    def test_missing_narrow_table_stacking_is_reported(self):
+        css = GOOD_TABLE_CSS.split("@container")[0]
         self.assertIn("stack table rows", "\n".join(docs_site.css_table_problems(css)))
+
+
+class TableCodeTests(unittest.TestCase):
+    def test_marks_only_table_inline_code_and_preserves_escaped_text(self):
+        long_token = "https://example.org/packages/source?name=example"
+        short_token = "x" * (40 - len("<tag>")) + "&lt;tag&gt;"
+        single = f"<code>{long_token}</code>"
+        words = f"<code>--branch &lt;branch&gt;  {long_token}</code>"
+        escape = f'<span class="table-code-break">{long_token}</span>'
+        source = f"<p>{single}</p><table><tr><td>{single}{words}<code>{short_token}</code><pre>{single}</pre></td></tr></table>"
+        expected_words = (
+            '<span class="table-code-words"><span class="table-code-token">--branch</span> '
+            '<span class="table-code-token">&lt;branch&gt;</span>  ' + escape + '</span>'
+        )
+        expected = (
+            f"<p>{single}</p><table><tr><td><code>{escape}</code><code>{expected_words}</code>"
+            f'<code><span class="table-code-narrow-break">{short_token}</span></code>'
+            f"<pre>{single}</pre></td></tr></table>"
+        )
+        self.assertEqual(docs_site.mark_table_code(source), expected)
 
 
 class LayoutCheckTests(unittest.TestCase):

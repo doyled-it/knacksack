@@ -65,6 +65,10 @@ CSS_ASSET_URL = re.compile(
     r"""(?P<url>(?(quote)(?:\\.|(?!(?P=quote))[^\\])+|[^"')\s]+))(?(quote)(?P=quote))""",
     re.IGNORECASE,
 )
+TABLE_HTML = re.compile(r"(<table\b[^>]*>)(.*?)(</table>)", re.DOTALL)
+TABLE_CODE_HTML = re.compile(r"<pre\b[^>]*>.*?</pre>|(<code\b[^>]*>)([^<]*)(</code>)", re.DOTALL)
+TABLE_CODE_TOKEN_LIMIT = 40
+NARROW_TABLE_CODE_TOKEN_LIMIT = 28
 
 # Colour pairs (foreground token, background token, minimum ratio) checked in every theme.
 CONTRAST_PAIRS = [
@@ -141,31 +145,41 @@ function checkCodeBreaks(d, w, page) {
   const measure = d.createElement('canvas').getContext('2d');
   const range = d.createRange();
   for (const code of d.querySelectorAll('#main code:not(pre code)')) {
-    if (!code.textContent.includes('-')) continue;
-    const style = d.defaultView.getComputedStyle(code);
-    measure.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
-    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-    const container = code.closest('p, li, dt, dd, th, td, h1, h2, h3, h4, h5, h6') || d.getElementById('main');
-    const containerStyle = d.defaultView.getComputedStyle(container);
-    const available = container.clientWidth - parseFloat(containerStyle.paddingLeft)
-      - parseFloat(containerStyle.paddingRight) - padding - 1;
     const walker = d.createTreeWalker(code, d.defaultView.NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      for (const segment of node.data.matchAll(/[^/\s]+\/*/g)) {
-        // A segment wider than its entire column may use the emergency wrap.
-        if (measure.measureText(segment[0]).width > available) continue;
-        for (const hyphen of segment[0].matchAll(/-(?=\S)/g)) {
-          const start = segment.index + hyphen.index;
-          range.setStart(node, start);
-          range.setEnd(node, start + 2);
-          if (range.getClientRects().length > 1) {
-            out.push({w, page, what: 'inline code breaks at a hyphen in ' + JSON.stringify(code.textContent)});
-            return;
+      range.selectNodeContents(node);
+      if (range.getClientRects().length < 2) continue;
+      for (const boundary of node.data.matchAll(/(?:-|[\p{L}\p{N}])(?=([\p{L}\p{N}-]))/gu)) {
+        range.setStart(node, boundary.index);
+        range.setEnd(node, boundary.index + boundary[0].length + boundary[1].length);
+        const rects = [...range.getClientRects()];
+        if (rects.some(rect => rect.top !== rects[0].top)) {
+          const cell = code.closest('td, th');
+          // Test short table tokens at any cell size. An emergency break is
+          // valid only when an eligible token cannot fit on a line by itself.
+          const emergency = node.parentElement.matches('.table-code-break, .table-code-narrow-break')
+            && d.defaultView.getComputedStyle(node.parentElement).overflowWrap === 'anywhere';
+          if (!cell || emergency) {
+            const container = cell || code.closest('p, li, dt, dd, h1, h2, h3, h4, h5, h6') || d.getElementById('main');
+            const box = d.defaultView.getComputedStyle(container);
+            const style = d.defaultView.getComputedStyle(code);
+            const available = container.clientWidth - parseFloat(box.paddingLeft)
+              - parseFloat(box.paddingRight) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            measure.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+            if (measure.measureText(node.data.trim()).width > available) continue;
           }
+          out.push({w, page, what: 'inline code breaks inside a word in ' + JSON.stringify(code.textContent)});
+          return;
         }
       }
     }
   }
+}
+
+function checkTableWidths(d, w, page) {
+  d.querySelectorAll('#main .table-wrapper').forEach((el, i) => {
+    if (el.scrollWidth > el.clientWidth + 1) out.push({w, page, what: 'table ' + (i + 1), scroll: el.scrollWidth, client: el.clientWidth});
+  });
 }
 
 async function run() {
@@ -188,9 +202,7 @@ async function run() {
       }
       await sleep(300);
       const d = f.contentDocument;
-      d.querySelectorAll('#main .table-wrapper').forEach((el, i) => {
-        if (el.scrollWidth > el.clientWidth + 1) out.push({w, page, what: 'table ' + (i + 1), scroll: el.scrollWidth, client: el.clientWidth});
-      });
+      checkTableWidths(d, w, page);
       const root = d.documentElement;
       if (testTheme) {
         const autoTheme = f.contentWindow.matchMedia('(prefers-color-scheme: dark)').matches ? 'coal' : 'light';
@@ -228,6 +240,11 @@ async function run() {
           if (sidebar.checked !== visible) sidebar.click();
           const top = header.getBoundingClientRect().top;
           if (top !== 0) out.push({w, page, top, what: 'header with sidebar ' + (visible ? 'visible' : 'hidden')});
+          if (w === 1080 && visible) {
+            await sleep(350);
+            checkTableWidths(d, w, page + ' with the sidebar open');
+            checkCodeBreaks(d, w, page + ' with the sidebar open');
+          }
         }
       }
       if (w === 1440 && page === 'docs/commands.html') {
@@ -269,17 +286,15 @@ def find_browser(env=None):
 def css_table_problems(css):
     """Static guard for the table rules, for runs where no browser is available."""
     problems = []
-    code = re.search(r"#main code:not\(pre code\)[^{]*\{([^}]*)\}", css)
-    if not code or not re.search(r"white-space:\s*pre-wrap\b", code[1]):
-        problems.append("knack.css: inline code must set `white-space: pre-wrap` so table code can wrap")
-    if not code or not re.search(r"overflow-wrap:\s*anywhere\b", code[1]):
-        problems.append("knack.css: inline code must set `overflow-wrap: anywhere` for long tokens")
     table_code = re.search(r"#main table code:not\(pre code\)[^{]*\{([^}]*)\}", css)
-    if not table_code or not re.search(r"inline-size:\s*fit-content\b", table_code[1]):
-        problems.append("knack.css: table code must set `inline-size: fit-content` so cells can shrink")
-    phone = re.search(r"@media \(max-width: 600px\)\s*\{(.*)", css, re.S)
-    if not phone or not re.search(r"\.content tr\s*,?[^{]*\{[^}]*", phone.group(1)) or "display: block" not in phone.group(1):
-        problems.append("knack.css: the phone rules must stack table rows with `display: block`")
+    if not table_code or not re.search(r"white-space:\s*nowrap\b", table_code[1]):
+        problems.append("knack.css: table code must set `white-space: nowrap` to keep short tokens together")
+    long_token = re.search(r"#main table \.table-code-break[^\{]*\{([^}]*)\}", css)
+    if not long_token or not re.search(r"overflow-wrap:\s*anywhere\b", long_token[1]):
+        problems.append("knack.css: marked long table tokens must set `overflow-wrap: anywhere`")
+    narrow = re.search(r"@container table-frame \(max-width: 600px\)\s*\{(.*)", css, re.DOTALL)
+    if not narrow or not re.search(r"\.content tr\s*,?[^{]*\{[^}]*", narrow[1]) or "display: block" not in narrow[1]:
+        problems.append("knack.css: the narrow table rules must stack table rows with `display: block`")
     return problems
 
 
@@ -410,6 +425,13 @@ def _check_book_controls(call, evaluate, click):
             click(toggle)
         expect_open(True, "theme menu does not open")
 
+    def press(key, virtual_key, modifiers=0):
+        for event_type in ("keyDown", "keyUp"):
+            call(
+                "Input.dispatchKeyEvent", type=event_type, key=key, code=key,
+                windowsVirtualKeyCode=virtual_key, modifiers=modifiers,
+            )
+
     open_menu()
     click(toggle)
     expect_open(False, "theme menu stays open after a second toggle click")
@@ -424,8 +446,14 @@ def _check_book_controls(call, evaluate, click):
     click("main h1")
     expect_open(False, "theme menu stays open after an outside click")
     open_menu()
-    call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
-    call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    press("Tab", 9, modifiers=8)
+    if evaluate(state) != [True, True, True]:
+        problems.append("Shift+Tab does not move focus from the open theme menu to the toggle")
+    press("Tab", 9)
+    if evaluate(state) != [False, False, False]:
+        problems.append("the theme menu stays open when Tab moves focus beyond the toggle")
+    open_menu()
+    press("Escape", 27)
     if evaluate(state) != [False, False, True]:
         problems.append("Escape does not close the theme menu and return focus")
 
@@ -1041,6 +1069,35 @@ def write_cache_headers(build_dir):
     (build_dir / "_headers").write_text("\n".join(rules), encoding="utf-8")
 
 
+def mark_table_code(text):
+    """Give table code break points between words and inside exceptionally long tokens."""
+    def token_markup(token, preserve_short):
+        length = len(html.unescape(token))
+        if length > TABLE_CODE_TOKEN_LIMIT:
+            return f'<span class="table-code-break">{token}</span>'
+        if length > NARROW_TABLE_CODE_TOKEN_LIMIT:
+            return f'<span class="table-code-narrow-break">{token}</span>'
+        if preserve_short:
+            return f'<span class="table-code-token">{token}</span>'
+        return token
+
+    def mark_code(match):
+        opening, code, closing = match.groups()
+        if opening is None:
+            return match[0]  # An entire preformatted block.
+        multiple_words = len(code.split()) > 1
+        marked = re.sub(r"\S+", lambda token: token_markup(token[0], multiple_words), code)
+        if multiple_words:
+            marked = f'<span class="table-code-words">{marked}</span>'
+        return opening + marked + closing
+
+    def mark_table(match):
+        opening, body, closing = match.groups()
+        return opening + TABLE_CODE_HTML.sub(mark_code, body) + closing
+
+    return TABLE_HTML.sub(mark_table, text)
+
+
 def cmd_build():
     if not cmd_stage():
         return False
@@ -1051,6 +1108,11 @@ def cmd_build():
     result = subprocess.run([str(mdbook), "build", str(SITE)], env=env, check=False)
     if result.returncode != 0:
         return False
+    for page in (BUILD / "docs").rglob("*.html"):
+        original = page.read_text(encoding="utf-8")
+        marked = mark_table_code(original)
+        if marked != original:
+            page.write_text(marked, encoding="utf-8")
     for name in ("index.html", "404.html", "_redirects"):
         shutil.copyfile(SITE / name, BUILD / name)
     bundle_site_assets(SITE / "assets", BUILD)
