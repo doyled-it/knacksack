@@ -423,7 +423,7 @@ class LayoutCheckTests(unittest.TestCase):
             docs_site.layout_problems(tmp, "chrome", run_browser=browser)
         harness = captured["harness"]
         self.assertIn('["docs/index.html", "docs/wide.html", "index.html"]', harness)
-        self.assertIn("[320, 390, 820, 1440]", harness)
+        self.assertIn("[320, 390, 820, 1080, 1440, 1920]", harness)
 
     def test_a_browser_that_prints_no_result_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:

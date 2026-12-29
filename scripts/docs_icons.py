@@ -37,7 +37,8 @@ def main():
     for size, png in fallback:
         directory.extend(pack("<4B2H2I", size, size, 0, 0, 1, 32, len(png), offset))
         offset += len(png)
-    (assets / "favicon.ico").write_bytes(directory + b"".join(png for _, png in fallback))
+    payload = b"".join(png for _, png in fallback)
+    (assets / "favicon.ico").write_bytes(directory + payload)
 
 
 if __name__ == "__main__":

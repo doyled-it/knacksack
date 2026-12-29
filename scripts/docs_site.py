@@ -115,7 +115,7 @@ class DocsError(Exception):
 
 # ---------------------------------------------------------------- layout
 
-LAYOUT_WIDTHS = (320, 390, 820, 1440)
+LAYOUT_WIDTHS = (320, 390, 820, 1080, 1440, 1920)
 NOT_BOOK_PAGES = {"print.html", "toc.html", "404.html"}
 BROWSER_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -150,6 +150,20 @@ async function run() {
       if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
       const header = d.querySelector('.site-header');
       const sidebar = d.getElementById('mdbook-sidebar-toggle-anchor');
+      if (page === 'docs/commands.html' && [1080, 1440, 1920].includes(w)) {
+        const showSidebar = w !== 1080;
+        if (sidebar.checked !== showSidebar) sidebar.click();
+        await sleep(350);
+        const prose = d.querySelector('.article-body > p')?.getBoundingClientRect();
+        const code = d.querySelector('.article-body .code-frame pre')?.getBoundingClientRect();
+        const rail = d.querySelector('.page-contents')?.getBoundingClientRect();
+        if (!prose || !code || Math.abs(prose.right - code.right) > 2) {
+          out.push({w, page, what: 'prose and code right edges differ by more than 2px'});
+        }
+        if (!code || !rail || rail.left < code.right || rail.left - code.right > 28) {
+          out.push({w, page, what: 'desktop contents rail is not beside the reading column'});
+        }
+      }
       const brand = header?.querySelector('.site-brand');
       if (brand && brand.scrollWidth > brand.clientWidth + 1) {
         out.push({w, page, what: 'wordmark', scroll: brand.scrollWidth, client: brand.clientWidth});

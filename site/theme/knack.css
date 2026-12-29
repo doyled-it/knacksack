@@ -12,7 +12,9 @@ body {
 }
 
 :root {
-    --content-max-width: 760px;
+    --contents-rail-width: 19rem;
+    --contents-gap: 2.4rem;
+    --content-radius: 4px;
 }
 
 .content main {
@@ -42,11 +44,6 @@ body {
 
 .content h3 {
     font-size: 1.9rem;
-}
-
-.content p,
-.content li {
-    max-width: 53ch;
 }
 
 .content a {
@@ -94,16 +91,25 @@ body {
 }
 
 /* Code */
-code,
 pre {
-    font: 0.9em var(--font-mono);
+    font: inherit;
 }
 
 .content :not(pre) > code {
     background: var(--inline-code-bg);
     color: var(--inline-code-color);
-    padding: 0.1em 0.35em;
-    border-radius: 4px;
+    padding: 0.1em 0.3em;
+    border-radius: var(--content-radius);
+}
+
+.content a:is(:link, :visited) > code {
+    display: inline-block;
+    max-inline-size: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    color: inherit;
+    box-shadow: 0 1px currentColor;
+    text-decoration: none;
 }
 
 .content :not(pre) > code span {
@@ -113,14 +119,16 @@ pre {
 pre {
     margin-block: 1rem;
     border: 1px solid var(--table-border-color);
-    border-radius: 6px;
+    border-radius: var(--content-radius);
     background: var(--code-bg);
 }
 
-pre > code,
-pre > .hljs {
+.content pre > code {
     background: var(--code-bg);
     color: var(--code-fg);
+    padding: 0.75rem 1rem;
+    line-height: 1.5;
+    border-radius: inherit;
 }
 
 /* One colour for every highlighted span, then the few we colour on purpose.
@@ -132,7 +140,7 @@ pre code.hljs span {
 pre code.hljs .hljs-comment,
 pre code.hljs .hljs-quote {
     color: var(--code-muted);
-    font-style: italic;
+    font-style: normal;
 }
 
 pre code.hljs :is(.console-prompt, .console-output) {
@@ -143,7 +151,8 @@ pre code.hljs :is(.console-prompt, .console-output) {
 pre code.hljs .hljs-keyword,
 pre code.hljs .hljs-selector-tag,
 pre code.hljs .hljs-built_in,
-pre code.hljs .hljs-section {
+pre code.hljs .hljs-section,
+pre code.hljs .shell-command {
     color: var(--code-keyword);
 }
 
@@ -157,7 +166,8 @@ pre code.hljs .hljs-name {
 pre code.hljs .hljs-number,
 pre code.hljs .hljs-literal,
 pre code.hljs .hljs-symbol,
-pre code.hljs .hljs-bullet {
+pre code.hljs .hljs-bullet,
+pre code.hljs .shell-flag {
     color: var(--code-number);
 }
 
@@ -204,6 +214,7 @@ th:last-child {
 blockquote:not(.blockquote-tag) {
     background: var(--quote-bg);
     border-inline-start: 4px solid var(--border);
+    border-radius: var(--content-radius);
     margin-inline: 0;
     padding: 0.8rem 1.6rem;
 }
@@ -212,6 +223,7 @@ blockquote:not(.blockquote-tag) {
     margin-inline: 0;
     padding: 0.8rem 1.6rem;
     background: var(--bg);
+    border-radius: var(--content-radius);
 }
 
 .blockquote-tag-title {
@@ -580,12 +592,13 @@ html {
 
 #mdbook-content {
     box-sizing: border-box;
-    max-width: 1080px;
+    max-width: var(--content-max-width);
+    margin-inline: auto;
     padding: 0;
 }
 
 #mdbook-content main {
-    max-width: 760px;
+    max-width: var(--content-max-width);
     margin: 0;
 }
 
@@ -687,7 +700,7 @@ html {
     display: flex;
     gap: 16px;
     justify-content: space-between;
-    max-width: 760px;
+    max-width: var(--content-max-width);
     margin-block-start: 40px;
     padding-block-start: 16px;
     border-block-start: 1px solid var(--table-border-color);
@@ -719,32 +732,38 @@ html {
     position: relative;
 }
 
-.code-frame pre {
-    padding-block-start: 32px;
+.content .code-frame pre > code {
+    padding-inline-end: 4rem;
 }
 
 .copy-code,
 .copy-status {
     position: absolute;
     inset-block-start: 4px;
-    padding: 0 8px;
-    border-radius: 4px;
-    color: var(--header-fg);
-    background: var(--header-bg);
+    border-radius: var(--content-radius);
+    color: var(--code-fg);
+    background: var(--code-bg);
     font: 1.4rem/24px var(--font-text);
 }
 
 .copy-code {
-    inset-inline-end: 5px;
-    color: var(--button-fg);
-    background: var(--action);
-    border: 1px solid var(--code-fg);
+    inset-inline-end: 6px;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--code-muted);
     cursor: pointer;
 }
 
+.copy-code svg {
+    display: block;
+    margin: 0;
+}
+
 .copy-code:hover {
-    color: var(--selection-fg);
-    background: var(--selection-bg);
+    color: var(--code-keyword);
 }
 
 .copy-code:focus-visible {
@@ -753,11 +772,18 @@ html {
 }
 
 .copy-status {
-    inset-inline-end: 62px;
+    inset-inline-end: 38px;
+    pointer-events: none;
 }
 
-.copy-status:empty {
-    display: none;
+.copy-status:not(:empty) {
+    padding-inline: 6px;
+}
+
+@media (hover: hover) {
+    .code-frame:not(:hover):not(:focus-within) .copy-code {
+        opacity: 0;
+    }
 }
 
 html:not(.js) .sidebar-iframe-inner {
@@ -783,20 +809,21 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
     }
 }
 
-@media (min-width: 1100px) {
+@media (min-width: 1040px) {
     #mdbook-content {
         overflow: visible;
+        max-width: calc(var(--content-max-width) + var(--contents-rail-width) + var(--contents-gap));
     }
 
     #mdbook-content main.has-page-contents {
         display: grid;
-        grid-template-columns: minmax(0, 760px) minmax(160px, 220px);
-        column-gap: 32px;
-        max-width: 1012px;
+        grid-template-columns: minmax(0, 1fr) var(--contents-rail-width);
+        column-gap: var(--contents-gap);
+        max-width: none;
     }
 
     .has-page-contents > h1 {
-        grid-column: 1 / -1;
+        grid-column: 1;
     }
 
     .article-body {

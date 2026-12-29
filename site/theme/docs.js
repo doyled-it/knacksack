@@ -136,22 +136,24 @@ function addPageContents(main) {
     main.append(toc, body);
     main.classList.add('has-page-contents');
 
-    const wide = window.matchMedia('(min-width: 1100px)');
+    const wide = window.matchMedia('(min-width: 1040px)');
     const setOpen = () => { toc.open = wide.matches; };
     wide.addEventListener('change', setOpen);
     setOpen();
 
     let pending = false;
     let active;
+    let jumped = true;
+    const header = document.getElementById('mdbook-menu-bar');
     const update = () => {
         pending = false;
-        const threshold = document.getElementById('mdbook-menu-bar').offsetHeight + 44;
+        const threshold = header.getBoundingClientRect().bottom + 24;
         let index = headings.findLastIndex(heading => heading.getBoundingClientRect().top <= threshold);
-        if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2 && window.scrollY > 0) {
-            const hashIndex = headings.findIndex(heading => '#' + encodeURIComponent(heading.id) === location.hash);
-            index = hashIndex >= 0 && headings[hashIndex].getBoundingClientRect().top >= threshold
-                ? hashIndex : headings.length - 1;
-        }
+        const atBottom = window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+        const hashIndex = links.findIndex(link => link.hash === location.hash);
+        if (jumped && hashIndex >= 0 && hashIndex >= index) index = hashIndex;
+        else if (atBottom) index = headings.length - 1;
+        jumped = false;
         const next = links[index];
         if (next !== active) {
             active?.removeAttribute('aria-current');
@@ -172,12 +174,48 @@ function addPageContents(main) {
     };
     window.addEventListener('scroll', queueUpdate, { passive: true });
     window.addEventListener('resize', queueUpdate);
-    window.addEventListener('hashchange', queueUpdate);
+    window.addEventListener('hashchange', () => {
+        jumped = true;
+        queueUpdate();
+    });
     update();
 }
 
 const article = document.getElementById('main');
 addPageContents(article);
+
+function decorateShell(code, markCommands = true) {
+    const starts = new Set();
+    if (markCommands) {
+        for (const match of code.textContent.matchAll(/^[ \t]*(?:[A-Za-z_]\w*=\S+[ \t]+)*([\w./][\w./-]*)/gm)) {
+            starts.add(match.index + match[0].length - match[1].length);
+        }
+    }
+    let offset = 0;
+    for (const node of [...code.childNodes]) {
+        const text = node.textContent;
+        if (node.nodeType === Node.TEXT_NODE) {
+            const parts = document.createDocumentFragment();
+            let end = 0;
+            for (const token of text.matchAll(/[^\s]+/g)) {
+                const command = starts.has(offset + token.index);
+                const flag = token[0].match(/^--?[A-Za-z][\w-]*(?=$|=)/)?.[0];
+                const label = command ? token[0] : flag;
+                if (!label) continue;
+                const span = document.createElement('span');
+                span.className = command ? 'shell-command' : 'shell-flag';
+                span.textContent = label;
+                parts.append(text.slice(end, token.index), span);
+                end = token.index + label.length;
+            }
+            if (end) {
+                parts.append(text.slice(end));
+                node.replaceWith(parts);
+            }
+        }
+        offset += text.length;
+    }
+}
 
 function formatConsole(code) {
     const commands = [];
@@ -199,6 +237,7 @@ function formatConsole(code) {
             continued = trailingBackslashes % 2 === 1;
             const highlighted = document.createElement('span');
             highlighted.innerHTML = hljs.highlight('bash', command, true).value;
+            decorateShell(highlighted, hasPrompt);
             fragment.append(highlighted);
         } else {
             span.className = 'console-output';
@@ -211,15 +250,17 @@ function formatConsole(code) {
     return commands.join('\n');
 }
 
+const copyIcon = document.getElementById('docs-copy-icon');
 for (const code of article.querySelectorAll('pre > code')) {
+    if (code.matches('.language-bash, .language-sh')) decorateShell(code);
     const consoleCommands = code.classList.contains('language-console') ? formatConsole(code) : null;
     if (consoleCommands === '') continue;
     const pre = code.parentElement;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'copy-code';
-    button.setAttribute('aria-label', 'Copy code');
-    button.textContent = 'Copy';
+    button.setAttribute('aria-label', 'Copy');
+    button.append(copyIcon.content.cloneNode(true));
     const status = document.createElement('span');
     status.className = 'copy-status';
     status.setAttribute('role', 'status');
