@@ -3,11 +3,14 @@
 use crate::{
     ExitCode,
     fetch::{FetchError, FetchRequest, Target},
-    git::FetchUrl,
+    git::{FetchUrl, process::cache_read_interrupted},
     lock::LockedPackage,
     manifest::{Dependency, Manifest},
     output::diagnostic::Diagnostic,
-    resolve::{catalog::Catalog, git_catalog::GitCatalog},
+    resolve::{
+        catalog::{Catalog, CatalogError},
+        git_catalog::GitCatalog,
+    },
     source::SourceId,
 };
 
@@ -40,7 +43,12 @@ pub fn request(
         {
             let source = catalog
                 .lookup(marketplace, &package.name, None)
-                .map_err(|error| failure(package, error.to_string()))?;
+                .map_err(|error| match error {
+                    CatalogError::Diagnostic(diagnostic) if cache_read_interrupted(&diagnostic) => {
+                        diagnostic
+                    }
+                    error => failure(package, error.to_string()),
+                })?;
             if source.id == package.source
                 && let Some(transport) = source.fetch
             {
@@ -82,7 +90,7 @@ pub(super) fn fetch_diagnostic(
         && !matches!(manifest.dependencies.get(&package.name),
             Some(Dependency::Table(spec)) if spec.git.is_some() || spec.marketplace.is_some());
     let mut diagnostic = Diagnostic::from(error);
-    if implicit_git {
+    if implicit_git && !cache_read_interrupted(&diagnostic) {
         diagnostic.help.push(format!(
             "declare `{}` directly in `ks.toml` with `git = \"<url>\"`, then run `ks sync`",
             package.name

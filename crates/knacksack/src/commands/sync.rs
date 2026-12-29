@@ -286,13 +286,6 @@ fn execute(
     let registry = ProcessRegistry::installation(preview.as_ref().map(|dir| dir.path()));
     let invocation = operation.invocation(globals.global);
     let cache_retry = |diagnostic: &mut Diagnostic| {
-        let Some(help) = diagnostic
-            .help
-            .iter_mut()
-            .find(|help| *help == crate::git::process::CACHE_READ_RETRY)
-        else {
-            return;
-        };
         let mut retry = invocation.clone();
         for (enabled, flag) in [
             (dry_run, "--dry-run"),
@@ -310,7 +303,7 @@ fn execute(
             retry.push_str(" --agent ");
             retry.push_str(&names.join(","));
         }
-        *help = format!("run `{retry}` again");
+        crate::git::process::cache_read_retry(diagnostic, &retry);
     };
     let recheck = RegistryCheck {
         provider: &registry,

@@ -3538,8 +3538,17 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
         .assert()
         .success()
         .stdout("demo (direct requirement in ks.toml)\n");
-    // The cache clean subcommand is still a stub.
-    fs::remove_dir_all(root.join("cache")).unwrap();
+    project
+        .command()
+        .args(["cache", "clean"])
+        .assert()
+        .success();
+    command(&root)
+        .arg("tree")
+        .assert()
+        .success()
+        .stdout("demo 1.0.0\n")
+        .stderr("");
     command(&root)
         .args(["why", "demo", "--color", "never"])
         .assert()
@@ -3547,7 +3556,101 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
         .stdout(concat!(
             "demo (direct requirement in ks.toml)\n",
             "  could not read this package to list the parts that run code\n",
-        ));
+        ))
+        .stderr(contains(
+            "a current installation can pass its sync audit with an empty cache",
+        ))
+        .stderr(contains("run `ks sync --locked`"))
+        .stderr(contains("rerun `ks why demo`"));
+    scripted_agents(&root);
+    project
+        .command()
+        .args(["sync", "--locked"])
+        .assert()
+        .success();
+    command(&root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout("demo (direct requirement in ks.toml)\n")
+        .stderr("");
+}
+
+#[cfg(unix)]
+#[test]
+fn outdated_names_its_retry_when_cache_clean_interrupts_a_marketplace_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    batch_marketplace(&git, false);
+    fs::write(
+        root.join("ks.toml"),
+        "[marketplaces]\nbatch = 'https://example.test/team/batch'\n[dependencies]\na = { marketplace = 'batch' }\n",
+    )
+    .unwrap();
+    git.command().arg("lock").assert().success();
+    let real_git = interrupt_git_marketplace_read(&root);
+    git.command()
+        .env("FIXTURE_GIT", real_git)
+        .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
+        .arg("outdated")
+        .assert()
+        .success()
+        .stderr(contains("run `ks outdated` again"));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_names_its_repair_retry_when_cache_clean_interrupts_a_marketplace_read() {
+    use knacksack::agents::{Agent, ScopeId, state};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    batch_marketplace(&git, false);
+    scripted_agents(&root);
+    fs::write(
+        root.join("ks.toml"),
+        "[marketplaces]\nbatch = 'https://example.test/team/batch'\n[dependencies]\na = { marketplace = 'batch', agents = ['claude'] }\n",
+    )
+    .unwrap();
+    git.command()
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .success();
+    let scope = ScopeId::project(&root).unwrap();
+    let marketplace = state::marketplace_dir(&root.join("state"), Agent::Claude, &scope, 1);
+    fs::rename(marketplace.join("plugins/a"), root.join("previous-copy")).unwrap();
+    git.command().args(["cache", "clean"]).assert().success();
+
+    let real_git = interrupt_git_marketplace_read(&root);
+    git.command()
+        .env("FIXTURE_GIT", real_git)
+        .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
+        .args(["doctor", "--fix", "--yes"])
+        .assert()
+        .code(1)
+        .stderr(contains("run `ks doctor --fix --yes` again"))
+        .stderr(contains("run `ks lock`").not());
+}
+
+#[cfg(unix)]
+fn interrupt_git_marketplace_read(root: &Path) -> std::path::PathBuf {
+    let shim = root.join("bin/git");
+    let real_git = fs::read_link(&shim).unwrap();
+    fs::remove_file(&shim).unwrap();
+    knacksack::exec_support::write_executable(
+        &shim,
+        r#"#!/bin/sh
+set -eu
+case " $* " in
+  *" ls-tree "*".claude-plugin/marketplace.json "*)
+    (cd "$HOME"; "$FIXTURE_KS" cache clean) >&2
+    ;;
+esac
+exec "$FIXTURE_GIT" "$@"
+"#,
+    );
+    real_git
 }
 
 #[test]

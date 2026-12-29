@@ -31,7 +31,11 @@ use super::{lock::ProcessRegistry, scope, sync::ADAPTERS};
 pub(super) fn run(globals: &Globals, options: &AdoptArgs) -> ExitCode {
     crate::progress::phase("Finding native plugins", None);
     let mut report = ResultSet::default();
-    let result = execute(globals, options, &mut report);
+    let retry = retry_invocation(globals, options, options.agent, true);
+    let result = execute(globals, options, &mut report, &retry).map_err(|mut error| {
+        crate::git::process::cache_read_retry(&mut error, &retry);
+        error
+    });
     crate::progress::end();
     match result {
         Err(error) if globals.json && !report.target_reviews.is_empty() => {
@@ -65,6 +69,7 @@ fn execute(
     globals: &Globals,
     options: &AdoptArgs,
     report: &mut ResultSet,
+    retry: &str,
 ) -> Result<bool, Diagnostic> {
     let mut env = AgentEnv::from_process_with_real_runner()?;
     let paths = scope::adopt_paths(globals)?;
@@ -104,6 +109,7 @@ fn execute(
         prior: existing.as_ref(),
         cache: &cache,
         fetch: &fetch,
+        cache_retry: retry,
         catalog: &|manifest, cache, prior| {
             let mut catalog = catalog_for(
                 manifest,
@@ -363,10 +369,11 @@ fn execute(
         if let Some(error) = synced.blocked {
             return Err(error);
         }
-        for error in synced.failed {
-            report
-                .warnings
-                .push(Diagnostic::warning(error.headline).cause(error.causes.join(": ")));
+        for mut error in synced.failed {
+            let help = crate::git::process::cache_read_retry(&mut error, retry);
+            let mut warning = Diagnostic::warning(error.headline).cause(error.causes.join(": "));
+            warning.help.extend(help);
+            report.warnings.push(warning);
         }
         synced.lock
     };
@@ -445,8 +452,32 @@ fn invocation(globals: &Globals) -> &'static str {
 }
 
 fn inventory_retry(globals: &Globals, options: &AdoptArgs, agent: Option<Agent>) -> String {
+    retry_invocation(globals, options, agent.or(options.agent), false)
+}
+
+fn retry_invocation(
+    globals: &Globals,
+    options: &AdoptArgs,
+    agent: Option<Agent>,
+    include_options: bool,
+) -> String {
     let mut command = invocation(globals).to_owned();
-    if let Some(agent) = agent.or(options.agent) {
+    if include_options {
+        for (enabled, flag) in [
+            (options.dry_run, "--dry-run"),
+            (options.yes, "--yes"),
+            (options.trust, "--trust"),
+            (options.remove_project_scope, "--remove-project-scope"),
+            (globals.locked, "--locked"),
+            (globals.no_sandbox, "--no-sandbox"),
+        ] {
+            if enabled {
+                command.push(' ');
+                command.push_str(flag);
+            }
+        }
+    }
+    if let Some(agent) = agent {
         command.push_str(" --agent ");
         command.push_str(agent.as_str());
     }

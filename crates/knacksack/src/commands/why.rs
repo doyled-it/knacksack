@@ -79,6 +79,19 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
             .ok();
         let sandbox = super::scope::sandbox_status(globals, &paths)?;
         let reading = read_package(store.as_ref(), manifest_dir, package, &sandbox);
+        if matches!(reading, Ok(None)) && !package.source.as_str().starts_with("path+") {
+            let scope = if globals.global { " -g" } else { "" };
+            let separator = if query.starts_with('-') { " --" } else { "" };
+            let query = crate::sync::edit::quote_argument(query);
+            sync::notices(
+                globals,
+                &[Diagnostic::note("the locked package tree is unavailable")
+                    .cause("a current installation can pass its sync audit with an empty cache")
+                    .help(format!("to install or repair from the lock, run `ks sync{scope} --locked`"))
+                    .help(format!("when the tree is available, rerun `ks why{scope}{separator} {query}`"))],
+                &[],
+            );
+        }
         if !globals.json {
             let theme = Theme::for_stdout(globals);
             let _ = write_explanation(

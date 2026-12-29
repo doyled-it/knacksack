@@ -28,7 +28,7 @@ const REMOTE_PROBE_WORKERS: usize = 4;
 pub(super) const STDOUT_CAP: usize = 32 * 1024 * 1024;
 const STDERR_CAP: usize = 128 * 1024;
 const TREE_RECORD_LIMIT: &str = "ls-tree record count";
-pub(crate) const CACHE_READ_RETRY: &str = "run `ks lock` again";
+const CACHE_READ_RETRY: &str = "run `ks lock` again";
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 const PIPE_DRAIN: Duration = Duration::from_millis(100);
 static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -37,6 +37,20 @@ pub(super) const HOOKS_PATH: &str = "core.hooksPath=NUL";
 #[cfg(not(windows))]
 pub(super) const HOOKS_PATH: &str = "core.hooksPath=/dev/null";
 static SYSTEM_VERSION: Mutex<bool> = Mutex::new(false);
+
+pub(crate) fn cache_read_interrupted(diagnostic: &Diagnostic) -> bool {
+    diagnostic.help.iter().any(|help| help == CACHE_READ_RETRY)
+}
+
+/// Replace the fallback recovery command when the caller knows what was interrupted.
+pub(crate) fn cache_read_retry(diagnostic: &mut Diagnostic, invocation: &str) -> Option<String> {
+    let help = diagnostic
+        .help
+        .iter_mut()
+        .find(|help| *help == CACHE_READ_RETRY)?;
+    *help = format!("run `{invocation}` again");
+    Some(help.clone())
+}
 
 /// Optional config isolation for fixture Git processes.
 #[derive(Clone, Debug)]

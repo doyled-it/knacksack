@@ -213,6 +213,9 @@ ks outdated
 
 For each direct dependency the table shows the locked version, the newest version your requirement allows, the latest version, and the registry status. A package held back by another package shows `held by <package>`. A source that cannot be reached is reported on its row, the other rows are still checked and the command exits 0. For a newer compatible registry release, notes name added or changed executable records and flag kinds with undeclared parts. `--json` returns the rows and notes. The command changes nothing.
 
+If another command clears the Git cache during the check, wait for it to
+finish and rerun `ks outdated` in the same scope.
+
 ## ks tree
 
 Show the locked dependency tree, starting from the direct dependencies in `ks.toml`. A package that appears more than once is marked `(*)` after its first appearance. It works offline.
@@ -233,6 +236,10 @@ parts a targeted agent loads in the queried package. `code` uses the
 [local info format](#ks-info). JSON omits `executables` when only the lock
 is available or a loader cannot be read. Text output warns when a loader
 cannot be read.
+
+For a missing cached source tree, `ks why` shows the scoped install or
+repair command and the query to rerun after the tree is available again.
+A sync that only audits a current installation leaves the cache empty.
 
 For a folder marketplace outside the project, the `marketplace folder:` line shows the declared path and its resolved absolute path. With `--json`, the `marketplace_folder` object contains `declared` and `resolved`.
 

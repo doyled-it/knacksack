@@ -49,7 +49,39 @@ pub(crate) struct Planner<'a> {
     pub prior: Option<&'a Lock>,
     pub cache: &'a Path,
     pub fetch: &'a FetchOptions,
+    pub cache_retry: &'a str,
     pub catalog: &'a Preview<'a>,
+}
+
+#[derive(Debug)]
+struct PlanProblem {
+    reason: String,
+    help: Option<String>,
+}
+
+impl PlanProblem {
+    fn with_context(mut self, context: &str) -> Self {
+        self.reason = format!("{context}: {}", self.reason);
+        self
+    }
+
+    fn skip(&self, row: &Candidate) -> Skipped {
+        let mut skip = Skipped::candidate(row, &self.reason);
+        skip.help.clone_from(&self.help);
+        skip
+    }
+}
+
+impl From<String> for PlanProblem {
+    fn from(reason: String) -> Self {
+        Self { reason, help: None }
+    }
+}
+
+impl From<&str> for PlanProblem {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
+    }
 }
 
 struct Draft {
@@ -135,9 +167,9 @@ impl Planner<'_> {
                     }
                     Some((row, draft))
                 }
-                Err(reason) => {
-                    let mut skip = Skipped::candidate(&row, &reason);
-                    if super::marketplace_unreachable(&reason) {
+                Err(problem) => {
+                    let mut skip = problem.skip(&row);
+                    if skip.help.is_none() && super::marketplace_unreachable(&problem.reason) {
                         let global = if self.adoption.session.scope.root().is_none() {
                             " -g"
                         } else {
@@ -161,13 +193,13 @@ impl Planner<'_> {
                     &row,
                     "the agents use different sources for this plugin name",
                 ));
-            } else if let Err(reason) = self.check_declared_source(
+            } else if let Err(problem) = self.check_declared_source(
                 &manifest,
                 &row.native.name,
                 &draft.locked.source,
                 Some(&row),
             ) {
-                output.skipped.push(Skipped::candidate(&row, reason));
+                output.skipped.push(problem.skip(&row));
             } else {
                 by_source
                     .entry(draft.locked.source.clone())
@@ -180,11 +212,9 @@ impl Planner<'_> {
             crate::progress::step(&drafts[0].0.native.name);
             match self.package(&manifest, &drafts) {
                 Ok(package) => output.packages.push(package),
-                Err(reason) => output.skipped.extend(
-                    drafts
-                        .into_iter()
-                        .map(|(row, _)| Skipped::candidate(&row, &reason)),
-                ),
+                Err(problem) => output
+                    .skipped
+                    .extend(drafts.into_iter().map(|(row, _)| problem.skip(&row))),
             }
         }
         output
@@ -247,16 +277,14 @@ impl Planner<'_> {
                             if had_edit {
                                 edits.pop();
                             }
-                            let reason = match result {
+                            let problem = match result {
                                 Ok(_) => "its package source changes when combined with the other adoptions".into(),
-                                Err(error) => format!("it cannot resolve with the other adoptions: {}", reason(error)),
+                                Err(error) => self.planning_problem(error)
+                                    .with_context("it cannot resolve with the other adoptions"),
                             };
-                            output.skipped.extend(
-                                rejected
-                                    .rows
-                                    .into_iter()
-                                    .map(|row| Skipped::candidate(&row, &reason)),
-                            );
+                            output
+                                .skipped
+                                .extend(rejected.rows.into_iter().map(|row| problem.skip(&row)));
                         }
                     }
                 }
@@ -362,7 +390,7 @@ impl Planner<'_> {
         self.fetch.git.warm_remote_refs(upstream);
     }
 
-    fn probe(&self, manifest: &Manifest, row: &Candidate) -> Result<Draft, String> {
+    fn probe(&self, manifest: &Manifest, row: &Candidate) -> Result<Draft, PlanProblem> {
         let name = &row.native.name;
         let mut edit = proposal(row)?;
         let existing = match manifest.dependencies.get(name) {
@@ -401,7 +429,7 @@ impl Planner<'_> {
         let input = self.input(&input_manifest, self.prior);
         let edge =
             lockgen::inspect_root(&input, &catalog, name, &input_manifest.dependencies[name])
-                .map_err(|error| reason(error.diagnostic(false)))?;
+                .map_err(|error| self.planning_problem(error.diagnostic(false)))?;
         if stated_source(row).is_some_and(|source| source != edge.source.id) {
             return Err("the marketplace now maps the native plugin to a different source".into());
         }
@@ -456,11 +484,11 @@ impl Planner<'_> {
             })
         });
         let resolved = self.resolve_input(&input, &catalog).map_err(|error| {
-            let reason = reason(error);
+            let problem = self.planning_problem(error);
             if tag_confirmed {
-                reason
+                problem
             } else {
-                format!("the native version tag could not be confirmed: {reason}")
+                problem.with_context("the native version tag could not be confirmed")
             }
         })?;
         let locked = locked_package(&resolved, name)
@@ -585,7 +613,7 @@ impl Planner<'_> {
         name: &str,
         source: &SourceId,
         row: Option<&Candidate>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PlanProblem> {
         let Some(dependency) = manifest.dependencies.get(name) else {
             return Ok(());
         };
@@ -600,10 +628,8 @@ impl Planner<'_> {
         let catalog = (self.catalog)(manifest, self.cache, self.prior);
         let input = self.input(manifest, self.prior);
         let edge = lockgen::inspect_root(&input, &catalog, name, dependency).map_err(|error| {
-            format!(
-                "cannot verify the declared dependency source: {}",
-                reason(error.diagnostic(false))
-            )
+            self.planning_problem(error.diagnostic(false))
+                .with_context("cannot verify the declared dependency source")
         })?;
         if &edge.source.id != source {
             return Err("ks.toml already declares a different source for this plugin name".into());
@@ -615,7 +641,7 @@ impl Planner<'_> {
         &self,
         manifest: &Manifest,
         drafts: &[(Candidate, Draft)],
-    ) -> Result<Package, String> {
+    ) -> Result<Package, PlanProblem> {
         let (first, draft) = drafts
             .iter()
             .find(|(row, _)| manifest.dependencies.contains_key(&row.native.name))
@@ -769,7 +795,7 @@ impl Planner<'_> {
         &self,
         drafts: &[(Candidate, Draft)],
         first: &Draft,
-    ) -> Result<LockedPackage, String> {
+    ) -> Result<LockedPackage, PlanProblem> {
         crate::progress::note("Locking the source tip");
         let tip = if let Some(tip) = drafts
             .iter()
@@ -794,7 +820,7 @@ impl Planner<'_> {
         edit.dependency.rev = Some(tip.to_string());
         edit.dependency.version = None;
         self.resolve("[dependencies]\n", std::slice::from_ref(&edit), self.prior)
-            .map_err(reason)?
+            .map_err(|error| self.planning_problem(error))?
             .packages
             .into_iter()
             .find(|package| package.name == edit.name && package.source == first.locked.source)
@@ -832,6 +858,14 @@ impl Planner<'_> {
         lockgen::resolve_and_lock(input, catalog, self.cache, self.adoption.store, self.fetch)
             .map(|output| output.lock)
             .map_err(|error| error.diagnostic(false))
+    }
+
+    fn planning_problem(&self, mut error: Diagnostic) -> PlanProblem {
+        let help = crate::git::process::cache_read_retry(&mut error, self.cache_retry);
+        PlanProblem {
+            reason: reason(error),
+            help,
+        }
     }
 }
 
@@ -1111,6 +1145,7 @@ mod shorthand_tests {
             prior: Some(&lock),
             cache: root,
             fetch: &FetchOptions::default(),
+            cache_retry: "ks adopt demo",
             catalog: &|manifest, cache, prior| {
                 lockgen::catalog_for(
                     manifest,

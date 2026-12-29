@@ -44,6 +44,7 @@ pub(super) fn run(globals: &Globals, fix: bool, offline: bool, yes: bool) -> Exi
     }
 }
 
+#[derive(Clone, Copy)]
 struct Options {
     fix: bool,
     offline: bool,
@@ -163,12 +164,13 @@ fn execute(globals: &Globals, options: Options) -> Result<ResultSet, Diagnostic>
 
 fn check(
     globals: &Globals,
-    Options { fix, offline, yes }: Options,
+    options: Options,
     cache: &Path,
     doctor: &Doctor<'_>,
     session: Option<Session>,
     registry: impl FnOnce(&Selected<'_>, bool, bool) -> Vec<Finding>,
 ) -> Result<ResultSet, Diagnostic> {
+    let Options { fix, offline, yes } = options;
     let env = doctor.env;
     let read_inputs = |session: &Session| match Inputs::read(session) {
         Ok(inputs) => (inputs, None),
@@ -219,7 +221,7 @@ fn check(
                 cache,
                 session,
                 &scoped.repair,
-                offline,
+                options,
             ));
         }
         let (refreshed, input_failure) = read_inputs(session);
@@ -316,8 +318,9 @@ fn repair(
     cache: &Path,
     session: &Session,
     agents: &[Agent],
-    offline: bool,
+    options: Options,
 ) -> Vec<Finding> {
+    let Options { offline, yes, .. } = options;
     let fetch = FetchOptions::default();
     let registry = ProcessRegistry::installation(None);
     let invocation = if globals.global {
@@ -401,9 +404,24 @@ fn repair(
         }
         Err(error) => vec![error],
     };
+    // With --offline no Git cache read can be interrupted. A retry keeps the
+    // scope and the flags that apply to managed repair.
+    let mut retry = if globals.global {
+        "ks doctor -g --fix"
+    } else {
+        "ks doctor --fix"
+    }
+    .to_owned();
+    if yes {
+        retry.push_str(" --yes");
+    }
+    if globals.no_sandbox {
+        retry.push_str(" --no-sandbox");
+    }
     errors
         .into_iter()
         .map(|mut error| {
+            crate::git::process::cache_read_retry(&mut error, &retry);
             if error.help.is_empty() {
                 error.help.push(format!("`{invocation}`"));
             }
