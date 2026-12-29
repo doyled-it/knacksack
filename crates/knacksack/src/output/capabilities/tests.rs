@@ -477,7 +477,13 @@ fn non_command_handlers_describe_what_they_do() {
             check_text(phrase);
         }
         assert_eq!(handler("command", agent), None);
-        assert_eq!(handler("unknown_handler", agent), None);
+        assert_eq!(
+            handler("unknown_handler", agent),
+            Some(Capability {
+                phrase: "a handler type ks does not know, so it cannot say what this does".into(),
+                tier: Tier::Strong,
+            })
+        );
     }
 }
 
