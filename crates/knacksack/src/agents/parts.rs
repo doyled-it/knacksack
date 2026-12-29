@@ -126,7 +126,11 @@ pub(crate) enum HookLaunch {
     Exec(Vec<String>),
     Script(Vec<String>),
     Http(String),
-    Unknown(String, Vec<String>),
+    Unknown {
+        handler: String,
+        command: Option<String>,
+        args: Vec<String>,
+    },
 }
 
 impl HookLaunch {
@@ -142,15 +146,15 @@ impl HookLaunch {
                     crate::output::script::Launch::Other => None,
                 }
             }
-            Some(handler) => {
-                unknown_hook_description(handler, hook.as_object()?).map(|description| {
-                    let args = hook
-                        .get("args")
-                        .and_then(Value::as_array)
-                        .map_or_else(Vec::new, |args| hook_arguments(args));
-                    Self::Unknown(description, args)
-                })
-            }
+            Some(handler) if unknown_hook_type(handler) => Some(Self::Unknown {
+                handler: handler.to_owned(),
+                command: hook_command(hook.as_object()?).map(str::to_owned),
+                args: hook
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map_or_else(Vec::new, |args| hook_arguments(args)),
+            }),
+            Some(_) => None,
         }
     }
 }
@@ -384,17 +388,19 @@ fn unknown_hook_description(handler: &str, hook: &JsonObject) -> Option<String> 
         return None;
     }
     let handler = review_field(handler);
-    let command = hook
-        .get("command")
-        .and_then(Value::as_str)
-        .filter(|command| !command.is_empty());
-    Some(match command {
+    Some(match hook_command(hook) {
         Some(command) => format!(
             "Unknown hook type `{handler}`. The definition lists command `{}`.",
             sanitize::text(command)
         ),
         None => format!("Unknown hook type `{handler}`. The definition has no command."),
     })
+}
+
+fn hook_command(hook: &JsonObject) -> Option<&str> {
+    hook.get("command")
+        .and_then(Value::as_str)
+        .filter(|command| !command.is_empty())
 }
 
 fn header_helpers(definition: &JsonObject) -> impl Iterator<Item = &str> {
