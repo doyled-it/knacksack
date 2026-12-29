@@ -29,6 +29,7 @@ Scaffold `hello-skill` with its manifest and skill file:
 ```console
 $ ks new --skill hello-skill
 Created skill `hello-skill` in 2 files
+  next: cd hello-skill and run ks check
 ```
 
 ## 3. Write the skill
@@ -68,14 +69,19 @@ Success exits 0.
 
 ## 5. Install it
 
-Install the skill from `demo`:
+Install from `demo`, because `ks add` refuses package folders:
 
 ```console
 $ ks add hello-skill --path hello-skill
-Installed 1 package in 2.37s
+Installed 1 package in 1.06s
+warning: restart Claude Code to load the changes
+warning: the agent has yet to trust this project
+  cause: ~/demo
+  help: open the project in the agent to review its trust prompt
+warning: restart Codex to load the changes
+note: created ~/demo/ks.toml
 ```
 
-- [`ks add`](commands.md#ks-add) refuses package folders such as `hello-skill`.
 - `ks` creates the project manifest.
 - It resolves the skill and writes the lock.
 - It installs for each available agent.
@@ -107,8 +113,8 @@ Read the `ks list` columns in order:
 Inspect the folder dependency in the project's `ks.toml`:
 
 ```toml
-[dependencies.hello-skill]
-path = "hello-skill"
+[dependencies]
+hello-skill = { path = "hello-skill" }
 ```
 
 Inspect the exact install in `ks.lock`:
@@ -126,24 +132,20 @@ checksum = "sha256:cce0e5e449c8cde0e19ccf5cabb045a114b30485ddc473bd419592b29157a
 ```
 
 - Leave `ks.lock` unedited.
-- **Both skill files match the example.** Your checksum matches too.
+- **Your two skill files match the examples.** Your checksum matches too.
 - Commit the manifest and lock so others can reproduce the install with `ks sync`.
 - See the [lock format](lock.md) for field details.
 
 Find the Claude Code enablement in `.claude/settings.local.json`:
 
 ```json
-{
-  "enabledPlugins": {
-    "hello-skill@ks-p-c4bcc16e": true
-  }
-}
+{"enabledPlugins": {"hello-skill@ks-p-443b98e2": true}}
 ```
 
 Find the Codex enablement in `.codex/config.toml`:
 
 ```toml
-[plugins."hello-skill@ks-p-c4bcc16e"]
+[plugins."hello-skill@ks-p-443b98e2"]
 enabled = true
 ```
 
@@ -155,7 +157,7 @@ Audit the unchanged lock and installed skill:
 
 ```console
 $ ks sync
-Audited 1 package in 5ms
+Audited 1 package in 2ms
 ```
 
 **No changes.** The audit runs offline and starts no agents.
@@ -166,7 +168,7 @@ Remove the skill and verify the package list:
 
 ```console
 $ ks remove hello-skill
-Removed 1 dependency in 1.57s
+Removed 1 dependency in 798ms
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 $ ks list
