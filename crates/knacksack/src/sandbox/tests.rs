@@ -1417,6 +1417,33 @@ fn policy_grants_only_available_programs_from_a_cross_platform_declaration() {
     );
 }
 
+#[test]
+fn a_bare_shell_name_missing_from_path_adds_no_shell_grants() {
+    struct NoBash;
+    impl Resolver for NoBash {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            FakeResolver.canonicalize(path)
+        }
+        fn which(&self, name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+            (name != "bash").then(|| FakeResolver.which(name, path))?
+        }
+    }
+
+    let table = PowerTable {
+        exec: strings(&["bash"]),
+        ..PowerTable::default()
+    };
+    for os in [Os::Linux, Os::Macos] {
+        let resolve = |table: &PowerTable| {
+            Policy::resolve_for_os(table, "runner", &context(), &NoBash, vec![], os)
+        };
+        let policy = resolve(&table).unwrap();
+        assert_eq!(policy, resolve(&PowerTable::default()).unwrap());
+        assert!(!policy.exec.contains(&PathBuf::from("/bin/bash")));
+        assert!(!policy.exec.contains(&PathBuf::from("/bin/sh")));
+    }
+}
+
 const PROFILE_PREFIX: &str = concat!(
     "(version 1)\n",
     "(deny default)\n",
