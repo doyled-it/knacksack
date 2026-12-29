@@ -11,7 +11,6 @@ use crate::{
     resolve::{lockgen::catalog_for, recheck::RegistryCheck},
     store::{StoreEnv, cache_dir},
     sync::{
-        diff::LEGACY_JSON_POWER_NOTE,
         edit::Operation,
         engine::{Engine, Request},
         session::Session,
@@ -102,7 +101,6 @@ pub(super) fn run_operation(
         );
     }
     let fields = report_fields(&report);
-    report.notes.retain(|note| note != LEGACY_JSON_POWER_NOTE);
     if !report.failed.is_empty() {
         summary::notices(globals, &report.warnings, &report.notes);
         let mut fields = fields.as_object().cloned().unwrap_or_default();
@@ -340,7 +338,6 @@ fn execute(
             locked: globals.locked,
             verbose: globals.verbose > 0,
             raw_hook_ids: globals.json,
-            legacy_json_power_note: globals.json,
             recheck: Some(&recheck),
             no_sandbox: globals.no_sandbox,
             ..Request::default()
