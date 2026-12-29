@@ -20,6 +20,12 @@ Claude Code and Codex each load plugins in their own way. `ks` builds a plugin f
 
 Because the lock holds a checksum of each package's files, `ks` can check that what is on disk is what was locked, and `ks sync` can reconcile the installation with the lock without asking the network anything.
 
+![A project using knacksack, from repository files to agent installations. Description follows.](diagrams/project.svg)
+
+1. `ks` resolves the requirements in `ks.toml` and records the choices in `ks.lock`.
+2. The lock identifies each source and tree checksum. `ks` fetches the chosen trees as needed and checks them against the lock.
+3. `ks` builds per-agent plugin folders in its state directory, applies exclusions and wraps eligible commands. Claude Code uses a generated directory marketplace and project-local enablement. Codex installs through its CLI. Ownership records identify the entries `ks` manages.
+
 ## Code that runs needs your say-so
 
 Before installing an executable part that needs approval on this machine,
@@ -32,6 +38,15 @@ claims the part needs. On macOS and Linux, `ks` runs the commands it
 can wrap inside a sandbox built from that declaration. See the
 [confirmation guide](manage-packages.md#confirm-executable-parts) and
 [how knacksack sandboxes plugin commands](sandbox.md).
+
+## What `ks sync` does
+
+![What ks sync does, from checking the lock to recording a successful sync. Description follows.](diagrams/sync.svg)
+
+1. Check the stamp and current installations. If the audit passes, return without fetching or running an agent process.
+2. Reuse a valid lock or resolve it, fetch missing trees, verify checksums and plan for each agent. Probe the launcher if the plan needs new wrappers.
+3. Review executable parts when confirmation is needed. Declining stops apply. When approved, save any edited manifest first, followed by any changed lock.
+4. Build per-agent folders, apply changes and record ownership. Verify changed installs and stamp a successful run. If apply fails after saving the inputs, run `ks sync` to retry.
 
 ## Commands and their steps
 

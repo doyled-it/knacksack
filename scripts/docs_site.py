@@ -33,6 +33,7 @@ import tarfile
 import tempfile
 import threading
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -251,8 +252,73 @@ def summary_pages(text):
     return pages
 
 
+_DIAGRAM_IMAGE = re.compile(r"^!\[[^\]]+\]\(diagrams/([a-z0-9-]+\.svg)\)\s*$")
+_SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+_SVG_ELEMENTS = {"svg", "title", "desc", "g", "rect", "path", "text"}
+_SVG_ATTRIBUTES = {
+    "class", "id", "role", "aria-labelledby", "viewBox", "x", "y", "width", "height", "rx", "d",
+    "fill", "stroke", "stroke-width", "stroke-linejoin",
+    "font-family", "font-size", "font-weight", "text-anchor",
+}
+# Waxed Canvas light colours keep standalone diagrams readable in either GitHub theme.
+_SVG_FALLBACKS = {"none", "#f3f4ee", "#eaede1", "#dce3bf", "#272819", "#575b47", "#515b1e", "#828570"}
+
+
+def read_diagram(path):
+    """Validate a static SVG and serialize it for an mdBook HTML block."""
+    try:
+        source = path.read_text(encoding="utf-8")
+        if "<!DOCTYPE" in source or re.search(r"<\?(?!xml\s)", source):
+            raise DocsError(f"{path}: SVG cannot contain a doctype or processing instruction")
+        root = ET.fromstring(source)
+    except (ET.ParseError, UnicodeDecodeError) as error:
+        raise DocsError(f"{path}: invalid XML: {error}") from error
+    prefix = f"{{{_SVG_NAMESPACE}}}"
+    if root.tag != prefix + "svg":
+        raise DocsError(f"{path}: needs an SVG root")
+    for element in root.iter():
+        tag = element.tag.removeprefix(prefix)
+        if not element.tag.startswith(prefix) or tag not in _SVG_ELEMENTS:
+            raise DocsError(f"{path}: unsupported SVG element {tag}")
+        for name, value in element.attrib.items():
+            if name not in _SVG_ATTRIBUTES:
+                raise DocsError(f"{path}: unsupported SVG attribute {name}")
+            if name in {"fill", "stroke"} and value not in _SVG_FALLBACKS:
+                raise DocsError(f"{path}: {name} must use a diagram fallback colour")
+        element.tag = tag
+    labels = [root.findall(tag) for tag in ("title", "desc")]
+    if any(len(nodes) != 1 or not (nodes[0].text or "").strip() for nodes in labels):
+        raise DocsError(f"{path}: needs one nonempty title and desc")
+    ids = [nodes[0].get("id") for nodes in labels]
+    expected = [f"{path.stem}-title", f"{path.stem}-desc"]
+    all_ids = [node.get("id") for node in root.iter() if "id" in node.attrib]
+    if ids != expected or sorted(all_ids) != sorted(expected):
+        raise DocsError(f"{path}: use {expected[0]} and {expected[1]} as the only IDs")
+    if root.get("role") != "img" or root.get("aria-labelledby", "").split() != ids:
+        raise DocsError(f"{path}: role and aria-labelledby must identify the diagram and its title and desc")
+    root.set("xmlns", _SVG_NAMESPACE)
+    svg = ET.tostring(root, encoding="unicode")
+    return "".join(line.strip() for line in svg.splitlines())
+
+
+def inline_diagrams(text, diagrams, page):
+    lines = text.splitlines(keepends=True)
+    used = set()
+    for number, line, in_fence in _non_code_lines(text):
+        match = None if in_fence else _DIAGRAM_IMAGE.fullmatch(line)
+        if match:
+            name = match[1]
+            if name not in diagrams:
+                raise DocsError(f"{page}:{number}: missing diagram {name}")
+            if name in used:
+                raise DocsError(f"{page}:{number}: diagram {name} appears more than once")
+            used.add(name)
+            lines[number - 1] = f'<figure class="site-diagram" role="group">{diagrams[name]}</figure>\n'
+    return "".join(lines)
+
+
 def stage(docs, site, out):
-    """Copy SUMMARY.md and exactly the pages it lists into `out`."""
+    """Copy SUMMARY.md and exactly the pages it lists, inlining static diagrams."""
     docs, site, out = Path(docs), Path(site), Path(out)
     summary = site / "SUMMARY.md"
     if not summary.is_file():
@@ -268,6 +334,9 @@ def stage(docs, site, out):
             raise DocsError(f"{page} is outside the docs folder")
         if not source.is_file():
             raise DocsError(f"SUMMARY.md lists {page}, which does not exist in docs/")
+    diagrams = {
+        path.name: read_diagram(path) for path in sorted((docs / "diagrams").glob("*.svg"))
+    }
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -278,7 +347,8 @@ def stage(docs, site, out):
         if out_root not in destination.parents:
             raise DocsError(f"{page} would be written outside the stage folder")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(docs / page, destination)
+        text = (docs / page).read_text(encoding="utf-8")
+        destination.write_text(inline_diagrams(text, diagrams, page), encoding="utf-8")
     return pages
 
 

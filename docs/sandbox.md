@@ -20,6 +20,12 @@ profile.
 
 ## What each platform enforces
 
+![An agent launches a wrapped command through Seatbelt on macOS or Landlock on Linux. Description follows.](diagrams/sandbox-launch.svg)
+
+1. The agent calls a generated command through `<state_dir>/bin/ks exec`. The launcher resolves declared powers, filters the environment and sets a private temporary directory.
+2. On macOS, Seatbelt applies file and execution limits. An empty `net` denies outbound connections. With declared hosts, the command uses a loopback HTTP proxy that checks destinations and logs denials.
+3. On Linux, Landlock limits file access and direct execution. On ABI 4 and later, an empty `net` blocks TCP connect and bind. With declared hosts, TCP is unrestricted.
+
 ### macOS
 
 Seatbelt applies limits to files, direct program execution and outbound

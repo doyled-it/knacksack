@@ -19,6 +19,35 @@ body {
     overflow-wrap: break-word;
 }
 
+.site-diagram {
+    max-width: 420px;
+    margin: 1.5em 0 1em;
+}
+
+.site-diagram svg {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+
+.site-diagram svg > g {
+    font-family: var(--font-text, system-ui), sans-serif;
+}
+
+.site-diagram .diagram-paper,
+.site-diagram .diagram-card { fill: var(--bg); }
+.site-diagram .diagram-panel { fill: var(--sidebar-bg); }
+.site-diagram .diagram-panel,
+.site-diagram .diagram-card { stroke: var(--border); }
+.site-diagram .diagram-accent {
+    fill: var(--selection-bg);
+    stroke: var(--links);
+}
+.site-diagram .diagram-text { fill: var(--fg); }
+.site-diagram .diagram-muted { fill: var(--fg-muted); }
+.site-diagram .diagram-line { stroke: var(--links); }
+.site-diagram .diagram-mono { font-family: var(--font-mono, monospace); }
+
 .content h1,
 .content h2,
 .content h3,
