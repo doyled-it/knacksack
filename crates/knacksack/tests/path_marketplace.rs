@@ -142,7 +142,8 @@ fn warns_once_about_ignored_files_inside_selected_plugins() {
         .args(["sync", "--agent", "claude", "--dry-run"])
         .assert()
         .success()
-        .stderr(contains_words("could not count Git-ignored files"));
+        .stderr(contains_words("could not count Git-ignored files"))
+        .stderr(contains_words("cause: fatal: not a git repository"));
 }
 
 #[cfg(unix)]
