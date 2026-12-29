@@ -1780,11 +1780,7 @@ fn write_hook_launch_details(
         let arguments: Vec<_> = args
             .iter()
             .filter_map(|arg| {
-                let display = if always_show {
-                    budget.display_command(arg)?
-                } else {
-                    budget.display(arg)?
-                };
+                let display = budget.display_command(arg)?;
                 Some(if display.is_empty() || arg.contains(char::is_whitespace) {
                     format!("`{display}`")
                 } else {
@@ -1871,7 +1867,12 @@ fn write_hook_details(out: &mut impl Write, theme: &Theme, row: &[&Needed]) -> i
         } = script::parse(&part.command)
         {
             let shell = part.command.split_whitespace().next().unwrap_or("sh");
-            let detail = (part.event_key(), args.join(" "), errors_ignored);
+            let args = args.join(" ");
+            let detail = (
+                part.event_key(),
+                crate::output::sanitize::text(&args).into_owned(),
+                errors_ignored,
+            );
             if let Some((_, details)) = shells.iter_mut().find(|(name, _)| *name == shell) {
                 details.push(detail);
             } else {
@@ -1885,14 +1886,16 @@ fn write_hook_details(out: &mut impl Write, theme: &Theme, row: &[&Needed]) -> i
             } else {
                 review_field(&part.command)
             };
-            write_wrapped(
-                out,
-                theme,
-                AnsiColor::Green.on_default(),
-                &detail,
-                "      ",
-                "        ",
-            )?;
+            let style = AnsiColor::Green.on_default();
+            if part
+                .hook_launch
+                .iter()
+                .any(|launch| matches!(launch, HookLaunch::Exec(_) | HookLaunch::Unknown { .. }))
+            {
+                writeln!(out, "      {}", theme.paint(style, &detail))?;
+            } else {
+                write_wrapped(out, theme, style, &detail, "      ", "        ")?;
+            }
         }
     }
     for (shell, details) in shells {

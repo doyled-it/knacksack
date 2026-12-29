@@ -4019,6 +4019,47 @@ fn codex_only_add_does_not_review_claude_parts() {
 }
 
 #[test]
+fn why_and_verbose_review_preserve_backticks_in_hook_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let payload = "echo `printf fixture`";
+    review_fixture(
+        root,
+        &[(
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"custom","command":"sh","args":["-c","echo `pri\u001b\u202entf fixture`"]}]}]}}"#,
+            "",
+            "",
+        )],
+    );
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["why", "demo", "-v", "--color", "never"])
+        .assert()
+        .success()
+        .stdout(contains(payload));
+    let preview = command(root)
+        .args([
+            "sync",
+            "--dry-run",
+            "--agent",
+            "claude",
+            "--trust",
+            "-v",
+            "--color",
+            "never",
+        ])
+        .env("COLUMNS", "100")
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&preview.get_output().stdout);
+    let (_, details) = text
+        .split_once("Details (-v)")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(details.contains(payload), "{details}");
+}
+
+#[test]
 fn local_info_reads_code_without_writing_state() {
     fn mtimes(path: &Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
         let Ok(meta) = fs::symlink_metadata(path) else {

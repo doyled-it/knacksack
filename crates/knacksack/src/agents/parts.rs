@@ -332,8 +332,9 @@ fn hook_action(hook: &JsonObject) -> String {
         None | Some("command") => {}
         Some(handler) => {
             if let Some(mut description) = unknown_hook_description(handler, hook) {
-                if let Some(args) = hook.get("args").filter(|args| args.is_array()) {
-                    description.push_str(&format!(" Arguments `{}`.", entry(&args.to_string())));
+                if let Some(args) = hook.get("args").and_then(Value::as_array) {
+                    description
+                        .push_str(&format!(" Arguments `{}`.", displayed_hook_arguments(args)));
                 }
                 return description;
             }
@@ -354,9 +355,12 @@ fn hook_action(hook: &JsonObject) -> String {
             || "does not declare its command".into(),
             |command| format!("runs `{}`", entry(command)),
         );
-    let args = hook.get("args").filter(|args| args.is_array());
+    let args = hook.get("args").and_then(Value::as_array);
     if let Some(args) = args {
-        action.push_str(&format!(" with arguments `{}`", entry(&args.to_string())));
+        action.push_str(&format!(
+            " with arguments `{}`",
+            displayed_hook_arguments(args)
+        ));
     }
     if let Some(shell) = hook.get("shell").and_then(Value::as_str) {
         if args.is_some() {
@@ -366,6 +370,19 @@ fn hook_action(hook: &JsonObject) -> String {
         }
     }
     action
+}
+
+fn displayed_hook_arguments(args: &[Value]) -> String {
+    use crate::output::sanitize::text;
+
+    let args = args
+        .iter()
+        .map(|arg| match arg {
+            Value::String(value) => Value::String(text(value).into_owned()),
+            value => value.clone(),
+        })
+        .collect();
+    text(&Value::Array(args).to_string()).into_owned()
 }
 
 pub(crate) fn unknown_hook_type(handler: &str) -> bool {
