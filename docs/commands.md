@@ -202,15 +202,6 @@ $ ks sync [options]
 
 - Local `ks why` and `ks info` use the same declaration wording.
 
-**Parts in the review**
-
-- Hooks, including loader and frontmatter hooks.
-- MCP servers.
-- Language servers.
-- Monitors.
-- Modules.
-- Command settings.
-
 See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining and leaving out parts.
 
 **JSON output**
@@ -280,7 +271,7 @@ $ ks update [<package>] [options]
 | Change | Approval |
 | --- | --- |
 | Markdown body with frontmatter-only hashing | None. |
-| Version bump without shared code changes | None. |
+| Version bump without code changes | None. |
 | One loader hook definition | That hook only. |
 | Hashed frontmatter, script or other shared package file | All executable parts. Look for “code shipped with this package changed”. |
 | Declared powers | That part. The preview shows powers gained or lost. |

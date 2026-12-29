@@ -33,7 +33,7 @@ $ # From a local folder
 $ ks add example-skill --path skills/example-skill
 ```
 
-**More than one short-name match.** [Resolution](resolution.md#package-sources-and-names) lists each match. Choose an explicit source.
+**More than one short-name match.** `ks` lists every match. Choose an explicit source ([resolution](resolution.md#package-sources-and-names)).
 
 | Option | Effect |
 | --- | --- |
@@ -51,13 +51,22 @@ $ ks add --marketplace team-skills=https://example.org/team/skills roadmap helpe
 
 - The command writes `team-skills` to `[marketplaces]`.
 - **Unpublished branch.** Push it, then use the HTTPS repository URL.
-- **After `Installed 1 package in 2.4s`.** Check `Next` for restarts.
+- **After install.** Check `Next` for restarts.
 
 <a id="confirm-hooks-and-mcp-servers"></a>
 
 ## Confirm executable parts
 
 Review parts that need approval on this machine. A lock approval can still require local confirmation.
+
+Executable parts include:
+
+- Hooks.
+- MCP servers.
+- Language servers.
+- Monitors.
+- Modules.
+- Command settings.
 
 The prompt shows:
 
@@ -70,7 +79,7 @@ Use `-v` to see every declared entry.
 | Key | Action |
 | --- | --- |
 | `y` | Approve and install. |
-| `n` or Enter | Decline and exit 1. The manifest, lock, approvals and agent settings stay unchanged. |
+| `n` or Enter, or Esc or Ctrl-C in full-screen review | Decline and exit 1. The manifest, lock, approvals and agent settings stay unchanged. |
 | `c` | Open the exclusion picker when offered. |
 
 | In the picker | Action |
@@ -78,24 +87,29 @@ Use `-v` to see every declared entry.
 | Arrow keys or `j` and `k` | Move. |
 | Space | Toggle a group. |
 | Enter | Review the selection. |
-| Esc or Ctrl-C | Restore previous choices. |
+| Esc | Go back to the question with previous choices. |
+| Ctrl-C | Decline full-screen review. The plain picker returns to the question with previous choices. |
 | `TERM=dumb` | Answer one line per group. |
 | `y` at confirmation | Install the remaining parts. |
 
 - Exclusions stay in `without` on update and apply to every agent.
-- Use the picker for direct dependencies.
+- The picker works on direct dependencies only.
 - **Transitive dependency.** Add it directly to exclude a part:
 
   ```console
   $ ks add <package> --without <part>
   ```
 
+- A loader event removes all its hooks.
+- A frontmatter hook needs a skippable skill, command or agent.
 - See [hook and container selectors](commands.md#excluding-parts).
-- **No terminal.** The command refuses to prompt.
+- **No terminal and installation needs approval.** The command refuses and exits 1.
 - After review, [`--trust`](commands.md#ks-sync) accepts every listed part without exclusions.
 
 > [!WARNING]
-> “The publisher says” signals a claim. Treat undeclared parts as able to do anything. See [what the sandbox enforces](sandbox.md).
+> “The publisher says” signals a claim. Treat undeclared parts as able to do anything.
+
+- See [what the sandbox enforces](sandbox.md).
 
 <a id="when-an-update-asks-again"></a>
 
@@ -194,7 +208,7 @@ $ ks sync --locked
 
 ## Work offline or when the registry is down
 
-**Yank check fails for a registry install.** Sync stops before making changes.
+**`ks` cannot check a registry install for yanks.** Sync stops before making changes.
 
 Reconnect or install from the lock without the registry check:
 
