@@ -260,10 +260,26 @@ class ContrastTests(unittest.TestCase):
         problems = docs_site.contrast_problems(css, [("--fg", "--bg", 4.5)], ["light"])
         self.assertIn("--fg", problems[0])
 
-    def test_the_pairs_the_theme_uses_include_blockquote_and_sidebar_tokens(self):
-        names = {pair[0] for pair in docs_site.CONTRAST_PAIRS}
-        for token in ("--blockquote-warning-color", "--blockquote-caution-color", "--sidebar-non-existant"):
-            self.assertIn(token, names)
+    def test_admonition_titles_are_checked_on_the_page_background(self):
+        pairs = [pair for pair in docs_site.CONTRAST_PAIRS if pair[0].startswith("--blockquote-")]
+        self.assertEqual(
+            set(pairs),
+            {
+                (f"--blockquote-{kind}-color", "--bg", 4.5)
+                for kind in ("note", "tip", "important", "warning", "caution")
+            },
+        )
+
+    def test_code_and_navigation_pairs_cover_their_surfaces(self):
+        self.assertTrue(
+            {
+                ("--code-muted", "--code-bg", 4.5),
+                ("--code-focus", "--code-bg", 3.0),
+                ("--button-fg", "--action", 4.5),
+                ("--sidebar-non-existant", "--sidebar-bg", 4.5),
+                ("--links", "--quote-bg", 4.5),
+            }.issubset(docs_site.CONTRAST_PAIRS)
+        )
 
     def test_token_may_reference_another_token(self):
         css = ".light { --a: #000; --fg: var(--a); --bg: #fff; }\n"

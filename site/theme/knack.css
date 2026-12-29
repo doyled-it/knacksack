@@ -58,6 +58,10 @@ body {
     text-decoration-thickness: 2px;
 }
 
+.content mark {
+    color: inherit;
+}
+
 /* Visible keyboard focus everywhere. */
 :focus-visible {
     outline: 3px solid var(--focus);
@@ -127,8 +131,13 @@ pre code.hljs span {
 
 pre code.hljs .hljs-comment,
 pre code.hljs .hljs-quote {
-    color: var(--code-comment);
+    color: var(--code-muted);
     font-style: italic;
+}
+
+pre code.hljs :is(.console-prompt, .console-output) {
+    color: var(--code-muted);
+    user-select: none;
 }
 
 pre code.hljs .hljs-keyword,
@@ -192,11 +201,21 @@ th:last-child {
     color: var(--fg-muted);
 }
 
-blockquote {
+blockquote:not(.blockquote-tag) {
     background: var(--quote-bg);
     border-inline-start: 4px solid var(--border);
     margin-inline: 0;
     padding: 0.8rem 1.6rem;
+}
+
+.blockquote-tag {
+    margin-inline: 0;
+    padding: 0.8rem 1.6rem;
+    background: var(--bg);
+}
+
+.blockquote-tag-title {
+    font-weight: 800;
 }
 
 /* Text that must not wrap mid-command stays on one line and scrolls. */
@@ -678,7 +697,9 @@ html {
 
 .copy-code {
     inset-inline-end: 5px;
-    border: 0;
+    color: var(--button-fg);
+    background: var(--action);
+    border: 1px solid var(--code-fg);
     cursor: pointer;
 }
 
@@ -689,7 +710,7 @@ html {
 
 .copy-code:focus-visible {
     outline-offset: 1px;
-    outline-color: var(--paper);
+    outline-color: var(--code-focus);
 }
 
 .copy-status {
@@ -777,7 +798,7 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
         column-gap: 8px;
         row-gap: 0;
         align-content: center;
-        padding-inline: 12px;
+        padding-inline: 8px;
     }
 
     #mdbook-theme-toggle {
@@ -807,7 +828,17 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
     .site-links {
         grid-column: 2;
         grid-row: 1;
-        gap: 12px;
+        gap: 8px;
+    }
+
+    .site-links .site-brand {
+        gap: 4px;
+        font-size: 1.8rem;
+    }
+
+    .site-brand img {
+        width: 20px;
+        height: 20px;
     }
 
     .site-header noscript {

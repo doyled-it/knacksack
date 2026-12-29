@@ -165,7 +165,35 @@ function addPageContents(main) {
 const article = document.getElementById('main');
 addPageContents(article);
 
+function formatConsole(code) {
+    const commands = [];
+    const fragment = document.createDocumentFragment();
+    const lines = code.textContent.split('\n');
+    for (const [index, line] of lines.entries()) {
+        const span = document.createElement('span');
+        if (line.startsWith('$ ')) {
+            const command = line.slice(2);
+            commands.push(command);
+            span.className = 'console-prompt';
+            span.textContent = '$ ';
+            fragment.append(span);
+            const highlighted = document.createElement('span');
+            highlighted.innerHTML = hljs.highlight('bash', command, true).value;
+            fragment.append(highlighted);
+        } else {
+            span.className = 'console-output';
+            span.textContent = line;
+            fragment.append(span);
+        }
+        if (index < lines.length - 1) fragment.append('\n');
+    }
+    code.replaceChildren(fragment);
+    return commands.join('\n');
+}
+
 for (const code of article.querySelectorAll('pre > code')) {
+    const consoleCommands = code.classList.contains('language-console') ? formatConsole(code) : null;
+    if (consoleCommands === '') continue;
     const pre = code.parentElement;
     const button = document.createElement('button');
     button.type = 'button';
@@ -180,10 +208,8 @@ for (const code of article.querySelectorAll('pre > code')) {
     pre.before(frame);
     frame.append(pre, button, status);
     button.addEventListener('click', async () => {
-        const text = code.textContent;
-        // A prefixed transcript marks its command lines with "$ ".
         try {
-            await navigator.clipboard.writeText(text.replace(/^\$ /gm, ''));
+            await navigator.clipboard.writeText(consoleCommands ?? code.textContent);
             status.textContent = 'Copied';
         } catch {
             status.textContent = 'Could not copy';

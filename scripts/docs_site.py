@@ -57,31 +57,49 @@ CONTRAST_PAIRS = [
     ("--fg", "--bg", 4.5),
     ("--fg-muted", "--bg", 4.5),
     ("--links", "--bg", 4.5),
+    ("--fg", "--quote-bg", 4.5),
+    ("--links", "--quote-bg", 4.5),
     ("--sidebar-fg", "--sidebar-bg", 4.5),
     ("--sidebar-active", "--sidebar-bg", 4.5),
     ("--inline-code-color", "--inline-code-bg", 4.5),
     ("--header-fg", "--header-bg", 4.5),
-    ("--action", "--header-bg", 4.5),
+    ("--button-fg", "--action", 4.5),
     ("--selection-fg", "--selection-bg", 4.5),
+    ("--fg", "--search-mark-bg", 4.5),
+    ("--links", "--search-mark-bg", 4.5),
+    ("--links", "--searchresults-li-bg", 4.5),
+    ("--searchbar-fg", "--searchbar-bg", 4.5),
+    ("--searchbar-border-color", "--searchbar-bg", 3.0),
+    ("--searchbar-border-color", "--header-bg", 3.0),
+    ("--searchresults-header-fg", "--bg", 4.5),
+    ("--fg", "--theme-popup-bg", 4.5),
+    ("--icons", "--theme-popup-bg", 4.5),
+    ("--fg", "--theme-hover", 4.5),
+    ("--theme-popup-border", "--theme-popup-bg", 3.0),
     ("--focus", "--sidebar-bg", 3.0),
     ("--focus", "--header-bg", 3.0),
+    ("--focus", "--selection-bg", 3.0),
     ("--code-fg", "--code-bg", 4.5),
-    ("--code-comment", "--code-bg", 4.5),
+    ("--code-muted", "--code-bg", 4.5),
     ("--code-keyword", "--code-bg", 4.5),
     ("--code-string", "--code-bg", 4.5),
     ("--code-number", "--code-bg", 4.5),
-    ("--blockquote-warning-color", "--quote-bg", 4.5),
-    ("--blockquote-caution-color", "--quote-bg", 4.5),
-    ("--blockquote-note-color", "--quote-bg", 4.5),
-    ("--blockquote-tip-color", "--quote-bg", 4.5),
-    ("--blockquote-important-color", "--quote-bg", 4.5),
+    ("--code-focus", "--code-bg", 3.0),
+    ("--blockquote-warning-color", "--bg", 4.5),
+    ("--blockquote-caution-color", "--bg", 4.5),
+    ("--blockquote-note-color", "--bg", 4.5),
+    ("--blockquote-tip-color", "--bg", 4.5),
+    ("--blockquote-important-color", "--bg", 4.5),
     ("--sidebar-non-existant", "--sidebar-bg", 4.5),
     ("--fg", "--table-header-bg", 4.5),
+    ("--links", "--table-header-bg", 4.5),
+    ("--fg-muted", "--table-header-bg", 4.5),
     ("--fg", "--table-alternate-bg", 4.5),
     ("--links", "--table-alternate-bg", 4.5),
     ("--fg-muted", "--table-alternate-bg", 4.5),
     ("--focus", "--bg", 3.0),
     ("--border", "--bg", 3.0),
+    ("--border", "--quote-bg", 3.0),
 ]
 THEMES = ["light", "coal"]
 
@@ -118,6 +136,10 @@ async function run() {
       if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
       const header = d.querySelector('.site-header');
       const sidebar = d.getElementById('mdbook-sidebar-toggle-anchor');
+      const brand = header?.querySelector('.site-brand');
+      if (brand && brand.scrollWidth > brand.clientWidth + 1) {
+        out.push({w, page, what: 'wordmark', scroll: brand.scrollWidth, client: brand.clientWidth});
+      }
       if (header && sidebar) {
         const initiallyVisible = sidebar.checked;
         for (const visible of [!initiallyVisible, initiallyVisible]) {
