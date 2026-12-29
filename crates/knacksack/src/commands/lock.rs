@@ -57,7 +57,7 @@ impl From<Diagnostic> for ResolveError {
     }
 }
 
-pub(super) fn run(globals: &Globals, skip_registry_check: bool) -> ExitCode {
+pub(super) fn run(globals: &Globals, skip_registry_check: bool, restore_cache: bool) -> ExitCode {
     crate::progress::summary_layout(globals.verbose > 0);
     crate::progress::phase("Locking dependencies", None);
     let start = Instant::now();
@@ -81,15 +81,53 @@ pub(super) fn run(globals: &Globals, skip_registry_check: bool) -> ExitCode {
             Err(_) => None,
         };
     let registry = ProcessRegistry::installation(None);
+    let scope = if globals.global { " -g" } else { "" };
+    let restore = if restore_cache {
+        " --restore-cache"
+    } else {
+        ""
+    };
+    let skip = if skip_registry_check {
+        " --skip-registry-check"
+    } else {
+        ""
+    };
+    let invocation = format!("ks lock{scope}{restore}{skip}");
     let recheck = RegistryCheck {
         provider: &registry,
-        command: if globals.global {
-            "ks lock -g"
-        } else {
-            "ks lock"
-        },
+        command: &invocation,
         skip: skip_registry_check,
     };
+    if restore_cache {
+        let result = restore_locked_trees(globals, &paths, &recheck);
+        crate::progress::end();
+        return match result {
+            Ok((restored, warnings)) => {
+                sync::notices(globals, &warnings, &[]);
+                if !globals.json {
+                    summary::status(
+                        globals,
+                        None,
+                        &Status::new("Restored")
+                            .count(restored, "package tree")
+                            .elapsed(start.elapsed()),
+                        &PackageChanges::new(),
+                    );
+                }
+                sync::data(
+                    globals,
+                    json!({
+                        "restored": restored,
+                        "warnings": warnings.iter().map(sync::diagnostic).collect::<Vec<_>>(),
+                    }),
+                )
+            }
+            Err(mut error) => {
+                git::process::cache_read_retry(&mut error, &invocation);
+                report(globals, error)
+            }
+        };
+    }
     let resolved = resolve_in_scope(
         globals,
         paths,
@@ -98,6 +136,55 @@ pub(super) fn run(globals: &Globals, skip_registry_check: bool) -> ExitCode {
         &recheck,
     );
     finish(globals, start, resolved)
+}
+
+fn restore_locked_trees(
+    globals: &Globals,
+    paths: &ScopePaths,
+    recheck: &dyn Recheck,
+) -> Result<(usize, Vec<Diagnostic>), Diagnostic> {
+    let (manifest, lock) = super::scope::read_graph_at(globals, paths, "lock")?;
+    let cache = cache_dir(&StoreEnv::from_process())?;
+    let store = Store::open(&cache)?;
+    let missing: Vec<_> = lock
+        .packages
+        .iter()
+        .filter(|package| {
+            !package.source.as_str().starts_with("path+") && !store.contains(&package.checksum)
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let warnings = recheck.check(
+        Phase::LockedFetch,
+        &missing
+            .iter()
+            .map(|package| Target::from(*package))
+            .collect::<Vec<_>>(),
+    )?;
+    let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
+    let fetch = FetchOptions::default();
+    let catalog = catalog_for(
+        &manifest,
+        &cache,
+        fetch.git.clone(),
+        manifest_dir,
+        Box::<ProcessRegistry>::default(),
+        Some(&lock),
+    )
+    .with_global_scope(globals.global);
+    crate::progress::phase("Restoring locked package trees", Some(missing.len()));
+    crate::sync::transport::materialise(
+        &missing,
+        &manifest,
+        Some(&catalog.git),
+        manifest_dir,
+        &cache,
+        &store,
+        &fetch,
+    )?;
+    Ok((missing.len(), warnings))
 }
 
 fn finish(

@@ -323,6 +323,9 @@ pub(crate) enum Command {
     },
     /// Resolve dependencies and write the lockfile
     Lock {
+        /// Refetch missing remote package trees from the existing lock.
+        #[arg(long)]
+        restore_cache: bool,
         /// Skip the online registry safety check for locked packages.
         #[arg(long)]
         skip_registry_check: bool,

@@ -177,6 +177,48 @@ esac
     }
 
     #[test]
+    fn adopt_retry_uses_the_same_selection_after_a_cache_interruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude(&root, &commit, true, "1.4.0");
+        let args = ["adopt", "--dry-run", "--agent", "claude", "demo@native"];
+        command(&root).args(args).assert().success();
+        command(&root).args(["cache", "clean"]).assert().success();
+
+        let shim = root.join("bin/git");
+        let real_git = fs::read_link(&shim).unwrap();
+        fs::remove_file(&shim).unwrap();
+        knacksack::exec_support::write_executable(
+            &shim,
+            r#"#!/bin/sh
+set -eu
+case " $* " in
+  *" ls-tree "*".claude-plugin/marketplace.json "*) if [ -n "${FIXTURE_KS:-}" ]; then
+    (cd "$HOME"; "$FIXTURE_KS" cache clean) >&2
+    fi ;;
+esac
+exec "$FIXTURE_GIT" "$@"
+"#,
+        );
+        command(&root)
+            .env("FIXTURE_GIT", &real_git)
+            .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
+            .args(args)
+            .assert()
+            .code(1)
+            .stderr(contains(
+                "run `ks adopt --dry-run --agent claude demo@native` again",
+            ));
+        command(&root)
+            .env("FIXTURE_GIT", real_git)
+            .args(args)
+            .assert()
+            .success()
+            .stdout(contains("adds    demo"));
+    }
+
+    #[test]
     fn adopts_claude_local_and_journals_before_safe_removal() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

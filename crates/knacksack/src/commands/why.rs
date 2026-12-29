@@ -86,8 +86,7 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
             sync::notices(
                 globals,
                 &[Diagnostic::note("the locked package tree is unavailable")
-                    .cause("a current installation can pass its sync audit with an empty cache")
-                    .help(format!("to install or repair from the lock, run `ks sync{scope} --locked`"))
+                    .help(format!("run `ks lock{scope} --restore-cache` to fetch the locked package trees"))
                     .help(format!("when the tree is available, rerun `ks why{scope}{separator} {query}`"))],
                 &[],
             );

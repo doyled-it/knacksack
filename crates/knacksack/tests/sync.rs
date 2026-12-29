@@ -3532,7 +3532,14 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
         "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n",
     )
     .unwrap();
-    project.command().arg("lock").assert().success();
+    scripted_agents(&root);
+    project
+        .command()
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .success();
+    let lock_before = fs::read(root.join("ks.lock")).unwrap();
+    let calls_before = fs::read(root.join("home/calls")).unwrap();
     command(&root)
         .args(["why", "demo"])
         .assert()
@@ -3557,17 +3564,15 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
             "demo (direct requirement in ks.toml)\n",
             "  could not read this package to list the parts that run code\n",
         ))
-        .stderr(contains(
-            "a current installation can pass its sync audit with an empty cache",
-        ))
-        .stderr(contains("run `ks sync --locked`"))
+        .stderr(contains("run `ks lock --restore-cache`"))
         .stderr(contains("rerun `ks why demo`"));
-    scripted_agents(&root);
     project
         .command()
-        .args(["sync", "--locked"])
+        .args(["lock", "--restore-cache"])
         .assert()
         .success();
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock_before);
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls_before);
     command(&root)
         .args(["why", "demo"])
         .assert()
@@ -3583,20 +3588,32 @@ fn outdated_names_its_retry_when_cache_clean_interrupts_a_marketplace_read() {
     let root = temp.path().canonicalize().unwrap();
     let git = GitProject::new(&root);
     batch_marketplace(&git, false);
+    scripted_agents(&root);
     fs::write(
         root.join("ks.toml"),
         "[marketplaces]\nbatch = 'https://example.test/team/batch'\n[dependencies]\na = { marketplace = 'batch' }\n",
     )
     .unwrap();
-    git.command().arg("lock").assert().success();
+    git.command()
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .success();
+    git.command().args(["cache", "clean"]).assert().success();
     let real_git = interrupt_git_marketplace_read(&root);
     git.command()
-        .env("FIXTURE_GIT", real_git)
+        .env("FIXTURE_GIT", &real_git)
         .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
         .arg("outdated")
         .assert()
         .success()
         .stderr(contains("run `ks outdated` again"));
+    git.command()
+        .env("FIXTURE_GIT", real_git)
+        .arg("outdated")
+        .assert()
+        .success()
+        .stdout(contains("unreachable").not())
+        .stderr("");
 }
 
 #[cfg(unix)]
@@ -3624,13 +3641,24 @@ fn doctor_names_its_repair_retry_when_cache_clean_interrupts_a_marketplace_read(
 
     let real_git = interrupt_git_marketplace_read(&root);
     git.command()
-        .env("FIXTURE_GIT", real_git)
+        .env("FIXTURE_GIT", &real_git)
         .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
         .args(["doctor", "--fix", "--yes"])
         .assert()
         .code(1)
         .stderr(contains("run `ks doctor --fix --yes` again"))
         .stderr(contains("run `ks lock`").not());
+    git.command()
+        .env("FIXTURE_GIT", real_git)
+        .args(["doctor", "--fix", "--yes"])
+        .assert()
+        .success()
+        .stderr(contains("Rebuilt the managed installation"));
+    git.command()
+        .args(["doctor", "--json"])
+        .assert()
+        .success()
+        .stdout(contains(r#""status":"ok""#));
 }
 
 #[cfg(unix)]
@@ -3643,9 +3671,9 @@ fn interrupt_git_marketplace_read(root: &Path) -> std::path::PathBuf {
         r#"#!/bin/sh
 set -eu
 case " $* " in
-  *" ls-tree "*".claude-plugin/marketplace.json "*)
+  *" ls-tree "*".claude-plugin/marketplace.json "*) if [ -n "${FIXTURE_KS:-}" ]; then
     (cd "$HOME"; "$FIXTURE_KS" cache clean) >&2
-    ;;
+    fi ;;
 esac
 exec "$FIXTURE_GIT" "$@"
 "#,

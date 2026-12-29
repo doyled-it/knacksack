@@ -166,7 +166,7 @@ line for a module, because its capability line already says it runs inside
 the agent; `-v` shows it.
 
 For an unknown hook type, the review and local queries display the hook type
-and the command field if its definition supplies one.
+and any command and arguments supplied by the definition.
 
 ## ks lock
 
@@ -178,11 +178,16 @@ ks lock [options]
 
 | Option | Effect |
 | --- | --- |
+| `--restore-cache` | Refetch missing remote package trees from the existing lock. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
 An existing lock that already satisfies the manifest is kept, and `ks lock` only replaces the file when the result changes. With `--locked` it reports a stale lock with exit code 4 and leaves the file alone. See [dependency resolution](resolution.md).
 
 If the package cache changes while the lock is being resolved, wait for the other command to finish and run `ks lock` again.
+
+Use `ks lock --restore-cache` to download missing remote package trees
+at the commits and checksums in the current lock. This leaves the manifest,
+lockfile and agent installations untouched. Use `-g` for the global scope.
 
 ## ks update
 
@@ -237,9 +242,8 @@ parts a targeted agent loads in the queried package. `code` uses the
 is available or a loader cannot be read. Text output warns when a loader
 cannot be read.
 
-For a missing cached source tree, `ks why` shows the scoped install or
-repair command and the query to rerun after the tree is available again.
-A sync that only audits a current installation leaves the cache empty.
+For a missing cached remote tree, run `ks lock --restore-cache` in the
+same scope, then repeat the query shown by `ks why`.
 
 For a folder marketplace outside the project, the `marketplace folder:` line shows the declared path and its resolved absolute path. With `--json`, the `marketplace_folder` object contains `declared` and `resolved`.
 
