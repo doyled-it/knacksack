@@ -1,7 +1,7 @@
 {
   "title": "knacksack v1",
   "version": "Version 11",
-  "date": "2026-12-23",
+  "date": "2026-12-29",
   "agreed": true,
   "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
   "rule": "We work only from this roadmap. Any change needs Michael's approval, or a genuinely good reason stated in the next update. Nothing that depends on approach C starts before the agent proof reports. The registry may slip to v1.1 behind a fixed index format.",
@@ -1809,6 +1809,32 @@
           "author": "root",
           "title": "Dependency calls root accepted",
           "text": "zeroize as a direct dependency (already in the lock), base64 and ed25519-dalek in knacksack-index (PR 138), a direct rustix edge (PR 141) and toml_edit as a dev-dependency of the Worker crate (PR 143). PR 142 fixed a Rust 1.89 build break."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "author": "root",
+      "title": "Dogfood running sandboxed on Michael's Mac",
+      "text": "Two sandbox bugs found on Michael's Mac were fixed: a declared program missing from the machine stopped the launch (PR 151), and bash here-documents were denied in /tmp (PR 154, scope decided by Michael). ks from main now runs nonfiction-superpowers' session hook under Seatbelt on Claude Code and Codex, and ks doctor finds no problems. The dogfood U gate waits on Michael using it.",
+      "children": [
+        {
+          "date": "2026-12-28",
+          "author": "root",
+          "title": "macOS launch time passed",
+          "text": "The re-measure Michael asked for before the tag: 15 of 15 cases under 50 ms, 18 to 21 ms added."
+        },
+        {
+          "date": "2026-12-28",
+          "author": "root",
+          "title": "Release rehearsal passed",
+          "text": "Manual Release run 52358979876 built and packaged all six archives, and the crate package and publish dry run passed. Nothing was published."
+        },
+        {
+          "date": "2026-12-28",
+          "author": "root",
+          "title": "Proofs refreshed and Rust 1.101 lint fixed",
+          "text": "Five older proof transcripts were regenerated with real agents under a scratch HOME (PR 153). PR 152 fixed a clippy failure from the new stable Rust that blocked every PR."
         }
       ]
     }
