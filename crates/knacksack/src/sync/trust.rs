@@ -1780,7 +1780,12 @@ fn write_hook_launch_details(
         let arguments: Vec<_> = args
             .iter()
             .filter_map(|arg| {
-                let display = budget.display_command(arg)?;
+                let display = if always_show {
+                    budget.display_command(arg)?
+                } else {
+                    let spaces = visible_spaces(arg);
+                    budget.display_command(&spaces)?
+                };
                 Some(if display.is_empty() || arg.contains(char::is_whitespace) {
                     format!("`{display}`")
                 } else {
@@ -1810,6 +1815,12 @@ struct HookPreview {
     urls: BTreeSet<String>,
 }
 
+fn visible_spaces(raw: &str) -> String {
+    raw.chars()
+        .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+        .collect()
+}
+
 impl HookPreview {
     fn new(verbose: bool) -> Self {
         Self {
@@ -1833,11 +1844,7 @@ impl HookPreview {
     }
 
     fn display(&mut self, raw: &str) -> Option<String> {
-        let spaces: String = raw
-            .chars()
-            .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
-            .collect();
-        self.take(crate::output::sanitize::entry(&spaces))
+        self.take(crate::output::sanitize::entry(&visible_spaces(raw)))
     }
 
     fn display_command(&mut self, raw: &str) -> Option<String> {
@@ -3839,11 +3846,12 @@ mod tests {
     fn hook_review_caps_default_details_and_preserves_visible_spaces_and_verbose_arguments() {
         let long = "é".repeat(2000);
         let part = fixture_hook_definitions(&[
-            serde_json::json!({"type":"command","command":"tool","args":["a\tb\u{00a0}c", long]}),
+            serde_json::json!({"type":"command","command":"tool","args":["a\tb\u{00a0}c", "echo `printf fixture`", long]}),
             serde_json::json!({"type":"http","url":"https://example.org/other"}),
         ]);
         let preview = review_lines(std::slice::from_ref(&part), false).join("\n");
         assert!(preview.contains("`a b c`"), "{preview}");
+        assert!(preview.contains("echo `printf fixture`"), "{preview}");
         assert!(preview.matches('é').count() < 2000, "{preview}");
         assert!(
             preview.contains("more characters, run again with -v"),
@@ -3851,6 +3859,7 @@ mod tests {
         );
         let verbose = review_lines(&[part], true).join("\n");
         assert!(verbose.contains("`a b c`"), "{verbose}");
+        assert!(verbose.contains("echo `printf fixture`"), "{verbose}");
         assert!(verbose.contains(&long), "{verbose}");
         assert!(!verbose.contains("more characters"), "{verbose}");
 
