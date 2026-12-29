@@ -2,26 +2,26 @@
    checked by scripts/docs_site.py (python3 -I scripts/docs_site.py check). */
 
 :root {
-    --sidebar-target-width: 300px;
+    --sidebar-target-width: 248px;
     --sidebar-width: min(var(--sidebar-target-width), 80vw);
     --sidebar-resize-indicator-width: 8px;
     --sidebar-resize-indicator-space: 2px;
     --page-padding: 15px;
-    --content-max-width: 750px;
+    --content-max-width: 760px;
     --menu-bar-height: 50px;
-    --mono-font: "Source Code Pro", Consolas, "Ubuntu Mono", Menlo, "DejaVu Sans Mono", monospace, monospace;
+    --mono-font: var(--font-mono);
     --code-font-size: 0.875em; /* please adjust the ace font size accordingly in editor.js */
     --searchbar-margin-block-start: 5px;
 }
 
 .light, html:not(.js) {
-    --bg: #ffffff;
-    --fg: #1b1f24;
+    --bg: var(--paper);
+    --fg: var(--ink);
 
-    --sidebar-bg: #f6f7f9;
-    --sidebar-fg: #1b1f24;
-    --sidebar-non-existant: #5f6875;
-    --sidebar-active: #0b4f9e;
+    --sidebar-bg: var(--nav-surface);
+    --sidebar-fg: var(--ink);
+    --sidebar-non-existant: var(--slate);
+    --sidebar-active: var(--action);
     --sidebar-spacer: #e3e6ea;
 
     --scrollbar: #8F8F8F;
@@ -29,9 +29,10 @@
     --icons: #4b5563;
     --icons-hover: #1b1f24;
 
-    --links: #0b4f9e;
+    --links: var(--action);
 
-    --inline-code-color: #8a2c0d;
+    --inline-code-bg: var(--table-header-bg);
+    --inline-code-color: var(--ink);
 
     --theme-popup-bg: #ffffff;
     --theme-popup-border: #7d8794;
@@ -73,25 +74,25 @@
     --blockquote-caution-color: #a3202a;
 
     --sidebar-header-border-color: #0b4f9e;
-    --fg-muted: #4b5563;
-    --code-bg: #f3f4f6;
-    --code-fg: #1b1f24;
-    --code-comment: #5b6472;
-    --code-keyword: #8b1a8b;
-    --code-string: #0f6b2f;
-    --code-number: #8f4500;
-    --focus: #0b4f9e;
-    --border: #7d8794;
+    --fg-muted: var(--slate);
+    --code-bg: var(--terminal);
+    --code-fg: var(--paper);
+    --code-comment: #a9b2bf;
+    --code-keyword: #e0a3ff;
+    --code-string: #8fd9a0;
+    --code-number: var(--review-amber);
+    --focus: var(--action);
+    --border: var(--slate);
 }
 
 .coal {
-    --bg: #14171c;
-    --fg: #e6e9ee;
+    --bg: var(--ink);
+    --fg: var(--paper);
 
-    --sidebar-bg: #1a1e25;
-    --sidebar-fg: #e6e9ee;
+    --sidebar-bg: var(--nav-surface);
+    --sidebar-fg: var(--paper);
     --sidebar-non-existant: #a9b2bf;
-    --sidebar-active: #8fc1ff;
+    --sidebar-active: var(--action);
     --sidebar-spacer: #2a303a;
 
     --scrollbar: var(--sidebar-fg);
@@ -99,8 +100,9 @@
     --icons: #a9b2bf;
     --icons-hover: #ffffff;
 
-    --links: #7db7ff;
+    --links: var(--action);
 
+    --inline-code-bg: var(--table-header-bg);
     --inline-code-color: #ffc89a;
 
     --theme-popup-bg: #1a1e25;
@@ -144,12 +146,12 @@
 
     --sidebar-header-border-color: #8fc1ff;
     --fg-muted: #a9b2bf;
-    --code-bg: #1f242c;
-    --code-fg: #e6e9ee;
-    --code-comment: #9aa5b4;
+    --code-bg: var(--terminal);
+    --code-fg: var(--paper);
+    --code-comment: #a9b2bf;
     --code-keyword: #e0a3ff;
     --code-string: #8fd9a0;
-    --code-number: #ffb86b;
-    --focus: #8fc1ff;
-    --border: #6b7787;
+    --code-number: var(--review-amber);
+    --focus: var(--action);
+    --border: #8c99aa;
 }

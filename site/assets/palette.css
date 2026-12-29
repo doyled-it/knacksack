@@ -1,0 +1,29 @@
+/* Shared by the landing page and the book. */
+:root {
+    --paper: oklch(0.97 0.004 230);
+    --ink: oklch(0.27 0.03 240);
+    --terminal: oklch(0.25 0.035 245);
+    --lock-blue: oklch(0.50 0.14 255);
+    --review-amber: oklch(0.70 0.13 75);
+    --slate: oklch(0.52 0.02 240);
+    --font-text: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+    --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+}
+
+.light, html:not(.js) {
+    --header-bg: oklch(0.99 0.002 230);
+    --header-fg: var(--ink);
+    --action: var(--lock-blue);
+    --selection-bg: oklch(0.92 0.028 255);
+    --selection-fg: var(--lock-blue);
+    --nav-surface: oklch(0.945 0.008 240);
+}
+
+.coal {
+    --header-bg: var(--terminal);
+    --header-fg: var(--paper);
+    --action: oklch(0.79 0.105 255);
+    --selection-bg: oklch(0.36 0.061 255);
+    --selection-fg: var(--action);
+    --nav-surface: oklch(0.30 0.033 240);
+}

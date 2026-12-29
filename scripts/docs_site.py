@@ -6,8 +6,8 @@ Usage:
     python3 -I scripts/docs_site.py stage     stage the pages and check the sources only
     python3 -I scripts/docs_site.py check     check an existing build
 
-The check also loads every page in a headless Chrome or Chromium at phone and tablet
-width and fails when a table or the page scrolls sideways. Set CHROME to a browser
+The check also loads every page in a headless Chrome or Chromium at phone, tablet and desktop
+widths and fails when a table or the page scrolls sideways. Set CHROME to a browser
 binary to choose one. Set DOCS_REQUIRE_BROWSER=1 (CI does) to fail when none is found;
 otherwise the browser step is skipped with a note.
 
@@ -22,6 +22,7 @@ import html.parser
 import http.server
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -33,6 +34,7 @@ import tempfile
 import threading
 import urllib.request
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 DOCS = REPO / "docs"
@@ -57,7 +59,12 @@ CONTRAST_PAIRS = [
     ("--links", "--bg", 4.5),
     ("--sidebar-fg", "--sidebar-bg", 4.5),
     ("--sidebar-active", "--sidebar-bg", 4.5),
-    ("--inline-code-color", "--code-bg", 4.5),
+    ("--inline-code-color", "--inline-code-bg", 4.5),
+    ("--header-fg", "--header-bg", 4.5),
+    ("--action", "--header-bg", 4.5),
+    ("--selection-fg", "--selection-bg", 4.5),
+    ("--focus", "--sidebar-bg", 3.0),
+    ("--focus", "--header-bg", 3.0),
     ("--code-fg", "--code-bg", 4.5),
     ("--code-comment", "--code-bg", 4.5),
     ("--code-keyword", "--code-bg", 4.5),
@@ -85,7 +92,7 @@ class DocsError(Exception):
 
 # ---------------------------------------------------------------- layout
 
-LAYOUT_WIDTHS = (390, 820)
+LAYOUT_WIDTHS = (320, 390, 820, 1440)
 NOT_BOOK_PAGES = {"print.html", "toc.html", "404.html"}
 BROWSER_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -175,7 +182,8 @@ def _run_browser(browser, url, profile):
 
 def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_browser):
     """Load every page at each width in a headless browser and report sideways scrolling."""
-    pages = sorted(p.name for p in Path(build_dir).glob("*.html") if p.name not in NOT_BOOK_PAGES)
+    root = Path(build_dir)
+    pages = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.html") if p.name not in NOT_BOOK_PAGES)
     harness = (LAYOUT_HARNESS % {"widths": json.dumps(list(widths)), "pages": json.dumps(pages)}).encode()
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -327,6 +335,7 @@ def source_problems(stage_dir, docs_dir):
 class _Page(html.parser.HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
+        self.base = None
         self.lang = None
         self.title = None
         self._in_title = False
@@ -343,6 +352,10 @@ class _Page(html.parser.HTMLParser):
         a = dict(attrs)
         if "id" in a:
             self.ids.add(a["id"])
+        if tag in ("script", "iframe") and a.get("src"):
+            self.assets.append(a["src"])
+        if tag == "base":
+            self.base = a.get("href")
         if tag == "html":
             self.lang = a.get("lang")
         elif tag == "title":
@@ -355,8 +368,6 @@ class _Page(html.parser.HTMLParser):
                 self.images_without_alt += 1
             if a.get("src"):
                 self.assets.append(a["src"])
-        elif tag == "script" and a.get("src"):
-            self.assets.append(a["src"])
         elif tag == "link" and a.get("href"):
             self.assets.append(a["href"])
         elif re.fullmatch(r"h[1-6]", tag):
@@ -382,9 +393,9 @@ class _Page(html.parser.HTMLParser):
 
 def html_problems(build_dir):
     """Structural accessibility and link problems in a built site."""
-    build_dir = Path(build_dir)
+    build_dir = Path(build_dir).resolve()
     problems = []
-    if (build_dir / "CNAME").exists():
+    if any(build_dir.rglob("CNAME")):
         problems.append("CNAME: the built site must not contain a CNAME file; the domain is set in Cloudflare")
     pages = {}
     for path in sorted(build_dir.rglob("*.html")):
@@ -392,7 +403,7 @@ def html_problems(build_dir):
         parser.feed(path.read_text(encoding="utf-8"))
         pages[path.relative_to(build_dir).as_posix()] = parser
     for rel, page in pages.items():
-        if rel == "toc.html":
+        if rel == "docs/toc.html":
             continue
         if not page.lang:
             problems.append(f"{rel}: <html> has no lang attribute")
@@ -412,42 +423,34 @@ def html_problems(build_dir):
             if previous and level > previous + 1:
                 problems.append(f"{rel}: heading level jumps from h{previous} to h{level}")
             previous = level
-        for asset in page.assets:
-            if re.match(r"^[a-z][a-z0-9+.-]*:", asset, re.I) or asset.startswith(("//", "data:", "#")):
-                continue
-            if asset.startswith("/"):
-                if rel != "404.html":
-                    problems.append(f"{rel}: asset {asset} is not relative")
-                continue
-            target = (build_dir / rel).parent / asset.split("#", 1)[0].split("?", 1)[0]
-            if not target.is_file():
-                problems.append(f"{rel}: asset {asset} points at a missing file")
-        for href in page.links:
-            if "target/" in href:
-                problems.append(f"{rel}: link {href} points into the build folder")
-            if re.match(r"^[a-z][a-z0-9+.-]*:", href, re.I) or href.startswith("//"):
-                continue
-            if href.startswith("/"):
-                problems.append(f"{rel}: link {href} is not relative")
-                continue
-            file_part, _, fragment = href.partition("#")
-            file_part = file_part.split("?", 1)[0]
-            if not file_part:
-                target_rel = rel
-            else:
-                target = (build_dir / rel).parent / file_part
+        for kind, references in (("asset", page.assets), ("link", page.links)):
+            for reference in references:
+                if kind == "link" and "target/" in reference:
+                    problems.append(f"{rel}: link {reference} points into the build folder")
+                url = urlsplit(reference)
+                if url.scheme or url.netloc:
+                    continue
+                path = unquote(url.path)
+                if path.startswith("/"):
+                    target = build_dir / path.lstrip("/")
+                elif path:
+                    base = build_dir / page.base.lstrip("/") if page.base else (build_dir / rel).parent
+                    target = base / path
+                else:
+                    target = build_dir / rel
+                if target.is_dir() and kind == "link":
+                    target /= "index.html"
                 try:
-                    target_rel = target.resolve().relative_to(build_dir.resolve()).as_posix()
+                    target_rel = target.resolve().relative_to(build_dir).as_posix()
                 except ValueError:
-                    problems.append(f"{rel}: link {href} leaves the site")
+                    problems.append(f"{rel}: {kind} {reference} leaves the site")
                     continue
-                if target.is_dir():
-                    target_rel = (Path(target_rel) / "index.html").as_posix()
                 if not (build_dir / target_rel).is_file():
-                    problems.append(f"{rel}: link {href} points at a missing file")
+                    problems.append(f"{rel}: {kind} {reference} points at a missing file")
                     continue
-            if fragment and target_rel in pages and fragment not in pages[target_rel].ids:
-                problems.append(f"{rel}: link {href} points at a missing anchor #{fragment}")
+                fragment = unquote(url.fragment)
+                if kind == "link" and fragment and target_rel in pages and fragment not in pages[target_rel].ids:
+                    problems.append(f"{rel}: link {reference} points at a missing anchor #{fragment}")
     return problems
 
 
@@ -472,18 +475,40 @@ def _luminance(rgb):
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def _colour_luminance(value):
+    match = re.fullmatch(r"oklch\(([.\d]+) ([.\d]+) ([.\d]+)\)", value)
+    if not match:
+        return _luminance(_hex_to_rgb(value))
+
+    # CSS Color 4 conversion from OKLCH through OKLab to linear sRGB.
+    lightness, chroma, hue = map(float, match.groups())
+    a = chroma * math.cos(math.radians(hue))
+    b = chroma * math.sin(math.radians(hue))
+    long = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    s = (lightness - 0.0894841775 * a - 1.2914855480 * b) ** 3
+    red = 4.0767416621 * long - 3.3077115913 * m + 0.2309699292 * s
+    green = -1.2684380046 * long + 2.6097574011 * m - 0.3413193965 * s
+    blue = -0.0041960863 * long - 0.7034186147 * m + 1.7076147010 * s
+    return sum(
+        weight * min(1, max(0, channel))
+        for weight, channel in zip((0.2126, 0.7152, 0.0722), (red, green, blue))
+    )
+
+
 def contrast_ratio(foreground, background):
-    a = _luminance(_hex_to_rgb(foreground))
-    b = _luminance(_hex_to_rgb(background))
+    a = _colour_luminance(foreground)
+    b = _colour_luminance(background)
     high, low = max(a, b), min(a, b)
     return (high + 0.05) / (low + 0.05)
 
 
 def _theme_tokens(css, theme):
     tokens = {}
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
     for block in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
         selectors = [s.strip() for s in block.group(1).split(",")]
-        if f".{theme}" not in selectors:
+        if f".{theme}" not in selectors and ":root" not in selectors:
             continue
         for name, value in re.findall(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", block.group(2)):
             tokens[name] = value.strip()
@@ -607,18 +632,37 @@ def _check_layout():
 
 def cmd_check():
     ok = True
-    css_files = sorted((SITE / "theme" / "css").glob("variables.css"))
-    css = "\n".join(p.read_text(encoding="utf-8") for p in css_files)
-    ok &= _report("contrast", contrast_problems(css))
+    palette = (SITE / "assets" / "palette.css").read_text(encoding="utf-8")
+    variables = (SITE / "theme" / "css" / "variables.css").read_text(encoding="utf-8")
+    ok &= _report("contrast", contrast_problems(palette + "\n" + variables))
     knack = SITE / "theme" / "knack.css"
     ok &= _report("table css", css_table_problems(knack.read_text(encoding="utf-8")))
     if BUILD.is_dir():
+        ok &= _report("output", output_problems(BUILD, SITE / "_redirects"))
         ok &= _report("html", html_problems(BUILD))
         ok &= _check_layout()
     else:
         print(f"no build at {BUILD}; run build first", file=sys.stderr)
         ok = False
     return ok
+
+
+def output_problems(build_dir, redirects):
+    """Check the two entry points and the shipped legacy redirects."""
+    problems = []
+    for name in ("index.html", "404.html", "docs/index.html"):
+        if not (build_dir / name).is_file():
+            problems.append(f"missing {name}")
+    emitted = build_dir / "_redirects"
+    if not emitted.is_file() or emitted.read_bytes() != redirects.read_bytes():
+        problems.append("missing or stale _redirects")
+    for line in redirects.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        rule = re.fullmatch(r"/[^/\s]+/? (/docs/[a-z0-9-]+\.html) 301", line)
+        if not rule or not (build_dir / rule[1].removeprefix("/")).is_file():
+            problems.append(f"invalid legacy redirect: {line}")
+    return problems
 
 
 def clean_environment(env):
@@ -633,9 +677,12 @@ def cmd_build():
     if BUILD.exists():
         shutil.rmtree(BUILD)
     env = clean_environment(os.environ)
-    result = subprocess.run([str(mdbook), "build", str(SITE)], env=env)
+    result = subprocess.run([str(mdbook), "build", str(SITE)], env=env, check=False)
     if result.returncode != 0:
         return False
+    shutil.copytree(SITE / "assets", BUILD / "assets")
+    for name in ("index.html", "404.html", "_redirects"):
+        shutil.copyfile(SITE / name, BUILD / name)
     return cmd_check()
 
 

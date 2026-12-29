@@ -1,0 +1,174 @@
+const docsSidebar = document.getElementById('mdbook-sidebar');
+const docsSidebarButton = document.getElementById('mdbook-sidebar-toggle');
+const docsSidebarCheckbox = document.getElementById('mdbook-sidebar-toggle-anchor');
+const sidebarOverlay = window.matchMedia('(max-width: 959px)');
+
+function toggleSidebar() {
+    docsSidebarCheckbox.click();
+    docsSidebar.inert = !docsSidebarCheckbox.checked;
+}
+
+docsSidebarButton.addEventListener('click', () => {
+    toggleSidebar();
+    if (docsSidebarCheckbox.checked) {
+        const first = docsSidebar.querySelector('[aria-current="page"]') || docsSidebar.querySelector('a[href]');
+        first?.focus();
+    }
+});
+
+docsSidebar.addEventListener('focusout', event => {
+    const next = event.relatedTarget;
+    if (sidebarOverlay.matches && docsSidebarCheckbox.checked && next !== docsSidebarButton && !docsSidebar.contains(next)) {
+        toggleSidebar();
+    }
+});
+
+document.addEventListener('keydown', event => {
+    const controlsSidebar = sidebarOverlay.matches || docsSidebar.contains(event.target);
+    if (event.key === 'Escape' && docsSidebarCheckbox.checked && controlsSidebar) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleSidebar();
+        docsSidebarButton.focus();
+    }
+}, true);
+
+const docsSearch = document.getElementById('mdbook-searchbar');
+if (docsSearch) {
+    // mdBook lazily loads the search index when it opens the search panel.
+    const panel = document.getElementById('mdbook-search-wrapper');
+    docsSearch.addEventListener('focus', () => {
+        if (panel.classList.contains('hidden')) {
+            const scrollTop = window.scrollY;
+            document.getElementById('mdbook-search-toggle').click();
+            window.scrollTo({ top: scrollTop, behavior: 'instant' });
+        }
+    });
+}
+
+const currentPage = docsSidebar.querySelector('[aria-current="page"]');
+if (currentPage) {
+    const crumbs = document.getElementById('breadcrumbs');
+    const trail = [];
+    let item = currentPage.closest('.chapter-item');
+    while (item) {
+        trail.unshift(item.querySelector(':scope > .chapter-link-wrapper > a[href]'));
+        item = item.parentElement.closest('.chapter-item');
+    }
+    const list = document.createElement('ol');
+    const docs = document.createElement('a');
+    docs.href = '/docs/';
+    docs.textContent = 'Docs';
+    if (currentPage.pathname !== '/docs/index.html') trail.unshift(docs);
+    for (const link of trail) {
+        const crumb = document.createElement('li');
+        const label = link === currentPage ? document.createElement('span') : document.createElement('a');
+        label.textContent = link.textContent.trim();
+        if (link === currentPage) label.setAttribute('aria-current', 'page');
+        else label.href = link.href;
+        crumb.append(label);
+        list.append(crumb);
+    }
+    if (list.children.length > 1) {
+        crumbs.append(list);
+        crumbs.hidden = false;
+    }
+}
+
+function addPageContents(main) {
+    const title = main.querySelector('h1');
+    const headings = [...main.querySelectorAll('h2[id], h3[id]')];
+    if (!title || !headings.length) return;
+
+    const toc = document.createElement('details');
+    toc.className = 'page-contents';
+    const summary = document.createElement('summary');
+    summary.textContent = 'On this page';
+    const label = document.createElement('div');
+    label.className = 'page-contents-label';
+    label.textContent = summary.textContent;
+    const nav = document.createElement('nav');
+    nav.setAttribute('aria-label', summary.textContent);
+    const list = document.createElement('ul');
+    const links = headings.map(heading => {
+        const item = document.createElement('li');
+        item.className = heading.tagName.toLowerCase();
+        const link = document.createElement('a');
+        link.href = '#' + encodeURIComponent(heading.id);
+        link.textContent = heading.textContent.trim();
+        item.append(link);
+        list.append(item);
+        return link;
+    });
+    nav.append(list);
+    toc.append(summary, label, nav);
+
+    const body = document.createElement('div');
+    body.className = 'article-body';
+    for (const node of [...main.childNodes]) {
+        if (node !== title) body.append(node);
+    }
+    main.append(toc, body);
+    main.classList.add('has-page-contents');
+
+    const wide = window.matchMedia('(min-width: 1100px)');
+    const setOpen = () => { toc.open = wide.matches; };
+    wide.addEventListener('change', setOpen);
+    setOpen();
+
+    let pending = false;
+    let active;
+    const update = () => {
+        pending = false;
+        const threshold = document.getElementById('mdbook-menu-bar').offsetHeight + 44;
+        let index = headings.findLastIndex(heading => heading.getBoundingClientRect().top <= threshold);
+        if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2 && window.scrollY > 0) {
+            const hashIndex = headings.findIndex(heading => '#' + encodeURIComponent(heading.id) === location.hash);
+            index = hashIndex >= 0 && headings[hashIndex].getBoundingClientRect().top >= threshold
+                ? hashIndex : headings.length - 1;
+        }
+        const next = links[index];
+        if (next === active) return;
+        active?.removeAttribute('aria-current');
+        next?.setAttribute('aria-current', 'location');
+        active = next;
+    };
+    const queueUpdate = () => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(update);
+    };
+    window.addEventListener('scroll', queueUpdate, { passive: true });
+    window.addEventListener('resize', queueUpdate);
+    window.addEventListener('hashchange', queueUpdate);
+    update();
+}
+
+const article = document.getElementById('main');
+addPageContents(article);
+
+for (const code of article.querySelectorAll('pre > code')) {
+    const pre = code.parentElement;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'copy-code';
+    button.setAttribute('aria-label', 'Copy code');
+    button.textContent = 'Copy';
+    const status = document.createElement('span');
+    status.className = 'copy-status';
+    status.setAttribute('role', 'status');
+    const frame = document.createElement('div');
+    frame.className = 'code-frame';
+    pre.before(frame);
+    frame.append(pre, button, status);
+    button.addEventListener('click', async () => {
+        const text = code.textContent;
+        // A prefixed transcript marks its command lines with "$ ".
+        try {
+            await navigator.clipboard.writeText(text.replace(/^\$ /gm, ''));
+            status.textContent = 'Copied';
+        } catch {
+            status.textContent = 'Could not copy';
+        }
+    });
+}

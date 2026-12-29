@@ -10,7 +10,7 @@ language = "en"
 src = "../target/docs-stage"
 
 [build]
-build-dir = "../target/docs-site"
+build-dir = "../target/docs-site/docs"
 create-missing = false
 
 [output.html]
@@ -19,6 +19,16 @@ preferred-dark-theme = "coal"
 git-repository-url = "https://github.com/doyled-it/knacksack"
 additional-css = ["theme/knack.css"]
 no-section-label = true
+site-url = "/docs/"
+sidebar-header-nav = false
+additional-js = ["theme/docs.js"]
+
+[output.html.fold]
+enable = true
+level = 0
+
+[output.html.playground]
+copyable = false
 
 [output.html.search]
 enable = true
