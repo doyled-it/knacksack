@@ -237,12 +237,6 @@ fn launch_warnings(part: &executable::ExecPart) -> Vec<capabilities::Capability>
         let Some(fields) = fields else {
             continue;
         };
-        if part.kind == PartKind::Hook
-            && let Some(handler) = fields.get("type").and_then(Value::as_str)
-            && unknown_hook_type(handler)
-        {
-            continue;
-        }
         let args: Vec<_> = fields
             .get("args")
             .and_then(Value::as_array)
@@ -374,7 +368,7 @@ fn hook_action(hook: &JsonObject) -> String {
     action
 }
 
-fn unknown_hook_type(handler: &str) -> bool {
+pub(crate) fn unknown_hook_type(handler: &str) -> bool {
     !matches!(
         handler,
         "command" | "http" | "prompt" | "agent" | "mcp_tool"

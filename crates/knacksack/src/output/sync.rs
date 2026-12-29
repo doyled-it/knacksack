@@ -1229,7 +1229,7 @@ mod prompt_tests {
     }
 
     #[test]
-    fn unknown_handlers_warn_by_default_in_bold_yellow() {
+    fn unknown_handlers_without_definitions_use_a_plain_description() {
         let part = Needed::fixture(
             "demo",
             None,
@@ -1239,11 +1239,11 @@ mod prompt_tests {
             "hook type not a command: unknown_handler",
             crate::sync::trust::Case::New,
         );
-        let warning = "a handler type ks does not know, so it cannot say what this does";
+        let description = "Unknown hook type `unknown_handler`.";
         for theme in [Theme::plain(80), Theme::coloured(80)] {
             let text = transcript(std::slice::from_ref(&part), false, &theme);
             assert!(
-                text.contains(&*theme.paint(Theme::strong(), warning)),
+                text.lines().any(|line| line.trim() == description),
                 "{text}"
             );
         }

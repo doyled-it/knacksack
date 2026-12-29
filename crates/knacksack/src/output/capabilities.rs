@@ -618,11 +618,7 @@ pub fn handler(handler_type: &str, agent: Agent) -> Option<Capability> {
             "asks a model about what the event sees, and acts on its answer",
             &[AskModel],
         ),
-        ("command" | "prompt" | "agent", _) => return None,
-        _ => describe(
-            "a handler type ks does not know, so it cannot say what this does",
-            &[Unknown],
-        ),
+        _ => return None,
     };
     Some(description.capability(Some(agent)))
 }
