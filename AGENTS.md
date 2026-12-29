@@ -188,6 +188,7 @@ cargo test --workspace --locked
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
 - In executable reviews and local queries, identify unknown hook types and display any authored command as a definition field.
 - Include the redacted, bounded Git error message in the cause of a failed ignored-file scan.
+- In doctor, use `marketplace_folder_missing` for an absent locked marketplace folder and `marketplace_folder_unreadable` for other folder access failures. Use `lock_unreadable` for failures reading or parsing the lock.
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.
 - `ks lock` prefers the existing lock and atomically replaces it only when resolution changes it. Keep the satisfying-lock path offline and refresh path checksums on it. Resolve without the command lock when the state directory is unavailable. With `--locked`, report a stale lock with exit 4 and leave it unwritten. Show warnings and notes even with `--quiet`. See [dependency resolution](docs/resolution.md).
 - `ks self update --check` reports update availability without downloading assets or writing to the install directory. Cargo and Homebrew installs report their package manager upgrade command.

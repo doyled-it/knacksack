@@ -549,6 +549,43 @@ fn missing_folder_fails_lock_and_sync_and_drift_uses_exit_four() {
 }
 
 #[test]
+fn doctor_reports_a_missing_marketplace_folder_separately_from_a_bad_lock() {
+    let fixture = Fixture::new();
+    fixture.ks().arg("lock").assert().success();
+    fs::rename(
+        fixture.root().join("skills"),
+        fixture.root().join("elsewhere"),
+    )
+    .unwrap();
+    let output = fixture
+        .ks()
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .code(1);
+    let json: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let findings = json["findings"].as_array().unwrap();
+    let missing = findings
+        .iter()
+        .find(|finding| finding["id"] == "marketplace_folder_missing")
+        .unwrap_or_else(|| panic!("{json}"));
+    assert_eq!(missing["headline"], "marketplace folder is missing");
+    assert!(missing["causes"][0].as_str().unwrap().contains("../skills"));
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding["id"] != "lock_unreadable")
+    );
+
+    fixture.write("project/ks.lock", "malformed lock");
+    fixture
+        .ks()
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .code(1)
+        .stdout(contains(r#""id":"lock_unreadable""#));
+}
+
+#[test]
 fn project_check_warns_about_absolute_paths_and_global_lock_requires_one() {
     let fixture = Fixture::new();
     let folder = fixture.root().join("skills").canonicalize().unwrap();

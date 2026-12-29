@@ -116,6 +116,11 @@ JSON `status` is `ok` or `problems`. Each finding has an `id`, `severity`
 (`problem`, `warning`, or `note`), `agent`, `scope`, `headline`, `causes`,
 and `fix`. `agent` and `scope` are null when the finding does not identify a
 specific agent or scope. `causes` and `fix` are arrays.
+The ID `marketplace_folder_missing` identifies a locked folder marketplace
+whose directory is absent. `marketplace_folder_unreadable` identifies other
+folder access failures. `lock_unreadable` identifies a lock that doctor could
+not read or parse.
+
 Notes with the ID `skipped_python_bytecode` also include `package` (the package
 name) and `folder` (the cache folder path relative to the plugin root).
 

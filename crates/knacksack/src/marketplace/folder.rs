@@ -24,38 +24,61 @@ pub(crate) struct FolderManifest {
 }
 
 pub(crate) fn directory(base: &Path, declared: &str) -> Result<PathBuf, Diagnostic> {
-    let error = |cause: String| {
-        Diagnostic::new("cannot read the marketplace folder", ExitCode::Failure)
+    read_directory(base, declared).map_err(Diagnostic::from)
+}
+
+pub(crate) struct DirectoryError {
+    pub(crate) missing: bool,
+    diagnostic: Diagnostic,
+}
+
+impl From<DirectoryError> for Diagnostic {
+    fn from(error: DirectoryError) -> Self {
+        error.diagnostic
+    }
+}
+
+fn read_directory(base: &Path, declared: &str) -> Result<PathBuf, DirectoryError> {
+    let error = |missing, cause: String| DirectoryError {
+        missing,
+        diagnostic: Diagnostic::new("cannot read the marketplace folder", ExitCode::Failure)
             .cause(cause)
-            .help("check it out there or remove the marketplace from ks.toml")
+            .help("check it out there or remove the marketplace from ks.toml"),
     };
     let path = Path::new(declared);
     let manifest = base.join("ks.toml");
     let location = || format!("{declared}, declared in {}", manifest.display());
     if absolute_marketplace_path(declared) && !path.is_absolute() {
-        return Err(error(format!(
-            "the marketplace folder path {} is not absolute on this system",
-            location()
-        )));
+        return Err(error(
+            false,
+            format!(
+                "the marketplace folder path {} is not absolute on this system",
+                location()
+            ),
+        ));
     }
     let directory = base.join(path).canonicalize().map_err(|reason| {
-        error(if reason.kind() == io::ErrorKind::NotFound {
-            format!(
-                "the marketplace folder {declared} does not exist, declared in {}",
-                manifest.display()
-            )
-        } else {
-            format!(
-                "cannot open the marketplace folder {}: {reason}",
-                location()
-            )
-        })
+        let missing = reason.kind() == io::ErrorKind::NotFound;
+        error(
+            missing,
+            if missing {
+                format!(
+                    "the marketplace folder {declared} does not exist, declared in {}",
+                    manifest.display()
+                )
+            } else {
+                format!(
+                    "cannot open the marketplace folder {}: {reason}",
+                    location()
+                )
+            },
+        )
     })?;
     if !directory.is_dir() {
-        return Err(error(format!(
-            "the marketplace folder {} must be a directory",
-            location()
-        )));
+        return Err(error(
+            false,
+            format!("the marketplace folder {} must be a directory", location()),
+        ));
     }
     Ok(directory)
 }
@@ -70,9 +93,9 @@ pub(crate) fn locked_record<'a>(
     })
 }
 
-pub(crate) fn check_locked_directories(base: &Path, lock: &Lock) -> Result<(), Diagnostic> {
+pub(crate) fn check_locked_directories(base: &Path, lock: &Lock) -> Result<(), DirectoryError> {
     for record in &lock.path_marketplaces {
-        directory(base, &record.path)?;
+        read_directory(base, &record.path)?;
     }
     Ok(())
 }
