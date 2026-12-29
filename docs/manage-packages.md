@@ -41,7 +41,7 @@ Press `y` to install, or press Enter or `n` to decline. When offered, press `c` 
 
 An exclusion applies to every agent. Leaving out a loader hook event excludes every hook for that event. Leaving out a frontmatter hook removes its whole skill, command or agent definition. A frontmatter hook without a skippable container stays with its package. You can choose exclusions only for direct dependencies. To exclude part of a transitive dependency, add it directly with `ks add <package> --without <part>`. The exclusions remain in the dependency's `without` list in `ks.toml` on later updates. Declining exits 1 and leaves the manifest, lock, approvals and agent settings unchanged.
 
-Every sentence about powers starts with "The publisher says" because a declaration is a claim, and nothing checks it yet. A part whose publisher declared nothing reads as able to do anything. Treat it that way.
+Every sentence about powers starts with "The publisher says" because a declaration is a claim. The review says separately whether this computer can hold the part to it. A part whose publisher declared nothing reads as able to do anything. Treat it that way.
 
 Without a terminal the command refuses instead of asking:
 
@@ -53,7 +53,7 @@ error: hooky's hook and MCP server need confirmation on this machine
 
 Add `--trust` to accept every listed part without a prompt, for example in a script. `--trust` never skips a part.
 
-A declared power is a statement from the publisher. `ks` shows it, records it, and on macOS and Linux runs the part inside a sandbox built from it. The review says for each part whether this computer can hold it to the declaration. Parts the agent runs itself, such as HTTP hooks and remote MCP servers, and every part on Windows, run without those limits. `ks why` and `ks info` word it the same way. See [how knacksack sandboxes plugin commands](sandbox.md) for what each platform enforces.
+A declared power is a statement from the publisher. `ks` shows it and records it, and on macOS and Linux it wraps the commands it can in a sandbox built from it. Some parts still run without those limits, for example parts the agent runs itself, parts with no declaration, every part on Windows, and Linux without Landlock. `ks why` and `ks info` word it the same way. See [how knacksack sandboxes plugin commands](sandbox.md) for what each platform enforces.
 
 ### When an update asks again
 
