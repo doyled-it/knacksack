@@ -9,7 +9,7 @@ Both `ks` and `knacksack` run the same commands.
 
 <a id="global-options"></a>
 
-### Global options
+## Global options
 
 `-g`, `--global`
 : Use the global manifest, lock and installation. Defaults to project scope.
@@ -41,7 +41,7 @@ Both `ks` and `knacksack` run the same commands.
 - **JSON failure.** Stdout gets `{"status":"error","error":{...}}` and stderr gets the readable message.
 - See [sandbox enforcement and recovery](sandbox.md).
 
-### Scope and streams
+## Scope and streams
 
 - A project has a `ks.toml` with `[dependencies]`, or a `ks.lock` beside its manifest.
 - The search starts in the current folder and stops at the first Git repository root or your home folder.
@@ -49,7 +49,7 @@ Both `ks` and `knacksack` run the same commands.
 - The global scope uses the knacksack config folder. Override it with [`KNACKSACK_CONFIG_DIR`](environment.md).
 - Data goes to stdout and messages go to stderr.
 
-### Progress
+## Progress
 
 - `lock`, `update`, `remove`, `add` and `sync` show progress on terminal stderr.
 - `--quiet`, `--json` and redirecting stderr hide progress.
@@ -513,7 +513,7 @@ $ ks info <package> [options]
 `--local`
 : Look up the package in the lock and read its verified tree. Defaults to registry lookup.
 
-**Registry lookup**
+### Registry lookup
 
 - Requires a configured registry, like [`ks search`](#ks-search).
 - Shows seven commit characters, registered executable parts and their publisher-declared powers.
@@ -522,7 +522,7 @@ $ ks info <package> [options]
 - Those modes also show IDs from undeclared flags.
 - Look up a delisted package by full `owner/name` to see `[delisted]`.
 
-**Local lookup**
+### Local lookup
 
 - Works offline without changing the package or cache.
 - Prints the review to stdout without prompting.
@@ -537,7 +537,7 @@ $ ks info <package> [options]
 - **Tree verification fails.** Lists recorded approvals and suggests `ks sync` to refresh the tree.
 - **With no approvals.** Reports that no executable parts can be listed.
 
-**Local JSON output**
+### Local JSON output
 
 `package.executables` contains one object per part.
 
@@ -619,7 +619,7 @@ $ ks check [options]
 - Installation copies the whole tree, so this includes a root file outside the declared components.
 - Replace the symlink with a regular file.
 
-**Code findings**
+### Code findings
 
 - Text shows one advisory note per package folder when its targeted agents load executable parts.
 - It uses the trust-review layout, ordered by file, line and name within each topic.
@@ -639,14 +639,14 @@ $ ks check [options]
 | `code` | [Local info format](#ks-info). |
 | `sandbox` | [Sandbox status](sandbox.md#reading-json). |
 
-**What check validates**
+### What check validates
 
 - Manifests.
 - Skill frontmatter.
 - Plugin metadata.
 - Declared powers.
 
-**Marketplace checks**
+### Marketplace checks
 
 - Local checks cover the individual components.
 - The checker also detects generated-file drift.
@@ -669,7 +669,7 @@ $ ks check [options]
 - Check warns about local marketplace dependencies and paths outside a package.
 - Release refuses local marketplace dependencies and paths outside a package.
 
-**Part checks**
+### Part checks
 
 - Missing declarations for runnable parts warn.
 - A powers table naming a missing or universally ignored part fails validation.
@@ -681,7 +681,7 @@ $ ks check [options]
 - Check warns about unmatched selectors.
 - Check warns when remaining skills, commands or agents refer to removed parts.
 
-**Lock comparisons**
+### Lock comparisons
 
 | Case | Result |
 | --- | --- |
@@ -696,7 +696,7 @@ $ ks check [options]
 - Check warns once per added or changed approval.
 - The warning names the part and identifies changes to code or definition, declared powers, or both.
 
-**Check results**
+### Check results
 
 | Output | Contents |
 | --- | --- |
@@ -776,24 +776,25 @@ $ ks release [options]
 
 ## ks publish
 
-Register a tagged package with the registry.
+Register a tagged package with the registry:
 
 ```console
 $ ks publish [options]
 ```
 
 `--tag <tag>`
-: Select the existing local tag for this package version.
+: Select an existing local tag. The default derives the tag from the package and version.
 
 `--dry-run`
-: Print the request and contact nothing. With `--json` the request is printed as JSON.
+: Print the request without contacting the registry. Add `--json` for JSON. The default submits the request.
 
 - Builds the request from the local tag and the package's GitHub origin.
-- Requires a configured registry. Before asking for or sending a token, verifies the registry's keys against your pinned roots.
+- Requires a configured registry.
+- Before asking for or sending a token, verifies the registry's keys against your pinned roots.
 
 ## ks yank
 
-Yank a published version.
+Yank a published version:
 
 ```console
 $ ks yank <package> <version> [options]
@@ -803,14 +804,15 @@ $ ks yank <package> <version> [options]
 : The published package and version to yank.
 
 `--reason <text>`
-: Say why the version is being yanked.
+: Give an optional reason for the yank. Omitted by default.
 
-- New resolutions skip the version. Projects that already locked it can install it with a warning.
+- New resolutions skip the version.
+- Projects that already locked it can install it with a warning.
 - A malware yank blocks installation.
 
 ## ks unyank
 
-Restore a version after an ordinary yank.
+Restore a version after an ordinary yank:
 
 ```console
 $ ks unyank <package> <version> [options]
@@ -821,65 +823,87 @@ $ ks unyank <package> <version> [options]
 
 ## ks marketplace build
 
-Generate marketplace catalogs from `ks.toml`.
+Generate marketplace catalogs from `ks.toml`:
 
 ```console
 $ ks marketplace build [options]
 ```
 
 `--check`
-: Compare the generated files with what the build would write, without writing. Use it in CI.
+: Compare on-disk files with generated output without writing. Use it in CI. The default writes the catalogs.
 
 - Preserves hand-written entry fields for plugins with the same name.
 
-See [authoring](authoring.md#build-the-marketplace-catalogs).
+- See [authoring](authoring.md#build-the-marketplace-catalogs).
 
 ## ks self update
 
-Update knacksack itself.
+Update knacksack itself:
 
 ```console
 $ ks self update [options]
 ```
 
 `--check`
-: Report whether an update is available, without downloading or installing.
+: Report whether an update is available without downloading or installing. The default attempts an update.
 
-- For a Cargo or Homebrew install, prints the package manager’s upgrade command and leaves the binary in place.
+- **For a Cargo or Homebrew install.** Prints the package manager’s upgrade command and leaves the binary in place.
 
 ## ks cache clean
 
-Delete cached package data and report the space freed.
+Delete cached package data and report the space freed:
 
 ```console
 $ ks cache clean [options]
 ```
 
 `--dry-run`
-: Report what would be removed and how much space it would free. Remove nothing.
+: Report what the clean would remove and how much space it would free. The default removes eligible entries.
 
-- Cleans recognized package trees, Git repositories, HTTPS marketplace manifests and registry downloads in the [cache folder](environment.md#cache).
-- Keeps the cache folder, its lock files and unrecognized entries. Prints a count of entries left and names them with `-v`. Skips symlinks.
-- Installed plugins keep working from the [state folder](environment.md#state) and agent folders. The clean command leaves those folders, the config folder, the manifest and lock unread and untouched.
-- A no-op sync stays offline. A command that needs missing data fetches it from the source, requiring the network and taking longer.
-- Resolves symlinks before checking the cache path. Refuses the filesystem root, your home or its ancestors, state, config, either agent folder, or paths that contain or sit inside those folders. If refused, unset `KNACKSACK_CACHE_DIR` or set it to a folder used only for the cache.
-- Skips repositories and marketplaces held by another command and staging folders an install is writing. Waits up to ten seconds for the package store, then keeps it. A warning counts what it kept.
-- A concurrent reader may fail with a Git or missing-file error as data is removed. Retry the reader to fetch the missing data, or retry the clean after the other command finishes.
-- If removal fails for an entry, for example due to permissions, removes the rest and exits 1.
+- Cleans these recognized entries in the [cache folder](environment.md#cache):
+  - Package trees.
+  - Git repositories.
+  - HTTPS marketplace manifests.
+  - Registry downloads.
+- Keeps the cache folder, its lock files and unrecognized entries.
+- Prints a count of entries left and names them with `-v`.
+- Skips symlinks.
+- Installed plugins keep working from the [state folder](environment.md#state) and agent folders.
+- The clean command leaves those folders, the config folder, the manifest and lock unread and untouched.
+- A no-op sync stays offline.
+- A command that needs missing data fetches it from the source, requiring the network and taking longer.
+- Resolves symlinks before checking the cache path.
+- Refuses these cache paths:
+  - The filesystem root.
+  - Your home or its ancestors.
+  - The state folder.
+  - The config folder.
+  - Either agent folder.
+  - Paths that contain or sit inside the protected folders.
+- **Refused cache path.** Unset `KNACKSACK_CACHE_DIR` or set it to a folder used only for the cache.
+- Skips repositories and marketplaces held by another command and staging folders an install is writing.
+- Waits up to ten seconds for the package store, then keeps it.
+- A warning counts what it kept.
+- A concurrent reader may fail with a Git or missing-file error as data is removed.
+- Retry the reader to fetch the missing data, or retry the clean after the other command finishes.
+- **Removal fails for an entry.** Removes the rest and exits 1.
+- Insufficient permissions can cause a removal failure.
 
 > [!WARNING]
-> The cache can hold the only copy of a locked package if its upstream repository was deleted or rewritten, or its marketplace manifest changed. Run `ks cache clean --dry-run` first.
+> A changed marketplace manifest or a deleted or rewritten upstream repository can leave the cache as your only copy.
+> Run `ks cache clean --dry-run` first.
 
-**Example**
+To report the space freed by a clean:
 
 ```console
 $ ks cache clean
 Freed 48.2 MiB from the cache in 214ms
 ```
 
-The size counts file bytes, excluding filesystem block overhead. With `-v`, a second line shows what was removed and from where.
+- The size counts file bytes, excluding filesystem block overhead.
+- With `-v`, a second line shows what was removed and from where.
 
-**Refused cache path**
+To see the refusal when your home is the cache path:
 
 ```console
 $ KNACKSACK_CACHE_DIR=$HOME ks cache clean
@@ -888,11 +912,24 @@ error: refusing to clean `/home/example` as the cache folder
   help: set KNACKSACK_CACHE_DIR to a folder only knacksack uses, or unset it
 ```
 
-`--json` reports `path`, `dry_run`, `freed_bytes`, `removed` (counts of `trees`, `repositories`, `marketplaces` and `registries`), `kept_in_use`, `left_unrecognised` and `skipped_links`.
+### JSON output
+
+| Field | Meaning |
+| --- | --- |
+| `path` | Cache path. |
+| `dry_run` | Whether this was a dry run. |
+| `freed_bytes` | Bytes freed, or the estimated bytes in a dry run. |
+| `removed.trees` | Package tree count. |
+| `removed.repositories` | Git repository count. |
+| `removed.marketplaces` | Marketplace count. |
+| `removed.registries` | Registry count. |
+| `kept_in_use` | Count of entries kept because they were in use. |
+| `left_unrecognised` | Count of unrecognized entries left in the cache. |
+| `skipped_links` | Count of symlinks skipped. |
 
 ## ks completions
 
-Print a completion script for a shell.
+Print a completion script for a shell:
 
 ```console
 $ ks completions <shell> [options]
@@ -901,8 +938,10 @@ $ ks completions <shell> [options]
 `<shell>`
 : One of `bash`, `elvish`, `fish`, `powershell` or `zsh`.
 
-- Prints only the script to stdout. Both binaries produce the same script, which completes both names.
-- `--json`, `--quiet` and `--verbose` have no effect. Hidden commands are excluded.
+- Prints only the script to stdout.
+- Both binaries produce the same script, which completes both names.
+- `--json`, `--quiet` and `--verbose` have no effect.
+- Hidden commands are excluded.
 - A missing or unknown shell is a usage error (exit 2).
 
-See [installing shell completions](install.md#shell-completions).
+- See [installing shell completions](install.md#shell-completions).
