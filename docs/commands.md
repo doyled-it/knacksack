@@ -107,64 +107,77 @@ Created ks.toml in /home/example/project
 
 ## ks add
 
-Add packages and install them.
+Add packages and install them:
 
 ```console
 $ ks add <spec>... [options]
 ```
 
 `<spec>`
-: A name or `name@<requirement>` with a [SemVer](https://semver.org/) requirement. For a bare registry name, records `owner/name`. Give a source if the name is ambiguous.
+: A name or `name@<requirement>` with a [SemVer](https://semver.org/) requirement.
 
-**Source and pin**
+- A bare registry name records `owner/name`.
+- **Ambiguous name.** Give an explicit source.
+
+### Source and pin
 
 `--git <url>`
-: Read the package from this Git repository.
+: Read from a Git repository. Omit to resolve from another source.
 
 `--subdir <directory>`
-: Read it from this folder inside the repository.
+: Read from a folder inside the repository. Defaults to the repository root.
 
 `--marketplace <alias>[=<url>]`
-: Use a declared or built-in marketplace for every package. With `alias=url`, declare its HTTPS or SSH Git repository and add all packages in one manifest edit.
+: Use a declared or built-in marketplace for every package.
 
 `--registry <owner/name>`
 : Select an exact registry package.
 
 `--path <directory>`
-: Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts.
+: Read from a folder inside the project. Use a relative path with `/` and no `..` components.
 
-`--rev <commit>`, `--branch <branch>`, `--tag <tag>`
-: Pin a Git source.
+`--rev <commit>`
+: Pin a Git source to a commit. Unset by default.
 
-**Install**
+`--branch <branch>`
+: Pin a Git source to a branch. Unset by default.
+
+`--tag <tag>`
+: Pin a Git source to a tag. Unset by default.
+
+### Installation
 
 `--without <part>`
-: Leave out a part. Repeatable. See [exclusion selectors](#excluding-parts).
+: Exclude a part. Repeatable. Defaults to no new exclusions.
 
 `--agent <agent>[,<agent>]`
 : Install for `claude`, `codex` or both. Defaults to all present agents.
 
 `--trust`
-: Accept the executable parts listed for confirmation, without a prompt.
+: Accept the executable parts listed for confirmation. By default, review them at a prompt.
 
 `--skip-registry-check`
-: Skip the online registry check and print one warning naming the unchecked packages.
+: Skip the online registry check and print one warning naming the unchecked packages. The check runs by default.
 
-- `--marketplace` lets several packages share a marketplace. `--without` and `--agent` apply to all of them.
-- Other source or pin options take one package, even with `--marketplace`. The error shows the command for the first package with your options.
-- If any package fails to resolve, `ks.toml` and `ks.lock` stay as they were.
-- Adding a package already declared keeps unspecified options. New `--without` and `--agent` values extend the existing lists.
-- Writes `ks.toml`, then `ks.lock`, then installs. If the manifest is missing, creates it in the current folder and reports the path. It never creates one in your home folder.
+- **Marketplace alias with a URL.** Declare the HTTPS or SSH Git repository and add all packages in one manifest edit.
+- **Shared marketplace.** Agent targets and exclusions apply to every package in the command.
+- Other source or pin options require one package, even with `--marketplace`.
+- **Too many packages for a source or pin option.** The error shows the first package with your options.
+- **Resolution fails.** The manifest and lock stay as they were.
+- **Already declared.** Keep unspecified options and append new exclusions and agent targets.
+- Writes the manifest first, then the lock, then installs.
+- **Missing manifest.** Create it in the current folder and report its path.
+- Refuses to create a manifest in your home folder.
+- Refuses a package-authoring manifest with `[package]` and no dependencies.
+- **No agent available.** Reports whether it wrote the manifest or lock.
+- **Agent becomes available.** Run scoped [`ks sync`](#ks-sync), with `-g` for global scope.
 
-> [!IMPORTANT]
+> [!WARNING]
 > A failed install keeps the new dependency in both files. Run [`ks sync`](#ks-sync) to retry.
-> If no agent is available, `ks` reports whether it wrote the manifest or lock. After an agent is available, run `ks sync` (or `ks sync -g` for the global scope).
 
-See [adding packages from a marketplace](manage-packages.md#add-a-package) for examples.
+- See [adding packages from a marketplace](manage-packages.md#add-a-package).
 
-<a id="excluding-parts"></a>
-
-**Exclusion selectors**
+### Excluding parts
 
 | Selector | Removes |
 | --- | --- |
@@ -177,7 +190,7 @@ See [adding packages from a marketplace](manage-packages.md#add-a-package) for e
 
 ## ks remove
 
-Remove direct dependencies and uninstall unused packages.
+Remove direct dependencies and uninstall unused packages:
 
 ```console
 $ ks remove <package>... [options]
@@ -187,52 +200,58 @@ $ ks remove <package>... [options]
 : One or more direct dependencies.
 
 `--agent <agent>[,<agent>]`
-: Limit this run to `claude`, `codex` or both.
+: Limit this run to `claude`, `codex` or both. Defaults to all eligible agents.
 
 `--trust`
-: Accept the listed executable parts of the packages that remain, without a prompt.
+: Accept the listed executable parts of the remaining packages. By default, review them at a prompt.
 
 `--skip-registry-check`
-: Skip the online registry check.
+: Skip the online registry check. The check runs by default.
 
-- Reports indirect dependencies with the packages that need them. A package another dependency needs stays installed.
-- Removing the last dependency writes an empty lock and removes knacksack's installations in that scope.
-- If no agent is available, reports which files it wrote and how to sync later.
-
-> [!IMPORTANT]
-> If a retained package cannot be fetched, `ks` saves the pruned manifest and lock and exits 1. Run `ks sync` when the source is reachable.
+- Reports indirect dependencies with the packages that need them.
+- A package another dependency needs stays installed.
+- **Last dependency removed.** Writes an empty lock and removes knacksack's installations in that scope.
+- **No agent available.** Reports which files it wrote and how to sync later.
+- **A retained package cannot be fetched.** `ks` saves the pruned manifest and lock and exits 1.
+- Run `ks sync` when the source is reachable.
 
 ## ks sync
 
-Make the installed set match the lock.
+Make the installed set match the lock:
 
 ```console
 $ ks sync [options]
 ```
 
 `--agent <agent>[,<agent>]`
-: Limit this run to `claude`, `codex` or both. The lock keeps each package's requested targets.
+: Limit this run to `claude`, `codex` or both. Defaults to all eligible agents. The lock keeps each package's requested targets.
 
 `--dry-run`
-: Resolve in memory and show planned steps by agent and scope. May use the network, without writing changes.
+: Preview steps by agent and scope. May resolve over the network without writing changes. The default applies changes.
 
 `--trust`
-: Accept the listed executable parts without a prompt.
+: Accept the listed executable parts without a prompt. By default, review them at a prompt.
 
 `--skip-registry-check`
-: Skip the online registry check and print one warning naming the unchecked packages.
+: Skip the online registry check and print one warning naming the unchecked packages. The check runs by default.
 
-- Resolves a missing or stale lock first. Use `ks sync --locked` in CI to prevent lock changes.
-- When nothing changed, prints `Audited <n> packages` without starting an agent or using the network.
-- An agent is present if its program is on `PATH`, its config folder exists, or `ks` installed something for it in this scope. Naming an absent agent with `--agent` is an error.
-- For parts that need confirmation, shows the source, what can run per agent and the powers the publisher declares. Use `-v` to see the module line that describes what loads into Claude Code. The default view shows the capability that says the module runs inside the agent.
-- Reviews and local queries show unknown hook types with any commands and arguments supplied by their definitions.
-
+- Resolves a missing or stale lock first.
+- Use `ks sync --locked` in CI to prevent lock changes.
+- **Nothing changed.** Prints `Audited <n> packages` without starting an agent or using the network.
+- An agent counts as present if any of these conditions apply:
+  - Its program is on `PATH`.
+  - Its config folder exists.
+  - `ks` installed a package for it in this scope.
+- Naming an absent agent with `--agent` is an error.
+- **Parts that need confirmation.** The review shows the source, per-agent capabilities and publisher-declared powers.
+- Use `-v` to see the module line that describes what loads into Claude Code.
+- The default view shows the capability that says the module runs inside the agent.
+- Reviews and local queries show unknown hook types with their supplied commands and arguments.
 - Local `ks why` and `ks info` use the same declaration wording.
 
-See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining and leaving out parts.
+- See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining and leaving out parts.
 
-**JSON output**
+### JSON output
 
 `packages[].approvals`
 : `kind`, `id`, `digest` and `powers` from the lock.
@@ -245,29 +264,31 @@ See [review controls](manage-packages.md#confirm-executable-parts) for accepting
 
 ## ks lock
 
-Resolve dependencies and write `ks.lock`.
+Resolve dependencies and write `ks.lock`:
 
 ```console
 $ ks lock [options]
 ```
 
 `--restore-cache`
-: Fetch only missing remote package trees at the commits and checksums in the existing lock.
+: Fetch only missing remote trees at the commits and checksums in the lock. The default is dependency resolution.
 
 `--skip-registry-check`
-: Skip the online registry check and print one warning naming the unchecked packages.
+: Skip the online registry check and print one warning naming the unchecked packages. The check runs by default.
 
-- Keeps a lock that satisfies the manifest. Replaces the file only when the result changes. See [dependency resolution](resolution.md).
-- With `--locked`, a stale lock is reported and left in place.
-- `--restore-cache` leaves the manifest, lock and installations unchanged. It checks registry safety before fetching registry packages unless you pass `--skip-registry-check`.
-- Use `--restore-cache -g` for the global lock. With `--restore-cache --json`, the result includes the `restored` count and `warnings` array.
-
-> [!TIP]
-> If the cache changes during resolution, wait for the other command to finish and run `ks lock` again.
+- Keeps a lock that satisfies the manifest.
+- Replaces the file only when the result changes.
+- See [dependency resolution](resolution.md).
+- **With `--locked`.** A stale lock is reported and left in place.
+- `--restore-cache` leaves the manifest, lock and installations unchanged.
+- It checks registry safety before fetching registry packages unless you pass `--skip-registry-check`.
+- Use `--restore-cache -g` for the global lock.
+- **With `--restore-cache --json`.** The result includes the `restored` count and `warnings` array.
+- **The cache changes during resolution.** Wait for the other command to finish and run `ks lock` again.
 
 ## ks update
 
-Update locked versions and install the result.
+Update locked versions and install the result:
 
 ```console
 $ ks update [<package>] [options]
@@ -277,24 +298,27 @@ $ ks update [<package>] [options]
 : Update this package only. Omit it to update every package that can move.
 
 `--dry-run`
-: Show the changes and the confirmations they need, without writing files or starting agents.
+: Show changes and required confirmations without writing files or starting agents. The default installs the result.
 
 `--trust`
-: Accept the listed executable parts without a prompt.
+: Accept the listed executable parts without a prompt. By default, review them at a prompt.
 
 `--agent <agent>[,<agent>]`
-: Limit this run to `claude`, `codex` or both.
+: Limit this run to `claude`, `codex` or both. Defaults to all eligible agents.
 
 `--skip-registry-check`
-: Skip the online registry check.
+: Skip the online registry check. The check runs by default.
 
-- Reports versions or short commits, packages added or removed, marketplace changes and executable part changes.
+- Reports updates by version or short commit.
+- Lists packages added and removed.
+- Lists marketplace changes.
+- Lists executable part changes.
 - A part whose definition or shared code changed needs a new confirmation.
-- If resolution or fetching fails, keeps the existing lock.
+- **Resolution or fetching fails.** Keeps the existing lock.
 
 <a id="when-approvals-carry-over"></a>
 
-**When updates need approval**
+### When updates need approval
 
 | Change | Approval |
 | --- | --- |
@@ -304,7 +328,7 @@ $ ks update [<package>] [options]
 | Hashed frontmatter, script or other shared package file | All executable parts. Look for “code shipped with this package changed”. |
 | Declared powers | That part. The preview shows powers gained or lost. |
 
-See [digest inputs](executable-parts.md).
+- See [digest inputs](executable-parts.md).
 
 ## ks outdated
 
