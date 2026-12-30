@@ -2,11 +2,11 @@
 
 # Skills, plugins, and marketplaces
 
-![A marketplace lists plugins. Plugins group skills and can depend on other plugins.](diagrams/package-types.svg)
+![A marketplace lists three plugins. Workflow chains its skills and depends on Review.](diagrams/package-types.svg)
 
 1. The **marketplace** lists Workflow, Review, and Notes. Each listing can point to a folder in the marketplace or a separate repository.
-2. The **Workflow** skills hand off from brainstorm to plan to build to finish. Its optional command hooks and local MCP server need `ks` approval.
-3. The **Review** plugin contains one skill. Workflow depends on Review, which people can also install on its own.
+2. In **Workflow**, an entry skill starts the chain from brainstorm to plan to build to finish. Its optional command hooks and local MCP server need `ks` approval.
+3. **Review** and **Notes** each contain one skill. Workflow depends on Review, which people can also install on its own.
 
 - A plugin can also bundle commands, agent definitions, and monitors.
 - A skill is a folder with `SKILL.md`, which the agent loads when relevant. The agent can invoke scripts bundled with the skill.
@@ -31,11 +31,12 @@ The last command adds `tools` from the marketplace. `ks.toml` keeps the name `te
 
 ## How to split your work
 
-- **Skill.** Give each skill one job and explain when to use it in the description. Agents list available skills and read the instructions when they select one, keeping the initial context small.
+- **Skill.** Give each skill one job, a clear name, and a description of when to use it. Agents read the full instructions only when they select a skill.
 - **Handoff.** Write a skill for each decision point and name the next skill at the handoff.
-- **Plugin.** Group skills that people install together because they serve the same purpose and change together.
-- **Sequence.** Use an entry skill to name the chain inside one plugin. [Superpowers](https://github.com/obra/superpowers) uses separate skills for brainstorming, planning, execution, and finishing.
-- **Executable parts.** Put hooks and MCP servers in the plugin that needs them. Instruction-only plugins install without `ks` trust review.
+- **Plugin.** Group skills that share a purpose and change together.
+- **Sequence.** Use an entry skill to pick the first skill, and let each skill name the next. [Superpowers](https://github.com/obra/superpowers) hands off from brainstorming to planning, execution, and finishing.
+- **Executable parts.** Put hooks and MCP servers in the plugin that needs them.
+- **Trust review.** Plugins with no hooks, servers, or other reviewed parts install without `ks` trust review. Skill shell commands [fall outside review](#what-knacksack-reviews).
 - **Marketplace.** Use one catalog per publisher or team to list multiple plugins.
 
 | Signal | Do this |
@@ -48,11 +49,15 @@ The last command adds `tools` from the marketplace. `ks.toml` keeps the name `te
 
 - Avoid a separate plugin for every skill people always use together.
 - Avoid one large plugin full of unrelated skills.
+
+To declare what a plugin depends on:
+
 - `ks` installs [dependencies declared in any of these places](resolution.md#transitive-requirements).
   - The plugin's [`ks.toml`](manifest.md#dependencies).
   - Either agent's `plugin.json` in the location listed above.
   - The plugin's marketplace entry.
-- Claude Code resolves plugin dependencies on native installs, subject to marketplace rules. When installing from a local marketplace in Codex, install each required plugin separately.
+- Claude Code resolves dependencies on native installs, subject to marketplace rules. It ignores `ks.toml`.
+- When installing from a local marketplace in Codex, install each required plugin separately.
 
 ## How the agents differ
 
