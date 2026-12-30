@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 544" role="img" aria-labelledby="package-types-title package-types-desc">
+  <title id="package-types-title">Skills, plugins and marketplaces</title>
+  <desc id="package-types-desc">A marketplace lists plugin sources. Plugins bundle skills and other components. The agents differ in which plugin parts they load and which hooks can run.</desc>
+  <rect class="diagram-paper" width="360" height="544" rx="12" fill="#f3f4ee"/>
+  <g font-family="system-ui, sans-serif" font-size="13">
+    <rect class="diagram-panel" x="12" y="12" width="336" height="91" rx="8" fill="#eaede1" stroke="#828570"/>
+    <g class="diagram-text" fill="#272819">
+      <text x="26" y="34" font-size="16" font-weight="700">Marketplace</text>
+      <text x="26" y="53">Catalog of plugins and where to fetch them</text>
+      <text class="diagram-mono" x="26" y="74" font-family="monospace">.claude-plugin/marketplace.json</text>
+      <text class="diagram-mono" x="26" y="91" font-family="monospace">.agents/plugins/marketplace.json</text>
+    </g>
+    <path class="diagram-line" d="M34 103v23m-4-5 4 5 4-5" fill="none" stroke="#515b1e" stroke-width="1.5"/>
+    <text class="diagram-muted" x="47" y="120" fill="#575b47">lists plugin sources</text>
+    <rect class="diagram-panel" x="12" y="130" width="336" height="402" rx="8" fill="#eaede1" stroke="#828570"/>
+    <g class="diagram-text" fill="#272819">
+      <text x="26" y="152" font-size="16" font-weight="700">Plugin</text>
+      <text class="diagram-mono" x="26" y="172" font-family="monospace">.claude-plugin/plugin.json</text>
+      <text x="26" y="188" font-size="12">Optional for Claude Code</text>
+      <text class="diagram-mono" x="26" y="207" font-family="monospace">.codex-plugin/plugin.json</text>
+      <text x="26" y="223" font-size="12">Codex compatibility manifest</text>
+    </g>
+    <rect class="diagram-card" x="24" y="236" width="312" height="60" rx="4" fill="#f3f4ee" stroke="#828570"/>
+    <rect class="diagram-accent" x="24" y="304" width="312" height="91" rx="4" fill="#dce3bf" stroke="#515b1e"/>
+    <rect class="diagram-card" x="24" y="403" width="312" height="117" rx="4" fill="#f3f4ee" stroke="#828570"/>
+    <g class="diagram-text" fill="#272819">
+      <text x="35" y="255" font-weight="700">Skill</text>
+      <text class="diagram-mono" x="72" y="255" font-family="monospace">SKILL.md</text>
+      <text x="35" y="272">Instructions the agent loads when relevant</text>
+      <text x="35" y="288" font-size="12">Claude Code skills can run shell commands on load</text>
+      <text x="35" y="323" font-weight="700">Can run code</text>
+      <text x="35" y="341">Command hooks, local MCP and LSP, monitors</text>
+      <text x="35" y="358">Modules and command settings</text>
+      <text x="35" y="375" font-size="12">Claude Code runs skill and command frontmatter hooks</text>
+      <text x="35" y="389" font-size="12">and ignores hooks in plugin agent files</text>
+      <text x="35" y="422" font-weight="700">Installing for Codex</text>
+      <text x="35" y="440">Codex turns commands into skills</text>
+      <text x="35" y="457">Codex ignores agents/ and project-scope MCP</text>
+      <text x="35" y="474">It skips LSP servers, monitors and modules</text>
+      <text x="35" y="491">It also skips command settings and hooks in</text>
+      <text x="35" y="508">skill and command frontmatter</text>
+    </g>
+  </g>
+</svg>
