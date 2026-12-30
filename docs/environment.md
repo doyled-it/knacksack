@@ -87,7 +87,7 @@ Registry commands read `registry.toml` from the [config folder](#config).
 To remove group write permission before configuring:
 
 ```console
-$ chmod g-w ./config
+$ chmod g-w ~/.config/knacksack
 ```
 
 | Key | Default | Meaning |
@@ -126,7 +126,7 @@ Settings resolve from environment, file, then built-ins.
 | --- | --- |
 | File settings and environment roots | File sign-in settings still apply to the file's URL. |
 | Environment changes the URL | Drop file sign-in settings. |
-| Built-in URL | Built-in sign-in defaults apply if no override supplies a value. |
+| Built-in URL | Built-in sign-in defaults apply only to this URL, unless overridden. |
 | Other URL with Actions sign-in | Set an audience before signing in. |
 | Empty environment sign-in values | Inherit applicable file or built-in values. |
 
