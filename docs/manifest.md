@@ -68,7 +68,7 @@ path = "skills/example-skill"
 | `branch` | string | Omitted | Pin a Git source to a branch. |
 | `tag` | string | Omitted | Pin a Git source to a tag. |
 | `without` | array of strings | Empty | Exclude parts using [part selectors](commands.md#excluding-parts). |
-| `agents` | array of strings | Use manifest targets when set | Install for the listed agents only. |
+| `agents` | array of strings | Manifest `agents` if set, otherwise all present agents | Install for the listed agents only. |
 
 - Dependency keys follow the [package naming rule](#package).
 - **Bare name or version-only entry.** Use [root-only short-name lookup](resolution.md#package-sources-and-names).
