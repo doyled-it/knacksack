@@ -2,6 +2,7 @@
 
 # Planned work
 
-Every command in `ks --help` works, and this version lists no command that is planned and not built yet.
+Every command in `ks --help` is implemented.
 
-Declared powers are enforced on macOS and Linux for the parts knacksack can wrap. See [how knacksack sandboxes plugin commands](sandbox.md) for what each platform enforces and the known gaps.
+- This version lists no planned commands.
+- See [which commands knacksack can wrap](sandbox.md) and [what macOS and Linux enforce](sandbox.md#what-each-platform-enforces).
