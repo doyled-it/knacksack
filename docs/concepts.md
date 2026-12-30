@@ -2,15 +2,17 @@
 
 # How knacksack works
 
-`ks.toml` declares requirements. Commit [`ks.lock`](lock.md), which records sources, versions, commits and file checksums for the full dependency graph, so others install the same bytes.
+`ks.toml` declares what your project needs. Commit [`ks.lock`](lock.md) so others install the same bytes.
 
-Source and folder identify a package across marketplaces. If two distinct sources share a name, resolution fails and names both. See [dependency resolution](resolution.md).
+- The lock covers the full dependency graph. See [what resolution records](resolution.md).
+- Two distinct sources named `example-tools` would fail to resolve. See [how sources and names are matched](resolution.md#package-sources-and-names).
 
 ## The agents are told what to load
 
-`ks` builds both agents' plugin folders from the same files. It registers a generated marketplace for Claude Code and uses the CLI for Codex. Ownership records limit edits to managed entries.
+`ks` builds both agents’ plugin folders from the same files.
 
-Tree checksums let `ks sync` reconcile the installed files against the lock offline.
+- Ownership records limit edits to managed entries.
+- Tree checksums let sync reconcile installed files against the lock offline.
 
 ![A project using knacksack](diagrams/project.svg)
 
@@ -22,7 +24,11 @@ Tree checksums let `ks sync` reconcile the installed files against the lock offl
 
 ## Code that runs needs your say-so
 
-When approval is needed, `ks` shows what each agent runs or loads and what the publisher declares. The lock records approvals. Updates ask again for definition, powers or runnable code changes. See [review and reapproval](manage-packages.md#confirm-executable-parts) and [sandbox eligibility on macOS and Linux](sandbox.md).
+The [lock records approvals](lock.md#approval-entries).
+
+- Updates ask again when executable definitions, declared powers, or runnable code change.
+- See [what the review shows and how to respond](manage-packages.md#confirm-executable-parts).
+- See [which commands the sandbox can wrap on macOS and Linux](sandbox.md).
 
 ## What `ks sync` does
 
@@ -44,4 +50,4 @@ When approval is needed, `ks` shows what each agent runs or loads and what the p
 | `ks update` | reads | rewrites | reconciles |
 | `ks sync` | reads | rewrites if it is missing or stale | reconciles |
 | `ks sync --locked` | reads | never writes | reconciles |
-| `ks list`, `ks tree`, `ks why` | reads | reads | untouched, no network |
+| `ks list`, `ks tree`, and `ks why` | reads | reads | untouched, no network |
