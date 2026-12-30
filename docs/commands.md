@@ -7,18 +7,16 @@ Both `ks` and `knacksack` run the same commands.
 - Use `ks <command> --help` for the options in your installed version.
 - See [planned commands](planned.md) and [environment variables and exit codes](environment.md).
 
-<a id="global-options"></a>
-
 ## Global options
 
 `-g`, `--global`
 : Use the global manifest, lock and installation. Defaults to project scope.
 
 `-q`, `--quiet`
-: Hide status messages. Warnings, notes and errors stay visible. Conflicts with `--verbose`. By default, status messages are visible.
+: Hide status messages while keeping warnings, notes and errors visible. Conflicts with `--verbose`.
 
 `-v`, `--verbose`
-: Show more detail. Repeat for more detail. Defaults to standard detail.
+: Show more detail than the default. Repeat for more detail.
 
 `--json`
 : Print one JSON document on stdout and omit status lines. The default is text output.
@@ -27,7 +25,7 @@ Both `ks` and `knacksack` run the same commands.
 : Exit 4 if the command would change `ks.lock`. By default, commands can change the lock.
 
 `--no-sandbox`
-: Build without wrappers on `add`, `adopt`, `remove`, `sync`, `update` or `doctor --fix`. By default, build wrappers where applicable.
+: Build without wrappers on `add`, `adopt`, `remove`, `sync`, `update` or `doctor --fix`. See [its effects and how to restore wrapping](sandbox.md).
 
 `--color <auto|always|never>`
 : Choose when to use colour. Defaults to `auto`.
@@ -39,22 +37,31 @@ Both `ks` and `knacksack` run the same commands.
 : Print the version.
 
 - **JSON failure.** Stdout gets `{"status":"error","error":{...}}` and stderr gets the readable message.
-- See [sandbox enforcement and recovery](sandbox.md).
 
 ## Scope and streams
 
 - A project has a `ks.toml` with `[dependencies]`, or a `ks.lock` beside its manifest.
 - The search starts in the current folder and stops at the first Git repository root or your home folder.
-- **Neither ancestor exists.** Search only the current folder.
+- **No Git root or home folder above you.** Search only the current folder.
 - The global scope uses the knacksack config folder. Override it with [`KNACKSACK_CONFIG_DIR`](environment.md).
 - Data goes to stdout and messages go to stderr.
+
+### Lock-only labels
+
+- In local info, `ks why`, `ks list` and `ks check --against`, definition paths appear only when the IDs carry them.
+- For example, `pyright-lsp` identifies a server without its loader path.
 
 ## Progress
 
 - `lock`, `update`, `remove`, `add` and `sync` show progress on terminal stderr.
 - `--quiet`, `--json` and redirecting stderr hide progress.
 - The line fits the terminal and shows the phase, agent or package, count and elapsed time when available.
-- `Applying claude (1 of 2)  1.1s` is an example.
+
+For example, while applying changes to the first of two agents:
+
+```console
+Applying claude (1 of 2)  1.1s
+```
 - Use `-v` for subprocess details.
 - The line clears before prompts and command output.
 - Ctrl-C leaves the last line visible.
@@ -86,6 +93,10 @@ $ ks init [options]
 | Parent project manifest within the search boundary | Refuses a second manifest that would hide the parent. |
 | `ks.lock` beside the missing manifest | Restore `ks.toml` or delete the lock to start again. |
 | Home folder or global config folder without `-g` | Refuses project initialization, including inside the global config folder. |
+
+### Init JSON output
+
+With `--json`, the result has these fields.
 
 | JSON field | Meaning |
 | --- | --- |
@@ -122,13 +133,13 @@ $ ks add <spec>... [options]
 ### Source and pin
 
 `--git <url>`
-: Read from a Git repository. Omit to resolve from another source.
+: Read from a Git repository.
 
 `--subdir <directory>`
 : Read from a folder inside the repository. Defaults to the repository root.
 
 `--marketplace <alias>[=<url>]`
-: Use a declared or built-in marketplace for every package.
+: Use a declared or built-in marketplace for every package. With `alias=url`, declare its HTTPS or SSH Git repository.
 
 `--registry <owner/name>`
 : Select an exact registry package.
@@ -148,7 +159,7 @@ $ ks add <spec>... [options]
 ### Installation
 
 `--without <part>`
-: Exclude a part. Repeatable. Defaults to no new exclusions.
+: Add a repeatable [exclusion selector](#excluding-parts). Omit to leave exclusions as they are.
 
 `--agent <agent>[,<agent>]`
 : Install for `claude`, `codex` or both. Defaults to all present agents.
@@ -159,10 +170,11 @@ $ ks add <spec>... [options]
 `--skip-registry-check`
 : Skip the online registry check and print one warning naming the unchecked packages. The check runs by default.
 
-- **Marketplace alias with a URL.** Declare the HTTPS or SSH Git repository and add all packages in one manifest edit.
+- **Marketplace alias with a URL.** Add the marketplace and all packages in one manifest edit.
 - **Shared marketplace.** Agent targets and exclusions apply to every package in the command.
 - Other source or pin options require one package, even with `--marketplace`.
-- **Too many packages for a source or pin option.** The error shows the first package with your options.
+- **Extra packages with a source or pin option.**
+  The error shows the command for the first package with your options.
 - **Resolution fails.** The manifest and lock stay as they were.
 - **Already declared.** Keep unspecified options and append new exclusions and agent targets.
 - Writes the manifest first, then the lock, then installs.
@@ -224,10 +236,10 @@ $ ks sync [options]
 ```
 
 `--agent <agent>[,<agent>]`
-: Limit this run to `claude`, `codex` or both. Defaults to all eligible agents. The lock keeps each package's requested targets.
+: Limit this run to `claude`, `codex` or both. Defaults to all eligible agents.
 
 `--dry-run`
-: Preview steps by agent and scope. May resolve over the network without writing changes. The default applies changes.
+: Resolve in memory and show planned steps by agent and scope, without writing changes. May use the network.
 
 `--trust`
 : Accept the listed executable parts without a prompt. By default, review them at a prompt.
@@ -236,6 +248,7 @@ $ ks sync [options]
 : Skip the online registry check and print one warning naming the unchecked packages. The check runs by default.
 
 - Resolves a missing or stale lock first.
+- The lock keeps each package's requested targets.
 - Use `ks sync --locked` in CI to prevent lock changes.
 - **Nothing changed.** Prints `Audited <n> packages` without starting an agent or using the network.
 - An agent counts as present if any of these conditions apply:
@@ -248,7 +261,6 @@ $ ks sync [options]
 - The default view shows the capability that says the module runs inside the agent.
 - Reviews and local queries show unknown hook types with their supplied commands and arguments.
 - Local `ks why` and `ks info` use the same declaration wording.
-
 - See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining and leaving out parts.
 
 ### JSON output
@@ -382,7 +394,6 @@ $ ks why <package> [options]
 - The `code` field uses the [local info format](#ks-info).
 - An external folder marketplace shows the declared and absolute paths on the `marketplace folder:` line.
 - JSON gives those paths as `marketplace_folder.declared` and `marketplace_folder.resolved`.
-
 - **Missing cached remote tree.** Run [`ks lock --restore-cache`](#ks-lock) in the same scope, then repeat the query shown by `ks why`.
 
 ## ks list
@@ -393,7 +404,9 @@ List locked packages and their installation status:
 $ ks list [options]
 ```
 
-| Status | Meaning for a present agent |
+- Shows recorded status for each present agent.
+
+| Status | Meaning |
 | --- | --- |
 | `installed` | Recorded as installed. |
 | `missing` | Missing installation. |
@@ -529,7 +542,7 @@ $ ks info <package> [options]
 | `path` | Definition file path, or null when only the lock is available. |
 | `agents` | Names of the targeted agents that can run the part. |
 | `ignored_reason` | Reason the targeted agents do not run the part, or null. |
-| `code` | Full code findings for a runnable part. Null for a lock-only entry or when no targeted agent loads the part, including a hook event that Codex does not load when Codex is the only target. |
+| `code` | Full findings for a runnable part. Null for lock-only entries. Also null if no targeted agent loads the part, including an unsupported hook when Codex is the only target. |
 
 | Code field | Meaning |
 | --- | --- |
@@ -544,10 +557,6 @@ $ ks info <package> [options]
 - `code.files` gives `read` paths, `skipped` pairs of `[path, reason]` and `package_limit_reached`.
 - `code.reader_version` identifies the findings format.
 - JSON includes every observation regardless of `-v`.
-
-- Lock-only labels show the definition file only when the ID carries its path.
-- This applies to local info, `ks why`, `ks list` and `ks check --against`.
-- For example, `pyright-lsp` identifies a server without its loader path.
 
 ## ks new
 
@@ -584,10 +593,10 @@ $ ks check [options]
 ```
 
 `--remote`
-: Check advertised marketplace tags and commit pins. Each Git probe has a 30-second limit. The default skips probes.
+: Also check advertised marketplace tags and commit pins. Each Git probe has a 30-second limit.
 
 `--against <ref>`
-: Compare `ks.lock` with the lock at a Git ref. Run from the folder holding `ks.lock`. Omitted by default.
+: Also compare `ks.lock` with the lock at a Git ref. Run from the folder holding `ks.lock`.
 
 - The status line counts warnings only.
 - A project check warns about machine-specific absolute marketplace paths.
@@ -807,10 +816,10 @@ $ ks marketplace build [options]
 ```
 
 `--check`
-: Compare on-disk files with generated output without writing. Use it in CI. The default writes the catalogs.
+: Compare on-disk files with generated output without writing. The default writes the catalogs.
 
-- Preserves hand-written entry fields for plugins with the same name.
-
+- Use `--check` in CI.
+- See the [rules for preserving handwritten fields](manifest.md#generated-marketplace-files).
 - See [authoring](authoring.md#build-the-marketplace-catalogs).
 
 ## ks self update
