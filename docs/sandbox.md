@@ -101,7 +101,7 @@ A generated command starts with the absolute launcher link in the knacksack stat
 - **Parent named `bin`.** The grant usually covers the directory above `bin`.
 - **The directory above `bin` is directly inside your home directory.** The grant covers only `bin`.
 - **The directory above `bin` is `/opt`, `/usr/local`, or `/opt/homebrew`.** The grant covers only `bin`.
-- No parent grant is made if the parent is the root directory, your home directory, or a folder containing it.
+- No grant is added if the folder it would cover is `/`, your home directory, or a folder containing it.
 - Working directory grants expose immediate entry names only.
 - File contents and metadata need separate grants.
 
