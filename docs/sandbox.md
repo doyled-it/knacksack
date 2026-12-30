@@ -34,7 +34,7 @@ On macOS and Linux, declared powers add to the runtime grants.
 ### macOS
 
 - Seatbelt permits direct launches only at granted paths, including resolved declared programs.
-- The proxy checks destinations against the declared hosts.
+- Clients must use the local HTTP proxy, which checks destinations against the declared hosts. Direct outbound connections are blocked.
 
 ### Linux
 
@@ -42,14 +42,14 @@ On macOS and Linux, declared powers add to the runtime grants.
 | --- | --- |
 | 1 (Linux 5.13 with Landlock) | Limits file access and direct execution. |
 | 3 (Linux 6.2 or backport) | Adds truncation limits. |
-| 4 (Linux 6.7) | Applies the TCP behavior shown above. |
+| 4 (Linux 6.7) | Blocks TCP connect and bind when no hosts are declared. Declared hosts leave TCP unrestricted. |
 | 6 | Scopes abstract Unix sockets and signals. |
 
-- Raw and pathname Unix sockets remain available.
+- UDP, raw sockets, and pathname Unix sockets remain available.
 - Children inherit the sandbox.
 - Allowed interpreters can execute readable code from files or memory under the same rules.
-- Landlock grants access only to paths present at launch.
-- Declare an existing writable parent to grant access to entries created inside it.
+- A declared path that is missing at launch receives no grant.
+- To create new entries, declare an existing writable parent. The grant covers its descendants.
 - **Landlock unavailable at sync.** New or rebuilt commands run as authored.
 - **An existing wrapper cannot apply the rules.** It stops before launching the command.
 
@@ -61,8 +61,9 @@ The review still displays declarations.
 
 A generated command starts with the absolute launcher link in the knacksack state directory:
 
-```console
-$ <state_dir>/bin/ks exec --powers <base64url-table> --part <part-id> -- <program> <args>
+```text
+<state_dir>/bin/ks exec --powers <base64url-table> \
+  --part <part-id> -- <program> <args>
 ```
 
 | Option or argument | Purpose |
@@ -96,9 +97,12 @@ $ <state_dir>/bin/ks exec --powers <base64url-table> --part <part-id> -- <progra
 
 ### Files
 
-- On macOS, a declared program outside `bin` can grant reads to its resolved parent directory.
-- The parent grant excludes the root, the home directory, and its ancestors.
-- Working directory grants expose immediate entry names.
+- On macOS and Linux, a resolved executable can grant reads to its parent directory.
+- **Parent named `bin`.** The grant usually covers the directory above `bin`.
+- **The directory above `bin` is directly inside your home directory.** The grant covers only `bin`.
+- **The directory above `bin` is `/opt`, `/usr/local`, or `/opt/homebrew`.** The grant covers only `bin`.
+- No parent grant is made if the parent is the root directory, your home directory, or a folder containing it.
+- Working directory grants expose immediate entry names only.
 - File contents and metadata need separate grants.
 
 > [!WARNING]
@@ -128,6 +132,9 @@ $ <state_dir>/bin/ks exec --powers <base64url-table> --part <part-id> -- <progra
 | Launcher starts the command | The program or OS launcher supplies the exit status. |
 | Filesystem or program access is denied | The process sees an error. |
 
+> [!IMPORTANT]
+> If the launcher link or target disappears, blocking hooks fail open until sync repairs the link.
+
 ### Diagnose or rebuild wrappers
 
 | Symptom or goal | Action |
@@ -147,7 +154,7 @@ The sandbox status describes each executable part.
 
 | Field | Meaning |
 | --- | --- |
-| `sandbox` | Common status object. Null if agents differ. |
+| `sandbox` | Common status object. Null if agents differ or no targeted agent runs the part. |
 | `sandbox_by_agent` | Maps agents to their status objects when those objects differ. Otherwise omitted. |
 
 ### Fields in a status object
@@ -162,13 +169,13 @@ The sandbox status describes each executable part.
 
 | Mode | Meaning |
 | --- | --- |
-| `enforced` | The wrapper enforces all reported limits. |
+| `enforced` | The wrapper enforces every limit. |
 | `partial` | The wrapper leaves some limits unenforced. |
 | `helper_only` | The wrapper covers a remote MCP header helper. The agent makes the server connection without the `net` limit. |
 | `none` | The platform cannot apply the sandbox. |
 | `off` | Wrapping was disabled or the launch probe failed. |
 | `unsandboxed` | The publisher provided no powers table. |
-| `declared_only` | The declaration is available without enforced limits. Registry-only info may lack a local command. |
+| `declared_only` | No wrapper limits apply, for example to an agent-run part or an unwrapped command. See `reason`. |
 
 ### Unenforced limits
 
@@ -184,6 +191,8 @@ The sandbox status describes each executable part.
 | `exec_ceiling` | Indirect execution on Linux, where Landlock limits direct starts. |
 
 ### Reason codes
+
+Registry-only info may lack a local command.
 
 | Reason | Meaning |
 | --- | --- |

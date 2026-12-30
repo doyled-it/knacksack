@@ -5,7 +5,7 @@
 `ks.toml` declares what your project needs. Commit [`ks.lock`](lock.md) so others install the same bytes.
 
 - The lock covers the full dependency graph. See [what resolution records](resolution.md).
-- Two distinct sources named `example-tools` would fail to resolve. See [how sources and names are matched](resolution.md#package-sources-and-names).
+- Resolution fails and names both when two distinct sources share a name. See [how sources and names are matched](resolution.md#package-sources-and-names).
 
 ## The agents are told what to load
 
@@ -24,7 +24,7 @@
 
 ## Code that runs needs your say-so
 
-The [lock records approvals](lock.md#approval-entries).
+`ks` asks before new executable parts run, and the [lock records approvals](lock.md#approval-entries).
 
 - Updates ask again when executable definitions, declared powers, or runnable code change.
 - See [what the review shows and how to respond](manage-packages.md#confirm-executable-parts).

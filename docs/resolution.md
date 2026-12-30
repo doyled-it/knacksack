@@ -70,6 +70,8 @@ The resolver combines dependencies from three places.
 - `plugin.json`
 - The marketplace catalog
 
+The resolver applies these rules to the combined set.
+
 - The selected version satisfies every constraint. For example, `>=1, <3` and `^2` together select 2.x.
 - **One name, conflicting sources.** Resolution fails and lists both requirement chains.
 - Align the sources or select a dependent version with compatible dependencies.
