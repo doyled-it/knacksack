@@ -1,7 +1,7 @@
 //! Keeps docs/commands.md and docs/planned.md honest about the command tree.
 //!
 //! Every visible command needs a `## ks <path>` section in `docs/commands.md` that
-//! mentions each of its long flags, or a section in `docs/planned.md`. A command
+//! lists each of its long flags as a Markdown definition term, or a section in `docs/planned.md`. A command
 //! listed in `planned.md` must still be a stub, so finishing one forces its page to
 //! move. The check compares names, not descriptions: it cannot tell whether the
 //! prose beside a flag is right.
@@ -126,6 +126,67 @@ fn probe_args(path: &str) -> Vec<String> {
     args
 }
 
+/// Long flags listed as code spans on definition-list term lines.
+fn documented_flags(body: &str) -> BTreeSet<String> {
+    let mut flags = BTreeSet::new();
+    let mut lines = body.lines().peekable();
+    let mut in_fence = false;
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        }
+        if in_fence
+            || !line.starts_with('`')
+            || !lines.peek().is_some_and(|next| next.starts_with(": "))
+        {
+            continue;
+        }
+        flags.extend(
+            line.split('`')
+                .skip(1)
+                .step_by(2)
+                .filter_map(|span| span.split_whitespace().next())
+                .filter(|word| word.starts_with("--"))
+                .map(str::to_owned),
+        );
+    }
+    flags
+}
+
+#[test]
+fn option_coverage_requires_an_exact_definition_list_term() {
+    let flags = BTreeSet::from(["--git".to_owned(), "--agent".to_owned()]);
+    let body = "\
+`--git <url>`, `--unknown`
+: Read from a repository.
+
+`--agent-mode <mode>`
+: Choose a mode.
+
+See `--agent` in the guide.
+
+```text
+`--agent`
+: This is an example.
+```
+";
+    let documented = documented_flags(body);
+    assert_eq!(
+        flags
+            .difference(&documented)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["--agent"]
+    );
+    assert_eq!(
+        documented
+            .difference(&flags)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["--agent-mode", "--unknown"]
+    );
+}
+
 #[test]
 fn every_visible_command_is_documented_or_planned_and_flags_are_listed() {
     let Some(docs) = docs_dir() else {
@@ -165,38 +226,29 @@ fn every_visible_command_is_documented_or_planned_and_flags_are_listed() {
 
     for (path, body) in &documented {
         let flags = long_flags(path);
-        for flag in &flags {
-            if GLOBAL_FLAGS.contains(&flag.as_str()) {
-                continue;
-            }
-            // A documented flag starts a code span, as in "`--git <url>`".
+        let listed = documented_flags(body);
+        for flag in flags.difference(&listed) {
             assert!(
-                body.contains(&format!("`{flag}")),
-                "docs/commands.md: the section for `ks {path}` does not document {flag} in a code span"
+                GLOBAL_FLAGS.contains(&flag.as_str()),
+                "docs/commands.md: the section for `ks {path}` does not list {flag} as a definition term"
             );
         }
-        // The other direction: a flag in the first cell of a table row must exist.
-        for line in body.lines().filter(|line| line.starts_with("| `")) {
-            let first_cell = line.split('|').nth(1).unwrap_or_default();
-            for span in first_cell.split('`').skip(1).step_by(2) {
-                if let Some(flag) = span
-                    .split_whitespace()
-                    .next()
-                    .filter(|w| w.starts_with("--"))
-                {
-                    assert!(
-                        flags.contains(flag) || GLOBAL_FLAGS.contains(&flag),
-                        "docs/commands.md: the section for `ks {path}` lists {flag}, which `ks {path} --help` does not show"
-                    );
-                }
-            }
+        for flag in listed.difference(&flags) {
+            assert!(
+                GLOBAL_FLAGS.contains(&flag.as_str()),
+                "docs/commands.md: the section for `ks {path}` lists {flag}, which `ks {path} --help` does not show"
+            );
         }
     }
 
+    let (intro, _) = commands
+        .split_once("\n## ks ")
+        .expect("first command section");
+    let globals = documented_flags(intro);
     for flag in GLOBAL_FLAGS {
         assert!(
-            commands.contains(flag),
-            "docs/commands.md does not mention the global option {flag}"
+            globals.contains(*flag),
+            "docs/commands.md does not list the global option {flag} as a definition term"
         );
     }
 }

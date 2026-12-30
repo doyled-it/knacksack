@@ -2,56 +2,94 @@
 
 # Install knacksack
 
-knacksack has not had a release yet, so the prebuilt packages below are not live. Building from source works today. This page will lose the notice when the first release is published.
+- `ks` needs Git 2.30 or newer.
+- Install Claude Code or Codex before installing packages.
 
-You need Git 2.30 or newer on your machine, and at least one of Claude Code or Codex if you want to install anything for an agent.
+> [!NOTE]
+> Prebuilt packages become available with the first release.
 
 ## Build from source
 
-You need a Rust toolchain at version 1.89 or newer ([rustup](https://rustup.rs/) installs one).
+Use Rust 1.89 or newer. [rustup](https://rustup.rs/) can install it.
 
-1. Get the source.
+1. Get the source:
 
-   ```sh
-   git clone https://github.com/doyled-it/knacksack.git
-   cd knacksack
+   ```console
+   $ git clone https://github.com/doyled-it/knacksack.git
+   $ cd knacksack
    ```
 
-2. Install both commands.
+2. Install both commands:
 
-   ```sh
-   cargo install --path crates/knacksack --locked
+   ```console
+   $ cargo install --path crates/knacksack --locked
    ```
 
-   Cargo puts `ks` and `knacksack` in its bin folder, usually `~/.cargo/bin`.
+   Cargo installs `ks` and `knacksack` in its bin folder, usually `~/.cargo/bin`.
 
-3. Check the install.
+3. Check the version:
 
-   ```sh
-   ks --version
+   ```console
+   $ ks --version
    ```
 
-   The output is `knacksack` and a version number.
+   The output shows `knacksack` and a version number.
 
-## Prebuilt packages (not available yet)
+<a id="prebuilt-packages-not-available-yet"></a>
 
-These are the channels the first release will use. None of them works until that release is out.
+## Choose a prebuilt package after release
 
 | Channel | Command |
 | --- | --- |
 | crates.io | `cargo install knacksack --locked` |
 | Homebrew | `brew install doyled-it/knacksack/knacksack` |
-| Install script (macOS and Linux) | `sh install.sh`, which puts `ks` and `knacksack` in `~/.local/bin`. Set `KS_INSTALL_DIR` to choose another folder and `KS_VERSION` to choose a version. |
-| Install script (Windows) | `install.ps1`, which puts `ks` and `knacksack` in `%LOCALAPPDATA%\knacksack\bin` and adds that folder to your user `PATH`. Set `KS_INSTALL_DIR` to choose another folder, `KS_VERSION` to choose a version, and pass `-NoModifyPath` to leave `PATH` alone. |
+| macOS and Linux script | `sh install.sh` |
+| Windows script | `install.ps1` |
 
-Release archives for macOS, Linux and Windows will also be attached to each GitHub release, with a `SHA256SUMS` file.
+<a id="script-install-defaults"></a>
 
-## Shell completions
+| Script | Default |
+| --- | --- |
+| macOS and Linux | Installs `ks` and `knacksack` in `~/.local/bin`. |
+| Windows | Installs both commands in `%LOCALAPPDATA%\knacksack\bin` and adds that folder to your user `PATH`. |
 
-`ks completions <shell>` prints a completion script for bash, zsh, fish, PowerShell or Elvish, covering both `ks` and `knacksack`. The [command reference](commands.md#ks-completions) gives the line to add to your shell's startup file.
+| Setting | Effect |
+| --- | --- |
+| `KS_INSTALL_DIR` | Set a different install folder for either script. See the [defaults](#script-install-defaults). |
+| `KS_VERSION` | Pick a version for either script. Default: the latest release. |
+| `-NoModifyPath` | Leave Windows `PATH` alone. |
 
-## Update
+Each GitHub release will include archives for macOS, Linux and Windows, plus `SHA256SUMS`.
 
-An installation made by the install script or a release archive updates itself with `ks self update`. `ks self update --check` only reports whether an update exists. Installs made with Cargo or Homebrew print the upgrade command for that tool instead.
+<a id="shell-completions"></a>
+
+## Enable shell completions
+
+`ks completions <shell>` prints completions for both `ks` and `knacksack`.
+
+Add the line to your shell’s startup file. It runs `ks` at each shell start.
+
+| Shell | Where to add it | Command |
+| --- | --- | --- |
+| bash | `~/.bashrc` | `eval "$(ks completions bash)"` |
+| zsh | `~/.zshrc`, after `autoload -Uz compinit && compinit` | `eval "$(ks completions zsh)"` |
+| fish | `~/.config/fish/config.fish`, inside `if status is-interactive` | `ks completions fish \| source` |
+| PowerShell | `$PROFILE` | `ks completions powershell \| Out-String \| Invoke-Expression` |
+| Elvish | `~/.config/elvish/rc.elv` | `eval (ks completions elvish \| slurp)` |
+
+- **macOS system bash (3.2).** It needs `eval` because it cannot use `source <(...)`.
+- To check completions, open a new shell, type `ks ` and press Tab.
+
+<a id="update"></a>
+
+## Update knacksack
+
+| Installation | How to update |
+| --- | --- |
+| Script or release archive | Run `ks self update`. |
+| Cargo | `ks self update` prints the Cargo upgrade command. |
+| Homebrew | `ks self update` prints the Homebrew upgrade command. |
+
+Add `--check` to check whether an update is available without installing it.
 
 Next, follow the [tutorial](getting-started.md).

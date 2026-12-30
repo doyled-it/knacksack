@@ -2,36 +2,19 @@
 
 # How knacksack works
 
-knacksack separates three things: what you ask for, what was resolved, and what is installed. Each has its own file or folder, and each command moves one step along the line.
+`ks.toml` declares requirements. Commit [`ks.lock`](lock.md), which records sources, versions, commits and file checksums for the full dependency graph, so others install the same bytes.
 
-## The manifest says what you want
-
-`ks.toml` lists the packages a project or a user wants, with a version requirement and sometimes a source. You edit it by hand or with `ks add` and `ks remove`. A package you author uses the same file format, so a single `ks.toml` can describe both what a folder is and what it needs. See [ks.toml](manifest.md).
-
-## The lock says what was chosen
-
-`ks.lock` records every package that was resolved, including the ones your packages depend on. For each it records the source, the version, the commit and a checksum of the files. The lock is written by `ks` and is meant to be committed, so that everyone installs the same bytes. See [ks.lock](lock.md).
-
-A package is identified by where it comes from, not by the marketplace it was listed in. Two marketplaces that point at the same repository and folder offer the same package. Two different sources that share a name are an error that names both. [Dependency resolution](resolution.md) has the details.
+Source and folder identify a package across marketplaces. If two distinct sources share a name, resolution fails and names both. See [dependency resolution](resolution.md).
 
 ## The agents are told what to load
 
-Claude Code and Codex each load plugins in their own way. `ks` builds a plugin folder for each agent from the same files and registers it where that agent looks: a generated marketplace for Claude Code, and the Codex command line for Codex. `ks` records which entries it created and edits only those, so settings you wrote yourself stay untouched.
+`ks` builds both agents' plugin folders from the same files. It registers a generated marketplace for Claude Code and uses the CLI for Codex. Ownership records limit edits to managed entries.
 
-Because the lock holds a checksum of each package's files, `ks` can check that what is on disk is what was locked, and `ks sync` can reconcile the installation with the lock without asking the network anything.
+Tree checksums let `ks sync` reconcile the installed files against the lock offline.
 
 ## Code that runs needs your say-so
 
-Before installing an executable part that needs approval on this machine,
-`ks` shows what the agent runs or loads and what the publisher says it needs. That includes plugin hooks, hooks in skill or command frontmatter,
-MCP servers, language servers, modules, monitors and command settings.
-The lock records which parts you approved. If a newer version changes
-a part's definition, its declared powers or code it could run, `ks update`
-asks for a new approval. The publisher's declaration tells you what it
-claims the part needs. On macOS and Linux, `ks` runs the commands it
-can wrap inside a sandbox built from that declaration. See the
-[confirmation guide](manage-packages.md#confirm-executable-parts) and
-[how knacksack sandboxes plugin commands](sandbox.md).
+When approval is needed, `ks` shows what each agent runs or loads and what the publisher declares. The lock records approvals. Updates ask again for definition, powers or runnable code changes. See [review and reapproval](manage-packages.md#confirm-executable-parts) and [sandbox eligibility on macOS and Linux](sandbox.md).
 
 ## Commands and their steps
 

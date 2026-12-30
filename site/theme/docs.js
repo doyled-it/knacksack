@@ -2,6 +2,68 @@ const docsSidebar = document.getElementById('mdbook-sidebar');
 const docsSidebarButton = document.getElementById('mdbook-sidebar-toggle');
 const docsSidebarCheckbox = document.getElementById('mdbook-sidebar-toggle-anchor');
 const sidebarOverlay = window.matchMedia('(max-width: 959px)');
+const themeToggle = document.getElementById('mdbook-theme-toggle');
+const themeMenu = document.getElementById('mdbook-theme-list');
+let themeTogglePointer = null;
+
+function themeMenuIsOpen() {
+    return themeToggle.getAttribute('aria-expanded') === 'true';
+}
+
+function closeThemeMenu(returnFocus = false) {
+    themeToggle.setAttribute('aria-expanded', 'false');
+    themeMenu.style.display = 'none';
+    if (returnFocus) themeToggle.focus();
+}
+
+function syncThemeChoices() {
+    for (const choice of themeMenu.querySelectorAll('button.theme')) {
+        choice.setAttribute('aria-checked', String(choice.classList.contains('theme-selected')));
+    }
+}
+
+// mdBook owns the saved theme, the arrow keys and the menu's open state.
+syncThemeChoices();
+new MutationObserver(syncThemeChoices).observe(themeMenu, { subtree: true, attributeFilter: ['class'] });
+themeToggle.addEventListener('click', () => {
+    if (themeMenuIsOpen()) themeMenu.querySelector('.theme-selected')?.focus();
+});
+themeMenu.addEventListener('click', event => {
+    const choice = event.target.closest('button.theme');
+    if (choice && event.target !== choice) {
+        // mdBook's handler expects a click on the button itself.
+        event.stopImmediatePropagation();
+        choice.click();
+    }
+}, true);
+themeMenu.addEventListener('click', event => {
+    if (event.target.matches('button.theme')) closeThemeMenu(true);
+});
+for (const control of [themeMenu, themeToggle]) {
+    control.addEventListener('focusout', event => {
+        const insideThemeControls = target => themeToggle.contains(target) || themeMenu.contains(target);
+        if (!themeMenuIsOpen() || insideThemeControls(event.relatedTarget)) return;
+        // Let focus leave naturally instead of returning it to the toggle.
+        event.stopImmediatePropagation();
+        const dismiss = target => {
+            if (themeTogglePointer === null && !insideThemeControls(target)) closeThemeMenu();
+        };
+        if (event.relatedTarget) dismiss(event.relatedTarget);
+        else setTimeout(() => dismiss(document.activeElement), 0);
+    }, true);
+}
+document.addEventListener('pointerdown', event => {
+    if (themeToggle.contains(event.target)) {
+        themeTogglePointer = event.pointerId;
+    } else if (themeMenuIsOpen() && !themeMenu.contains(event.target)) {
+        closeThemeMenu();
+    }
+});
+for (const type of ['pointerup', 'pointercancel']) {
+    document.addEventListener(type, event => {
+        if (themeTogglePointer === event.pointerId) themeTogglePointer = null;
+    }, true);
+}
 
 function toggleSidebar() {
     docsSidebarCheckbox.click();
@@ -24,6 +86,12 @@ docsSidebar.addEventListener('focusout', event => {
 });
 
 document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && themeMenuIsOpen()) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeThemeMenu(true);
+        return;
+    }
     const controlsSidebar = sidebarOverlay.matches || docsSidebar.contains(event.target);
     if (event.key === 'Escape' && docsSidebarCheckbox.checked && controlsSidebar) {
         event.preventDefault();
@@ -38,6 +106,7 @@ if (docsSearch) {
     // mdBook lazily loads the search index when it opens the search panel.
     const panel = document.getElementById('mdbook-search-wrapper');
     const toggle = document.getElementById('mdbook-search-toggle');
+    const clear = document.getElementById('docs-search-clear');
     function openSearch() {
         if (panel.classList.contains('hidden')) {
             const scrollTop = window.scrollY;
@@ -49,6 +118,12 @@ if (docsSearch) {
     }
     docsSearch.addEventListener('focus', openSearch);
     docsSearch.addEventListener('input', openSearch);
+    clear.addEventListener('click', () => {
+        docsSearch.focus();
+        docsSearch.value = '';
+        // mdBook refreshes results and the URL on keyup.
+        docsSearch.dispatchEvent(new KeyboardEvent('keyup'));
+    });
     panel.addEventListener('focusout', event => {
         if (!panel.contains(event.relatedTarget) && !panel.classList.contains('hidden')) {
             toggle.click();
@@ -126,30 +201,42 @@ function addPageContents(main) {
     for (const node of [...main.childNodes]) {
         if (node !== title) body.append(node);
     }
-    main.append(toc, body);
+    const rail = document.createElement('div');
+    rail.className = 'page-contents-rail';
+    rail.append(toc);
+    main.append(rail, body);
     main.classList.add('has-page-contents');
 
-    const wide = window.matchMedia('(min-width: 1100px)');
+    const wide = window.matchMedia('(min-width: 1040px)');
     const setOpen = () => { toc.open = wide.matches; };
     wide.addEventListener('change', setOpen);
     setOpen();
 
     let pending = false;
     let active;
+    let jumped = true;
+    const header = document.getElementById('mdbook-menu-bar');
     const update = () => {
         pending = false;
-        const threshold = document.getElementById('mdbook-menu-bar').offsetHeight + 44;
+        const threshold = header.getBoundingClientRect().bottom + 24;
         let index = headings.findLastIndex(heading => heading.getBoundingClientRect().top <= threshold);
-        if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2 && window.scrollY > 0) {
-            const hashIndex = headings.findIndex(heading => '#' + encodeURIComponent(heading.id) === location.hash);
-            index = hashIndex >= 0 && headings[hashIndex].getBoundingClientRect().top >= threshold
-                ? hashIndex : headings.length - 1;
-        }
+        const atBottom = window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+        const hashIndex = links.findIndex(link => link.hash === location.hash);
+        if (jumped && hashIndex >= 0 && hashIndex >= index) index = hashIndex;
+        else if (atBottom) index = headings.length - 1;
+        jumped = false;
         const next = links[index];
-        if (next === active) return;
-        active?.removeAttribute('aria-current');
-        next?.setAttribute('aria-current', 'location');
-        active = next;
+        if (next !== active) {
+            active?.removeAttribute('aria-current');
+            next?.setAttribute('aria-current', 'location');
+            active = next;
+        }
+        if (wide.matches && active) {
+            const rail = toc.getBoundingClientRect();
+            const link = active.getBoundingClientRect();
+            if (link.top < rail.top) toc.scrollTop += link.top - rail.top;
+            else if (link.bottom > rail.bottom) toc.scrollTop += link.bottom - rail.bottom;
+        }
     };
     const queueUpdate = () => {
         if (pending) return;
@@ -158,20 +245,134 @@ function addPageContents(main) {
     };
     window.addEventListener('scroll', queueUpdate, { passive: true });
     window.addEventListener('resize', queueUpdate);
-    window.addEventListener('hashchange', queueUpdate);
+    window.addEventListener('hashchange', () => {
+        jumped = true;
+        queueUpdate();
+    });
     update();
 }
 
 const article = document.getElementById('main');
 addPageContents(article);
 
+function appendCodeWords(parent, text) {
+    // A long segment can wrap between words without breaking a flag inside it.
+    if (!/\s/.test(text)) {
+        parent.append(text);
+        return;
+    }
+    for (const part of text.match(/\s+|\S+/g)) {
+        if (/^\s/.test(part)) {
+            parent.append(part);
+        } else {
+            const word = document.createElement('span');
+            word.className = 'prose-code-word';
+            word.textContent = part;
+            parent.append(word);
+        }
+    }
+}
+
+for (const code of article.querySelectorAll('code:not(pre code, table code)')) {
+    const text = code.textContent;
+    if (!text || code.childNodes.length !== 1 || code.firstChild.nodeType !== Node.TEXT_NODE) continue;
+    const parts = text.match(/[^/]*\/+|[^/]+/g);
+    const fragment = document.createDocumentFragment();
+    if (parts.length === 1) {
+        if (/\s/.test(text)) {
+            appendCodeWords(fragment, text);
+            code.replaceChildren(fragment);
+        }
+        continue;
+    }
+    for (const [index, part] of parts.entries()) {
+        if (index) fragment.append(document.createElement('wbr'));
+        const segment = document.createElement('span');
+        segment.className = 'prose-code-part';
+        appendCodeWords(segment, part);
+        fragment.append(segment);
+    }
+    code.classList.add('prose-code-path');
+    code.replaceChildren(fragment);
+}
+
+function decorateShell(code, markCommands = true) {
+    const starts = new Set();
+    if (markCommands) {
+        for (const match of code.textContent.matchAll(/^[ \t]*(?:[A-Za-z_]\w*=\S+[ \t]+)*([\w./][\w./-]*)/gm)) {
+            starts.add(match.index + match[0].length - match[1].length);
+        }
+    }
+    let offset = 0;
+    for (const node of [...code.childNodes]) {
+        const text = node.textContent;
+        if (node.nodeType === Node.TEXT_NODE) {
+            const parts = document.createDocumentFragment();
+            let end = 0;
+            for (const token of text.matchAll(/[^\s]+/g)) {
+                const command = starts.has(offset + token.index);
+                const flag = token[0].match(/^--?[A-Za-z][\w-]*(?=$|=)/)?.[0];
+                const label = command ? token[0] : flag;
+                if (!label) continue;
+                const span = document.createElement('span');
+                span.className = command ? 'shell-command' : 'shell-flag';
+                span.textContent = label;
+                parts.append(text.slice(end, token.index), span);
+                end = token.index + label.length;
+            }
+            if (end) {
+                parts.append(text.slice(end));
+                node.replaceWith(parts);
+            }
+        }
+        offset += text.length;
+    }
+}
+
+function formatConsole(code) {
+    const commands = [];
+    const fragment = document.createDocumentFragment();
+    const lines = code.textContent.split('\n');
+    let continued = false;
+    for (const [index, line] of lines.entries()) {
+        const span = document.createElement('span');
+        const hasPrompt = !continued && line.startsWith('$ ');
+        if (hasPrompt) {
+            span.className = 'console-prompt';
+            span.textContent = '$ ';
+            fragment.append(span);
+        }
+        if (hasPrompt || continued) {
+            const command = hasPrompt ? line.slice(2) : line;
+            commands.push(command);
+            const trailingBackslashes = command.match(/\\+$/)?.[0].length ?? 0;
+            continued = trailingBackslashes % 2 === 1;
+            const highlighted = document.createElement('span');
+            highlighted.innerHTML = hljs.highlight('bash', command, true).value;
+            decorateShell(highlighted, hasPrompt);
+            fragment.append(highlighted);
+        } else {
+            span.className = 'console-output';
+            span.textContent = line;
+            fragment.append(span);
+        }
+        if (index < lines.length - 1) fragment.append('\n');
+    }
+    code.replaceChildren(fragment);
+    return commands.join('\n');
+}
+
+const copyIcon = document.getElementById('docs-copy-icon');
 for (const code of article.querySelectorAll('pre > code')) {
+    if (code.matches('.language-bash, .language-sh')) decorateShell(code);
+    const consoleCommands = code.classList.contains('language-console') ? formatConsole(code) : null;
+    if (consoleCommands === '') continue;
     const pre = code.parentElement;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'copy-code';
-    button.setAttribute('aria-label', 'Copy code');
-    button.textContent = 'Copy';
+    button.setAttribute('aria-label', 'Copy');
+    button.append(copyIcon.content.cloneNode(true));
     const status = document.createElement('span');
     status.className = 'copy-status';
     status.setAttribute('role', 'status');
@@ -179,14 +380,21 @@ for (const code of article.querySelectorAll('pre > code')) {
     frame.className = 'code-frame';
     pre.before(frame);
     frame.append(pre, button, status);
+    let copyAttempt = 0;
+    let statusTimer;
     button.addEventListener('click', async () => {
-        const text = code.textContent;
-        // A prefixed transcript marks its command lines with "$ ".
+        const attempt = ++copyAttempt;
+        clearTimeout(statusTimer);
+        status.textContent = '';
+        let message;
         try {
-            await navigator.clipboard.writeText(text.replace(/^\$ /gm, ''));
-            status.textContent = 'Copied';
+            await navigator.clipboard.writeText(consoleCommands ?? code.textContent);
+            message = 'Copied';
         } catch {
-            status.textContent = 'Could not copy';
+            message = 'Could not copy';
         }
+        if (attempt !== copyAttempt) return;
+        status.textContent = message;
+        statusTimer = setTimeout(() => { status.textContent = ''; }, 2000);
     });
 }

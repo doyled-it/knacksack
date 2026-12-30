@@ -2,13 +2,9 @@
 
 # Stage and prove the registry
 
-Use the [deployment runbook](registry-deploy.md#first-deployment) and
-[staging proof commands](registry-deploy.md#staging-proof) for values and
-procedures. Use separate production credentials and media.
+Follow the [deployment runbook](registry-deploy.md#first-deployment) and [staging proof](registry-deploy.md#staging-proof). Use separate production credentials and media.
 
-Start in a knacksack checkout that contains the proof tooling and the PR 144
-search fix. Run `registry_checkout=$PWD` from its root. Choose absolute paths for `mirror_checkout` and `sample_checkout` outside that checkout.
-Run build and deployment commands from `"$registry_checkout"`.
+From a checkout with the proof tooling and PR 144 search fix, set `registry_checkout=$PWD` at its root. Choose absolute `mirror_checkout` and `sample_checkout` paths outside it. Run build and deploy commands from `"$registry_checkout"`.
 
 1. **Owner:** Select the Cloudflare account in Workers & Pages and record its ID.
 2. **Owner:** Enable multifactor authentication and subscribe to Workers Paid.

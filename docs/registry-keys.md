@@ -2,7 +2,7 @@
 
 # Registry keys and ceremonies
 
-Staging and production each use their own keys, key list, and deployment ID. The [registry index format](registry-index.md#keysjson) defines what the root signs. The [service reference](registry-service.md#operator-actions) defines the operator signature envelope and the signature thresholds.
+Use separate staging and production keys, key lists and deployment IDs. See [what the root signs](registry-index.md#keysjson) and [operator envelopes and thresholds](registry-service.md#operator-actions).
 
 | Key | Purpose | Custody and lifetime |
 | --- | --- | --- |
@@ -12,7 +12,9 @@ Staging and production each use their own keys, key list, and deployment ID. The
 | Operator offline backup | Provides a second signature during recovery or when needed for a two-signature action. | Keep the seed offline and separate from the primary. |
 | Operator second custodian | Provides an independent operator signature. | Give the seed to the second custodian. |
 
-Transfer and redact require two distinct operator signatures. The other supported actions require one. Keep an offline backup of each root seed and verify that it derives the expected public key. Store the backup separately from the signing copy. Keep root seeds out of repositories, CI, the Worker, logs, and network transfers. Put the operator backup under separate offline custody and keep only the public root and operator keys in service configuration.
+- Transfer and redact need two distinct operator signatures. Other actions need one.
+- Keep a verified offline backup of each root seed apart from the signing copy. Keep root seeds out of Git, CI, the Worker, logs and network transfers.
+- Give the operator backup separate offline custody. Service configuration holds only public root and operator keys.
 
 ## Workstation setup
 
