@@ -332,21 +332,25 @@ $ ks update [<package>] [options]
 
 ## ks outdated
 
-Show newer versions of your direct dependencies.
+Show newer versions of your direct dependencies:
 
 ```console
 $ ks outdated [options]
 ```
 
-- Shows the locked version, newest compatible and latest versions, and registry status for each direct dependency. A package held back by another shows `held by <package>`.
-- An unreachable source is reported on its row. The other checks continue and the command exits 0.
-- For a newer compatible registry release, notes added or changed executable records and kinds with undeclared parts.
-- With `--json`, returns the rows and notes. This command changes nothing.
-- If a concurrent clean clears the Git cache during the check, wait for it to finish and rerun `ks outdated` in the same scope.
+- Lists each direct dependency with its locked, newest compatible and latest versions.
+- Includes registry status for each row.
+- A package held back by another shows `held by <package>`.
+- An unreachable source is reported on its row.
+- The other checks continue and the command exits 0.
+- **For a newer compatible registry release.** Notes added or changed executable records and kinds with undeclared parts.
+- **With `--json`.** Returns the rows and notes.
+- This command changes nothing.
+- **Concurrent clean clears the Git cache.** Wait for it to finish, then rerun `ks outdated` in the same scope.
 
 ## ks tree
 
-Show the locked dependency tree.
+Show the locked dependency tree:
 
 ```console
 $ ks tree [options]
@@ -358,7 +362,7 @@ $ ks tree [options]
 
 ## ks why
 
-Show the dependency chains to a locked package.
+Show the dependency chains to a locked package:
 
 ```console
 $ ks why <package> [options]
@@ -367,52 +371,67 @@ $ ks why <package> [options]
 `<package>`
 : A locked package. Use the full source to distinguish packages with the same name.
 
-- Works offline. When the package tree verifies, shows findings below the executable parts and declared powers. Parts with matching findings share a block. Use `-v` for every finding and unfollowed location.
-- If the loader cannot be read, text output warns. JSON omits `executables` for an unreadable loader or when only the lock is available.
-- With `--json`, `executables` lists `{kind, id, path, code}` for parts a targeted agent loads in the queried package. The `code` field uses the [local info format](#ks-info).
-- An external folder marketplace shows the declared and absolute paths on the `marketplace folder:` line. JSON gives those paths as `marketplace_folder.declared` and `marketplace_folder.resolved`.
+- Works offline.
+- **The package tree verifies.** Shows findings below the executable parts and declared powers.
+- Parts with matching findings share a block.
+- Use `-v` for every finding and unfollowed location.
+- **The loader cannot be read.** Text output warns.
+- JSON omits `executables` for an unreadable loader or when only the lock is available.
+- **With `--json`.** `executables` lists parts a targeted agent loads in the queried package.
+- Each executable entry has `kind`, `id`, `path` and `code`.
+- The `code` field uses the [local info format](#ks-info).
+- An external folder marketplace shows the declared and absolute paths on the `marketplace folder:` line.
+- JSON gives those paths as `marketplace_folder.declared` and `marketplace_folder.resolved`.
 
-> [!TIP]
-> For a missing cached remote tree, run [`ks lock --restore-cache`](#ks-lock) in the same scope, then repeat the query shown by `ks why`.
+- **Missing cached remote tree.** Run [`ks lock --restore-cache`](#ks-lock) in the same scope, then repeat the query shown by `ks why`.
 
 ## ks list
 
-List locked packages and their installation status.
+List locked packages and their installation status:
 
 ```console
 $ ks list [options]
 ```
 
-- Shows recorded status for each present agent: `installed`, `missing`, `failed` or `-` for an untargeted agent.
-- Works offline and starts no agents. Prints `No packages` if there is no lock.
-- With `-v`, lists indented part labels and raw hook IDs. If the tree is unavailable, lists the lock approvals.
+| Status | Meaning for a present agent |
+| --- | --- |
+| `installed` | Recorded as installed. |
+| `missing` | Missing installation. |
+| `failed` | Installation failed. |
+| `-` | Untargeted agent. |
+- Works offline and starts no agents.
+- Prints `No packages` if there is no lock.
+- **With `-v`.** Lists indented part labels and raw hook IDs.
+- **The tree is unavailable.** Lists the lock approvals.
 
 ## ks doctor
 
-Check installations, agent state and locked registry packages.
+Check installations, agent state and locked registry packages:
 
 ```console
 $ ks doctor [options]
 ```
 
 `--fix`
-: Repair managed installations and offer to remove state for missing projects.
+: Repair managed installations and offer stale project cleanup. The default reports findings only.
 
 `--offline`
-: Skip registry checks and use only cached trees for repairs.
+: Skip registry checks and repair from cached trees only. The default permits registry checks and fetching.
 
 `--yes`
-: Confirm stale project cleanup with `--fix`, including without a terminal.
+: Confirm stale project cleanup with `--fix`, including without a terminal. The default requires consent before cleanup.
 
 - Checks for duplicate or stale agent state and for yanks or malware takedowns of locked registry packages.
 - Starts agent processes for inventory and verification.
-- Groups unsupported Codex hook events and substitutions into notes by package. These notes leave a healthy installation at exit 0. Use `-v` or `--json` for hook IDs and expressions.
+- Groups unsupported Codex hook events and substitutions into notes by package.
+- These notes leave a healthy installation at exit 0.
+- Use `-v` or `--json` for hook IDs and expressions.
 
-See [doctor and adopt](doctor-adopt.md) for scope, repairs and JSON output.
+- See [doctor and adopt](doctor-adopt.md) for scope, repairs and JSON output.
 
 ## ks adopt
 
-Bring native agent plugins under knacksack management.
+Bring native agent plugins under knacksack management:
 
 ```console
 $ ks adopt [<plugin>...] [options]
@@ -422,32 +441,42 @@ $ ks adopt [<plugin>...] [options]
 : Native plugin names or `name@marketplace` keys. Omit to scan the scope.
 
 `--dry-run`
-: Preview candidates, manifest entries and blockers. Add `-v` for installed sources, manifest edits and version or revision changes.
+: Preview candidates, manifest entries and blockers. The default can apply changes after confirmation.
 
 `--yes`
-: Confirm adoption and the displayed version changes.
+: Confirm adoption and the displayed version changes. The default requires confirmation.
 
 `--trust`
-: Confirm executable parts that need approval.
+: Confirm executable parts that need approval. The default requires review.
 
 `--agent claude|codex`
-: Select one agent.
+: Select one agent. By default, inventory eligible agents in the scope.
 
 `--remove-project-scope`
-: Allow removal from shared Claude Code project settings.
+: Allow removal from shared Claude Code project settings. The default keeps shared project entries.
 
-- At a terminal, names packages that match enabled native copies. Press `c` to leave packages out.
-- Reviews disabled native copies, Codex native copies with hooks, and changed or uncertain code individually. These reviews default to No.
-- After confirmation, syncs and verifies the managed copy before trying to remove the native one. New declarations allow updates and `ks.lock` records the selected revision.
-- Keeps copies an agent cannot load and excludes them from the confirmation count. With no eligible copies, writes no declaration or lock entry for that package.
-- A new declaration that loses its Codex copy and keeps its Claude Code copy gets `agents = ["claude"]`. An unnamed scan notes a skipped copy. A named request for it exits 1.
+- Add `-v` to a dry run for installed sources, manifest edits and version or revision changes.
+- At a terminal, names packages that match enabled native copies.
+- Press `c` to leave packages out.
+- Reviews these cases individually:
+  - Disabled native copies.
+  - Codex native copies with hooks.
+  - Changed or uncertain code.
+- These reviews default to No.
+- After confirmation, syncs and verifies the managed copy before trying to remove the native one.
+- New declarations allow updates and `ks.lock` records the selected revision.
+- Keeps copies an agent cannot load and excludes them from the confirmation count.
+- **With no eligible copies.** Writes no declaration or lock entry for that package.
+- **New declaration for a Claude Code copy after Codex is skipped.** Sets `agents = ["claude"]`.
+- An unnamed scan notes a skipped copy.
+- A named request for it exits 1.
 - Use `-g` for user-scope plugins, including all Codex native installs.
 
-See [previewing adoption](migrate.md) and [adopt verification, recovery and exit codes](doctor-adopt.md#ks-adopt).
+- See [previewing adoption](migrate.md) and [adopt verification, recovery and exit codes](doctor-adopt.md#ks-adopt).
 
 ## ks search
 
-Search the registry by package name.
+Search the registry by package name:
 
 ```console
 $ ks search <query> [options]
@@ -456,14 +485,23 @@ $ ks search <query> [options]
 `<query>`
 : The package name to search for.
 
-- Reads a signed snapshot and fetches up to 20 matching package files. Filtering delisted packages after fetching can leave fewer than 20 results.
-- Needs a [configured registry](environment.md#registry-settings). Otherwise exits 1 with `no registry is configured`.
-- Marks a resolvable version when it has a declared record or undeclared flag of that kind: `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]`.
-- With `--json`, returns corresponding booleans `hooks`, `mcp`, `lsp`, `monitor`, `module` and `setting` per result.
+- Reads a signed snapshot and fetches up to 20 matching package files.
+- Filtering delisted packages after fetching can leave fewer than 20 results.
+- **No [configured registry](environment.md#registry-settings).** Exits 1 with `no registry is configured`.
+- Marks resolvable versions with a declared record or undeclared flag of the matching kind.
+
+| Text marker | JSON boolean on each result |
+| --- | --- |
+| `[hook]` | `hooks` |
+| `[mcp]` | `mcp` |
+| `[lsp]` | `lsp` |
+| `[monitor]` | `monitor` |
+| `[module]` | `module` |
+| `[setting]` | `setting` |
 
 ## ks info
 
-Show verified registry details or inspect a locked package.
+Show verified registry details or inspect a locked package:
 
 ```console
 $ ks info <package> [options]
@@ -473,23 +511,31 @@ $ ks info <package> [options]
 : A short name or full `owner/name` for registry lookup, or a locked package with `--local`.
 
 `--local`
-: Look up the package in the current lock and read its verified tree.
+: Look up the package in the lock and read its verified tree. Defaults to registry lookup.
 
 **Registry lookup**
 
 - Requires a configured registry, like [`ks search`](#ks-search).
-- Shows seven commit characters, registered executable parts and their publisher-declared powers. By default, undeclared flags show the part kind.
-- With `-v` or `--json`, includes the full commit, numeric IDs, raw part IDs and digests, including the IDs in undeclared flags.
+- Shows seven commit characters, registered executable parts and their publisher-declared powers.
+- By default, undeclared flags show the part kind.
+- **With `-v` or `--json`.** Includes the full commit, numeric IDs, raw part IDs and digests.
+- Those modes also show IDs from undeclared flags.
 - Look up a delisted package by full `owner/name` to see `[delisted]`.
 
 **Local lookup**
 
-- Works offline without changing the package or cache. Prints the review to stdout without prompting.
-- **Source** identifies the package and its match to `ks.lock`. **What it can do** lists capabilities of parts the targeted agents load. **What the code does** shows the publisher's declaration and code findings.
-- With `-v`, expands capabilities and shows every finding and unfollowed location, raw part IDs, commands, arguments, part digests and powers digests.
+- Works offline without changing the package or cache.
+- Prints the review to stdout without prompting.
+- **Source** identifies the package and its match to `ks.lock`.
+- **What it can do** lists capabilities of parts the targeted agents load.
+- **What the code does** shows the publisher's declaration and code findings.
+- **With `-v`.** Expands capabilities and shows every finding and unfollowed location.
+- Verbose output also shows raw part IDs, commands, arguments, part digests and powers digests.
 - Lists parts ignored by all targeted agents below the review, with reasons.
-- For a bare skill, follows the generated skill wrapper and includes frontmatter hooks. Marks loose hooks that cannot be skipped on their own.
-- If tree verification fails, lists recorded approvals and suggests `ks sync` to refresh the tree. With no approvals, reports that no executable parts can be listed.
+- **For a bare skill.** Follows the generated skill wrapper and includes frontmatter hooks.
+- Marks loose hooks that cannot be skipped on their own.
+- **Tree verification fails.** Lists recorded approvals and suggests `ks sync` to refresh the tree.
+- **With no approvals.** Reports that no executable parts can be listed.
 
 **Local JSON output**
 
@@ -497,21 +543,34 @@ $ ks info <package> [options]
 
 | Field | Meaning |
 | --- | --- |
-| `kind`, `id` | Part kind and raw ID. |
+| `kind` | Part kind. |
+| `id` | Raw part ID. |
 | `digest` | Part digest. |
-| `powers`, `declared` | The digest of the publisher's declaration and the declaration itself. The digest is null if no targeted agent runs the part. The declaration is null when unavailable. |
+| `powers` | Digest of the publisher's declaration. Null if no targeted agent runs the part. |
+| `declared` | Publisher's declaration. Null when unavailable. |
 | `sandbox` | The per-part [sandbox status](sandbox.md#reading-json) when the command definition is available. |
 | `path` | Definition file path, or null when only the lock is available. |
 | `agents` | Names of the targeted agents that can run the part. |
 | `ignored_reason` | Reason the targeted agents do not run the part, or null. |
 | `code` | Full code findings for a runnable part. Null for a lock-only entry or when no targeted agent loads the part, including a hook event that Codex does not load when Codex is the only target. |
 
-- `code.hosts`, `programs`, `writes`, `env` and `reads` contain `{name, file, line}` observations. `code.unfollowed` contains `{reason, file, line}` entries.
-- `code.download` is null or `{spec, source, exact, every_start}` for a recognized package download. `every_start` means the launcher requests a download on every start.
-- `code.files` gives `read` paths, `skipped` pairs of `[path, reason]` and `package_limit_reached`. `code.reader_version` identifies the findings format.
+| Code field | Meaning |
+| --- | --- |
+| `hosts` | Host observations as `{name, file, line}`. |
+| `programs` | Program observations as `{name, file, line}`. |
+| `writes` | Write observations as `{name, file, line}`. |
+| `env` | Environment observations as `{name, file, line}`. |
+| `reads` | Read observations as `{name, file, line}`. |
+- `code.unfollowed` contains `{reason, file, line}` entries.
+- `code.download` is null or `{spec, source, exact, every_start}` for a recognized package download.
+- `every_start` means the launcher requests a download on every start.
+- `code.files` gives `read` paths, `skipped` pairs of `[path, reason]` and `package_limit_reached`.
+- `code.reader_version` identifies the findings format.
 - JSON includes every observation regardless of `-v`.
 
-Lock-only labels in local info, `ks why`, `ks list` and `ks check --against` show the definition file only when the ID carries its path. For example, `pyright-lsp` identifies a server without its loader path.
+- Lock-only labels show the definition file only when the ID carries its path.
+- This applies to local info, `ks why`, `ks list` and `ks check --against`.
+- For example, `pyright-lsp` identifies a server without its loader path.
 
 ## ks new
 
