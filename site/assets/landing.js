@@ -10,6 +10,7 @@ if (navigator.clipboard?.writeText) {
         try {
             await navigator.clipboard.writeText(installCommand.textContent);
             copy.textContent = "Copied";
+            copy.setAttribute("aria-label", "Copied install commands");
             copyStatus.textContent = "Install commands copied.";
         } catch {
             const range = document.createRange();
@@ -18,10 +19,12 @@ if (navigator.clipboard?.writeText) {
             selection.removeAllRanges();
             selection.addRange(range);
             copy.textContent = "Selected";
+            copy.setAttribute("aria-label", "Selected install commands");
             copyStatus.textContent = "Automatic copy failed. Copy the selected commands.";
         }
         copyFeedback = setTimeout(() => {
             copy.textContent = "Copy";
+            copy.setAttribute("aria-label", "Copy install commands");
             copyStatus.textContent = "";
         }, 2000);
     });
@@ -49,7 +52,7 @@ command.replaceChildren(...letters);
 const output = Array.from(transcript.querySelectorAll("[data-output]"));
 const letterTime = 40;
 const firstOutput = letters.length * letterTime + 240;
-const blockTime = 860;
+const blockTime = 910;
 const duration = firstOutput + blockTime * (output.length - 1);
 
 let state = "idle";
@@ -57,7 +60,9 @@ let elapsed = 0;
 let segmentStarted;
 let frame;
 let inView = false;
+let commandInView = false;
 let autoplay = !motion.matches;
+let autoplayTimer;
 
 function updateControl(label) {
     toggle.textContent = label;
@@ -88,6 +93,7 @@ function tick(now) {
 
 function resume() {
     if (frame !== undefined || !inView) return;
+    render(elapsed);
     segmentStarted = performance.now();
     frame = requestAnimationFrame(tick);
 }
@@ -101,9 +107,9 @@ function suspend() {
 
 function start() {
     autoplay = false;
+    queueAutoplay();
     elapsed = 0;
     state = "playing";
-    render(0);
     updateControl("Pause");
     resume();
 }
@@ -111,7 +117,17 @@ function start() {
 function pause() {
     suspend();
     state = "paused";
+    render(duration);
     updateControl("Resume");
+}
+
+function queueAutoplay() {
+    if (!autoplay || !inView || !commandInView) {
+        clearTimeout(autoplayTimer);
+        autoplayTimer = undefined;
+    } else if (autoplayTimer === undefined) {
+        autoplayTimer = setTimeout(start, 1200);
+    }
 }
 
 toggle.addEventListener("click", () => {
@@ -129,12 +145,14 @@ toggle.addEventListener("click", () => {
 details.addEventListener("toggle", () => {
     if (!details.open) return;
     autoplay = false;
+    queueAutoplay();
     if (state === "playing") pause();
 });
 
 motion.addEventListener("change", (event) => {
     if (!event.matches) return;
     autoplay = false;
+    queueAutoplay();
     suspend();
     state = "idle";
     render(duration);
@@ -143,6 +161,7 @@ motion.addEventListener("change", (event) => {
 
 const observer = new IntersectionObserver(([entry]) => {
     inView = entry.intersectionRatio >= 0.75;
+    queueAutoplay();
     if (inView && state === "playing") {
         resume();
     } else if (!inView) {
@@ -152,8 +171,7 @@ const observer = new IntersectionObserver(([entry]) => {
 observer.observe(toggle.parentElement);
 
 const commandObserver = new IntersectionObserver(([entry]) => {
-    if (!entry.isIntersecting) return;
-    commandObserver.disconnect();
-    if (autoplay) start();
+    commandInView = entry.isIntersecting;
+    queueAutoplay();
 });
 commandObserver.observe(command);

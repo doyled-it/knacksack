@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Install agent skills and plugins for Claude Code and Codex with knacksack. Review what runs, sandbox declared commands, and pin installs in a lock file.">
+    <meta name="description" content="Install agent skills and plugins for Claude Code and Codex with knacksack. Review what runs, sandbox declared commands on macOS and Linux, and pin installs in a lock file.">
     <meta property="og:title" content="knacksack | Agent skills and plugins">
     <meta property="og:description" content="A package manager for Claude Code and Codex with a lock file, a trust review, and a sandbox.">
     <meta property="og:url" content="https://knacksack.doyled-it.com/">
@@ -55,7 +55,7 @@
                 <div class="install">
                     <div class="install-header">
                         <h2>Build from source</h2>
-                        <button type="button" id="copy-install" hidden>Copy</button>
+                        <button type="button" id="copy-install" aria-label="Copy install commands" hidden>Copy</button>
                     </div>
                     <pre><code id="install-command">git clone https://github.com/doyled-it/knacksack.git
 cd knacksack
@@ -109,16 +109,12 @@ ks cannot verify this code.
   <span class="bold success">y</span>  yes, install everything
   <span class="bold error">n</span>  no, install nothing <span class="bold">(default, same as Enter)</span></span>
 <span data-output><span class="bold">Let superpowers run this code?</span> <span class="info">yes</span></span>
-<span data-output><span class="muted">Resolved </span><span class="muted bold">1 package</span><span class="muted"> in </span><span class="muted">3.07s</span>
-<span class="bold success">Installed</span> 1 package in <span class="muted">7.14s</span>
+<span data-output><span class="muted">Resolved </span><span class="muted bold">1 package</span><span class="muted"> in </span><span class="muted">4.25s</span>
+<span class="bold success">Installed</span> 1 package in <span class="muted">9.31s</span>
  <span class="success">+</span> <span class="bold">superpowers</span> <span class="muted">7.1.0 (Claude Code, Codex)</span></span>
 
-<span data-output><span class="bold warning">Next</span>  restart Claude Code and Codex to load the changes</span>
-
-<span data-output><span class="bold error">Problem</span>  the agent has yet to trust this project
-         cause: ~/project
-         <span class="bold info">help</span>: open the project in the agent to review its trust
-               prompt</span></code></pre>
+<span data-output><span class="bold warning">Next</span>  restart Claude Code and Codex to load the changes
+note: created ~/.config/knacksack/ks.toml</span></code></pre>
                 </div>
             </figure>
         </section>
@@ -128,7 +124,7 @@ ks cannot verify this code.
             <ol>
                 <li>
                     <h3>Add a package</h3>
-                    <p>Point <code>ks add</code> at a Git repository or a configured marketplace. Use <code>-g</code> for your own setup, or add it to a project so your team can use it.</p>
+                    <p>Point <code>ks add</code> at a Git repository or a configured marketplace. Use <code>-g</code> for your own setup. To set up a project explicitly, run <code>ks init</code> before adding packages for your team.</p>
                 </li>
                 <li>
                     <h3>Review what can run</h3>
@@ -147,7 +143,8 @@ ks cannot verify this code.
                 <div>
                     <ul>
                         <li>Bring Claude Code or Codex. knacksack manages their plugins and skills.</li>
-                        <li>Sandboxing is available on macOS and supported Linux kernels. On Windows and for undeclared commands, review and approval apply, but commands run outside the knacksack sandbox. See the <a href="/docs/sandbox.html">sandbox guide</a> for the platform limits.</li>
+                        <li>knacksack can sandbox commands on macOS and on Linux with Landlock when the publisher declares their permissions. Other launches, including HTTP and prompt hooks, in-process modules, and all commands on Windows, run outside the knacksack sandbox. See the <a href="/docs/sandbox.html">sandbox guide</a> for the platform limits.</li>
+                        <li>Claude Code can run shell lines written inside a skill or command. knacksack counts them but does not review or sandbox them.</li>
                         <li>Use Git sources or marketplaces you configure. The public registry isn’t live yet.</li>
                     </ul>
                     <a class="cta" href="/docs/install.html">Read the install guide</a>

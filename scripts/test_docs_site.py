@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -59,12 +60,20 @@ class LandingTests(unittest.TestCase):
             "yes, install everything",
             "no, install nothing",
             "1 package in",
-            "the agent has yet to trust this project",
+            "note: created ~/.config/knacksack/ks.toml",
         ):
             self.assertIn(text, self.page)
         self.assertEqual(self.page.count('href="/docs/install.html"'), 2)
         summary = (docs_site.SITE / "SUMMARY.md").read_text(encoding="utf-8")
         self.assertIn("install.md", docs_site.summary_pages(summary))
+
+    def test_static_transcript_matches_the_global_install_summary(self):
+        transcript = self.page.split('id="terminal-transcript">', 1)[1].split("</pre>", 1)[0]
+        text = re.sub(r"<[^>]+>", "", transcript)
+        self.assertIn("Resolved 1 package in 4.25s\nInstalled 1 package in 9.31s", text)
+        self.assertTrue(text.endswith("note: created ~/.config/knacksack/ks.toml"))
+        self.assertNotIn("the agent has yet to trust this project", text)
+        self.assertNotIn("/Users/", text)
 
     def test_landing_assets_are_fingerprinted_with_the_social_image(self):
         with tempfile.TemporaryDirectory() as build_dir:
@@ -91,6 +100,7 @@ class LandingTests(unittest.TestCase):
             ("--terminal-primary", "--terminal", 4.5),
             ("--terminal-success", "--terminal", 4.5),
             ("--terminal-warning", "--terminal", 4.5),
+            ("--terminal-error", "--terminal", 4.5),
         ]
         self.assertEqual(docs_site.contrast_problems(palette, pairs=pairs), [])
 

@@ -258,5 +258,5 @@ runs each recorded a cumulative layout shift of 0, with the next section
 staying in place through playback.
 
 The terminal uses the December 29, 2026 Superpowers recording. The complete
-trust review is in the page source, and the recorded replay runs for about
-nine seconds. The screen check used the built site and the existing capture.
+trust review is in the page source, and the recorded global replay runs for
+about 8.2 seconds. The screen check used the built site and the existing capture.

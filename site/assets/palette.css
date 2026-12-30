@@ -6,6 +6,7 @@
     --terminal-text: #e2e2d7; /* oklch(0.91 0.015 105) */
     --terminal-success: #67d2cc;
     --terminal-warning: #e7ba54;
+    --terminal-error: #f5978d;
     --terminal-muted: #a7aa97;
     --terminal-primary: #b7c874; /* oklch(0.80 0.11 118) */
 
