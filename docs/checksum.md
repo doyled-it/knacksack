@@ -2,32 +2,38 @@
 
 <!-- diataxis: reference -->
 
-Every package in `ks.lock` carries a checksum, a fingerprint of its files. `ks` checks it before it installs anything. This page defines the bytes that are hashed so that another tool can reproduce the checksum. You need it only to verify a package yourself or to write a reader.
+This format defines the bytes to hash when reproducing a package's checksum.
 
-The registry index records this checksum for each published version. See the [registry index](registry-index.md).
-
-The Git reader uses the bytes and modes recorded in the commit. Changes in
-the working tree and checkout line-ending conversions have no effect on
-checksums from the Git reader. Directories, including empty directories,
-produce no entries. The exec domain uses the same framing for the shared
-code used in [executable part digests](executable-parts.md).
+- Every package in [`ks.lock`](lock.md#package-entries) records a checksum of its files.
+- `ks` verifies the checksum before installation.
+- Use these rules to verify a package yourself or write a reader.
+- The [registry index](registry-index.md#publish) records the checksum of each published version.
+- The Git reader uses the bytes and modes recorded in the commit.
+- Working-tree edits and checkout line-ending conversions leave Git reader checksums unchanged.
+- Directories, including empty ones, produce no entries.
+- The exec domain uses the same framing for shared code in [executable part digests](executable-parts.md).
 
 ## Entries and path validity
 
-Each entry has a path, a kind and content bytes. A path must be a non-empty,
-relative UTF-8 string with `/` separators. Leading slashes, absolute drive paths
-such as `C:/src`, backslashes and NUL bytes are invalid. Every segment must be
-non-empty and different from `.`, `..` and `.git`. The Git reader rejects paths
-that are invalid UTF-8. Duplicate paths are invalid, as is any entry whose
-path is a directory prefix of another entry, such as `a` with `a/b`.
+Each entry has a path, a kind, and content bytes.
 
-Sort by lexicographic UTF-8 byte order, comparing byte values as unsigned
-integers and placing a shorter identical prefix first. Preserve the exact
-path bytes, including case and Unicode representation. Paths that differ
-only in case can appear in the checksum input. The format also accepts
-drive-relative paths such as `C:foo` and `C:`, and case variants of `.git`
-such as `.Git`. The package store must reject drive-relative paths and
-case variants of `.git` before extraction.
+**Path rules**
+
+- A path must be a nonempty, relative UTF-8 string with `/` separators.
+- The Git reader rejects paths with invalid UTF-8.
+- Reject leading slashes, absolute drive paths such as `C:/src`, backslashes, and NUL bytes.
+- Reject empty segments, `.`, `..`, and `.git`.
+- Reject duplicate paths.
+- Reject an entry whose path is a directory prefix of another entry, such as `a` with `a/b`.
+- Sort lexicographically by UTF-8 bytes, comparing each byte as unsigned.
+- Sort a shorter identical prefix first.
+- Preserve exact path bytes, including case and Unicode representation.
+- Paths that differ only in case can appear in the checksum input.
+- The format accepts drive-relative paths such as `C:foo` and `C:`.
+- The format accepts case variants of `.git` such as `.Git`.
+- The package store must reject drive-relative paths and case variants of `.git` before extraction.
+
+**Git entries**
 
 | Git mode | Kind | Kind byte | Content bytes |
 | --- | --- | --- | --- |
@@ -36,23 +42,32 @@ case variants of `.git` before extraction.
 | `120000` | Symlink | `l` (`0x6c`) | Blob bytes containing the link target |
 | `160000` | Submodule | | Error |
 
-`entries_from_dir` reads test fixtures and local path dependencies. It skips
-`.git` entries at any depth and returns an error for non-UTF-8 names, sockets,
-FIFOs and devices. It hashes working-tree file bytes as read, so
-`core.autocrlf` can change a path dependency's digest. It reads symlink
-targets without following them. On Windows, it uses the target bytes as
-reported by the Rust standard library.
+**Directory entries**
 
-On Unix, a regular file is executable if its owner execute bit (`0o100`) is
-set. On Windows, a regular file is always a File. Git's recorded modes govern
-commit checksums on every platform.
+- `entries_from_dir` reads test fixtures and local path dependencies.
+- It skips `.git` entries at any depth.
+- It returns an error for non-UTF-8 names, sockets, FIFOs, and devices.
+- It hashes working-tree file bytes as read.
+- **`core.autocrlf`.** Line-ending conversion can change a path dependency's digest.
+- It reads symlink targets without following them.
+- **Windows symlinks.** It uses the target bytes reported by the Rust standard library.
+
+| Reader and platform | Mode rule |
+| --- | --- |
+| Directory reader on Unix | A regular file is Executable if its owner execute bit (`0o100`) is set. |
+| Directory reader on Windows | A regular file is always a File. |
+| Git reader on any platform | The commit checksum uses Git's recorded modes. |
 
 ## Byte layout
 
 Start the SHA-256 stream with the ASCII domain tag, including its final NUL.
-Use `knacksack-tree-v1\0` for the tree domain or `knacksack-exec-v2\0` for the exec
-domain. The exec v1 tag is retired. For each sorted entry, append the
-following fields in order.
+
+| Domain | Tag |
+| --- | --- |
+| Tree | `knacksack-tree-v1\0` |
+| Exec | `knacksack-exec-v2\0`. The exec v1 tag is retired. |
+
+For each sorted entry, append the following fields in order.
 
 | Field | Encoding |
 | --- | --- |
@@ -62,22 +77,29 @@ following fields in order.
 | Content length | Unsigned 64-bit big-endian byte count |
 | Content | Raw bytes |
 
-The stream ends immediately after the last entry. Format the SHA-256 digest
-as `sha256:` followed by exactly 64 lowercase hexadecimal digits. Any change
-to the bytes needs a new domain tag version.
+- End the stream immediately after the last entry.
+- Format the SHA-256 digest as `sha256:` followed by exactly 64 lowercase hexadecimal digits.
+- Any change to the bytes needs a new domain tag version.
 
 ## Test vectors
 
-Each fenced block contains one JSON vector. The `bytes_hex` field encodes the
-raw content as hexadecimal. V5 lists the Unicode paths as escapes for U+FF5E
-and U+1F600. Their relative order differs between UTF-8 bytes and UTF-16 code
-units. V3 and V6 contain the same entry and use different domain tags.
+Each fenced vector is one JSON object.
 
-Run `python3 docs/checksum-reference.py docs/checksum.md` to verify the vectors.
-The checker also accepts a JSON file containing one vector or an array of
-vectors.
+- `bytes_hex` encodes raw content in hexadecimal.
+- **V5.** The Unicode paths use escapes for U+FF5E and U+1F600.
+- **V5 ordering.** Their relative order differs between UTF-8 bytes and UTF-16 code units.
+- **V3 and V6.** The same entry uses different domain tags.
+- The checker also accepts a JSON file containing one vector or an array of vectors.
+
+To verify these vectors:
+
+```console
+$ python3 docs/checksum-reference.py docs/checksum.md
+```
 
 ### V1
+
+The V1 fixture is:
 
 ```checksum-vector
 {
@@ -89,6 +111,8 @@ vectors.
 ```
 
 ### V2
+
+The V2 fixture is:
 
 ```checksum-vector
 {
@@ -107,6 +131,8 @@ vectors.
 
 ### V3
 
+The V3 fixture is:
+
 ```checksum-vector
 {
   "name": "V3",
@@ -124,6 +150,8 @@ vectors.
 
 ### V4
 
+The V4 fixture is:
+
 ```checksum-vector
 {
   "name": "V4",
@@ -140,6 +168,8 @@ vectors.
 ```
 
 ### V5
+
+The V5 fixture is:
 
 ```checksum-vector
 {
@@ -173,6 +203,8 @@ vectors.
 
 ### V6
 
+The V6 fixture is:
+
 ```checksum-vector
 {
   "name": "V6",
@@ -190,9 +222,12 @@ vectors.
 
 ### V7
 
-V7 distinguishes whole-path byte order from segment-wise order. Its byte order
-is `a-`, `a.txt`, `a/b`, `a0`. The 300-byte payload also exercises a content
-length larger than one byte.
+V7 distinguishes whole-path byte order from segment-wise order.
+
+- The expected byte order is `a-`, `a.txt`, `a/b`, then `a0`.
+- The 300-byte payload exercises a content length larger than one byte.
+
+The whole-path ordering fixture is:
 
 ```checksum-vector
 {
@@ -212,6 +247,8 @@ length larger than one byte.
 
 A vector with `expect_error` gives the required error kind.
 
+The checker tests this input:
+
 ```checksum-vector
 {
   "name": "E1",
@@ -222,6 +259,8 @@ A vector with `expect_error` gives the required error kind.
   ]
 }
 ```
+
+The checker tests this input:
 
 ```checksum-vector
 {
@@ -234,6 +273,8 @@ A vector with `expect_error` gives the required error kind.
 }
 ```
 
+The checker tests this input:
+
 ```checksum-vector
 {
   "name": "E3",
@@ -244,6 +285,8 @@ A vector with `expect_error` gives the required error kind.
   ]
 }
 ```
+
+The checker tests this input:
 
 ```checksum-vector
 {
@@ -256,6 +299,8 @@ A vector with `expect_error` gives the required error kind.
 }
 ```
 
+The checker tests this input:
+
 ```checksum-vector
 {
   "name": "E5",
@@ -266,6 +311,8 @@ A vector with `expect_error` gives the required error kind.
   ]
 }
 ```
+
+The checker tests this input:
 
 ```checksum-vector
 {
@@ -278,6 +325,8 @@ A vector with `expect_error` gives the required error kind.
 }
 ```
 
+The checker tests this input:
+
 ```checksum-vector
 {
   "name": "E7",
@@ -289,6 +338,8 @@ A vector with `expect_error` gives the required error kind.
 }
 ```
 
+The checker tests this input:
+
 ```checksum-vector
 {
   "name": "E8",
@@ -299,6 +350,8 @@ A vector with `expect_error` gives the required error kind.
   ]
 }
 ```
+
+The checker tests this input:
 
 ```checksum-vector
 {
@@ -312,6 +365,8 @@ A vector with `expect_error` gives the required error kind.
 }
 ```
 
+The checker tests this input:
+
 ```checksum-vector
 {
   "name": "E10",
@@ -323,6 +378,8 @@ A vector with `expect_error` gives the required error kind.
   ]
 }
 ```
+
+The checker tests this input:
 
 ```checksum-vector
 {
@@ -338,10 +395,13 @@ A vector with `expect_error` gives the required error kind.
 
 ## TypeScript sketch
 
-This Node.js sketch assumes the entries have passed the validity rules above.
-Reject unpaired UTF-16 surrogates before encoding paths, since `TextEncoder`
-would replace them. Use `Buffer.compare` to compare the encoded bytes.
-JavaScript's default string sort compares UTF-16 code units.
+The Node.js sketch assumes the entries meet the [validity rules](#entries-and-path-validity).
+
+- Reject unpaired UTF-16 surrogates before path encoding because `TextEncoder` would replace them.
+- Use `Buffer.compare` to compare encoded bytes.
+- JavaScript's default string sort compares UTF-16 code units.
+
+To frame and hash validated entries in Node.js:
 
 ```typescript
 import { createHash } from "node:crypto";

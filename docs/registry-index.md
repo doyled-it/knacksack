@@ -2,21 +2,27 @@
 
 # Registry index format
 
-A registry publishes its packages as an index of signed files. `ks search`, `ks info` and the registry checks in `ks sync` read it. No public registry is live yet. Package authors need only the [declared powers](#declared-powers) section.
+Version 1 of the public registry index locates packages through signed files.
 
-This page defines the public registry index, version 1. The publish service writes it and the client reads it. The index is a locator: the client verifies every record against the git commit it names, and a lock entry always wins over the index.
+- The publish service writes the index.
+- `ks search`, `ks info`, and the registry checks in `ks sync` read it.
+- No public registry is live yet.
+- Package authors need only the [declared powers](#declared-powers) section.
+- For how the client checks the named commit and uses the lock, see [record verification](#verifying-a-record-against-git).
+- The index contains metadata only.
+- Package files stay in the author's repository.
 
 ## Change notes
 
-- Each entry of `executables` now carries `declared`, the declared powers of the hook or server as a canonical table that must hash to `powers`. This changes version 1 before any release, so `v`, the path and `min_client` stay as they are and no index with the old shape was ever published. A client that reads the new field needs no migration path.
-- `executables[].digest` now holds the per-part digest of one hook or MCP server. It previously meant the package-wide executable digest. No index with that earlier meaning was published. The change keeps the index byte layout, `v`, and `min_client`.
-- `executables[].kind` also accepts `lsp`, `monitor`, `module` and `setting`. The record fields, `v`, index path and `min_client` stay the same.
-
-The index holds metadata only. Package files stay in the author's repository.
+| Field | Version 1 change |
+| --- | --- |
+| `executables[].declared` | Adds the hook or server's [canonical powers table](#declared-powers), which must hash to `powers`. The change predates release. No index used the old shape, so a client reading this field needs no migration. `v`, the path, and `min_client` stay the same. |
+| `executables[].digest` | Holds the digest of one hook or MCP server, replacing the package-wide executable digest. No index was published with the earlier meaning. The byte layout, `v`, and `min_client` stay the same. |
+| `executables[].kind` | Also accepts `lsp`, `monitor`, `module`, and `setting`. The record fields, `v`, index path, and `min_client` stay the same. |
 
 ## Layout
 
-The index is a tree of static files. A client fetches one file per package, with conditional requests (`ETag`), as the crates.io sparse index does.
+The index is a tree of static files.
 
 | Path | Content |
 | --- | --- |
@@ -24,24 +30,50 @@ The index is a tree of static files. A client fetches one file per package, with
 | `v1/p/<owner>/<name>.jsonl` | One package: an append-only event log, one JSON object per line. |
 | `v1/s/<short>.json` | Short-name hint: the packages that use this short name. Derived, never authoritative. |
 
-`v1` in the path is the breaking-change boundary. A change that old clients cannot read gets a new directory.
+- The client fetches one file per package with conditional requests (`ETag`), as in the crates.io sparse index.
+- See [versioning](#versioning) for the boundary between compatible and breaking changes.
 
 ## Keys and names
 
-A package is keyed `<owner>/<name>`, written the same way in the file path and in a lock `via` locator (`registry:<owner>/<name>`).
+The package key is `<owner>/<name>` in the file path and in the lock locator `registry:<owner>/<name>`.
 
-- `owner` is a GitHub login in lowercase: `[a-z0-9]`, single hyphens between them, no leading or trailing hyphen, at most 39 bytes.
-- `name` follows the package-name rule from the manifest: 1 to 64 bytes matching `[a-z0-9][a-z0-9._-]*`.
-- Uppercase, Unicode and percent-encoding are invalid in both. Clients lowercase nothing: a key that is not already lowercase is an error.
-- Version 1 accepts only `github.com` sources for a package, and a lock entry with a `via` locator must have a `github.com` source, and the owner of the source repository must equal the registry `owner`. The namespace is proven by the publisher controlling that owner's repository.
-- `name` must equal `[package].name` in the package's `ks.toml` at the published commit, so a lock entry's `name` is the registry name.
-- The name skeleton is the name with every `-`, `_` and `.` removed. The service refuses a new name whose skeleton matches another name of the same owner. Names of different owners may share a skeleton; a short name that matches both is ambiguous and never resolves.
+| Field | Rule |
+| --- | --- |
+| `owner` | GitHub login, at most 39 bytes. Use lowercase `[a-z0-9]` with single hyphens between characters. Leading and trailing hyphens are invalid. |
+| `name` | [Manifest package name](manifest.md#package), 1 to 64 bytes matching `[a-z0-9][a-z0-9._-]*`. |
+
+- Both fields reject uppercase, Unicode, and percent-encoding.
+- Clients reject keys that are not already lowercase.
+- Version 1 accepts package sources on `github.com` only.
+- Registry lock locators require a `github.com` source and a repository owner matching the registry `owner`.
+- The publisher proves the namespace by controlling that owner's repository.
+- Registry `name` must equal `[package].name` in `ks.toml` at the published commit.
+- The lock uses this registry name.
+- A name's skeleton removes every `-`, `_`, and `.`.
+- **Same owner and skeleton.** The service rejects the new name.
+- **Different owners and same skeleton.** Both names may exist. A short name matching both never resolves because it is ambiguous.
 
 ## Package file
 
-A package file is UTF-8 with LF line endings, without a byte order mark. Each line is one JSON object of at most 65536 bytes, not counting the line feed. A carriage return anywhere in a line is invalid. Blank lines are invalid. Duplicate keys in an object are invalid at any depth, because two parsers can pick different values. A reader ignores unknown fields when the line's `v` is supported and rejects any line whose `v` is greater than it supports with the help line `run ks self update`.
+A package file is a UTF-8, append-only JSON Lines log.
 
-Every line has `v` (integer, 1) and `type`. The first line has type `identity` and no other line does. Lines are never edited or removed. A new fact is a new line.
+- Use LF line endings and omit the byte order mark.
+- Each line contains one JSON object.
+- The limit is 65,536 bytes per line, excluding the line feed.
+- Reject carriage returns anywhere in a line.
+- Reject blank lines.
+- Reject duplicate keys at every depth because different parsers can select different values.
+- **Supported `v`.** The reader ignores unknown fields.
+- **`v` newer than the reader supports.** The reader rejects the line with the help text `run ks self update`.
+- The first line must have type `identity`.
+- No other line may have type `identity`.
+- Existing lines are never edited or removed.
+- Append a line for each new fact.
+
+| Field on every line | Meaning |
+| --- | --- |
+| `v` | Integer, 1. |
+| `type` | Event type. |
 
 ### identity
 
@@ -53,11 +85,22 @@ Every line has `v` (integer, 1) and `type`. The first line has type `identity` a
 | `repo_id` | Integer | Immutable numeric GitHub repository id. |
 | `created_at` | Timestamp | When the service created the entry. |
 
-Timestamps are UTC, written `YYYY-MM-DDTHH:MM:SSZ`, and nothing else.
+- Use only UTC timestamps in `YYYY-MM-DDTHH:MM:SSZ` format.
 
 ### transfer
 
-A `transfer` line replaces the recorded `owner_id` or `repo_id`, and it is the only way to change them. It has `owner_id`, `repo_id`, `at` and `reason`. The service writes it only after a manual review. A `publish` line whose source repository does not match the latest recorded ids is refused by the service, so a recycled login or a transferred repository cannot take over a name.
+A `transfer` line is the only way to replace the recorded `owner_id` or `repo_id`.
+
+| Field | Meaning |
+| --- | --- |
+| `owner_id` | GitHub account ID. |
+| `repo_id` | GitHub repository ID. |
+| `at` | Timestamp. |
+| `reason` | Reason for the transfer. |
+
+- The service writes a transfer only after manual review.
+- The service refuses a publish whose source repository does not match the latest recorded IDs.
+- This prevents a recycled login or a transferred repository from taking over a name.
 
 ### publish
 
@@ -69,45 +112,111 @@ A `transfer` line replaces the recorded `owner_id` or `repo_id`, and it is the o
 | `tag` | String | The git tag that named the version. |
 | `checksum` | String | Tree checksum of the package folder at `commit`, `sha256:` and 64 lowercase hex digits. See [checksum](checksum.md). |
 | `dependencies` | Array | Declared dependencies, each `{name, req, source}`. `source` is a canonical `git+` source (a `path+` source is invalid) and is required, so a record never causes a short-name lookup. |
-| `executables` | Array | One `{kind, id, digest, powers, declared}` per executable part with declared powers that at least one supported agent runs. `kind`, `id`, `digest` and `powers` have the shape of a lock approval. `kind` is `hook`, `mcp`, `lsp`, `monitor`, `module` or `setting`. `digest` is the [per-part digest](executable-parts.md). `declared` is described in [declared powers](#declared-powers). |
+| `executables` | Array | One `{kind, id, digest, powers, declared}` per executable part with declared powers that at least one supported agent runs. See the [lock approval fields](lock.md#approval-entries) for `kind`, `id`, `digest`, and `powers`. See [declared powers](#declared-powers) for `declared`. |
 | `agents` | Array | Supported agents, `claude` and `codex`. |
 | `description` | String | Optional one-line description. |
 | `checks` | Object | Static check results: `manifest_valid` (boolean) and `flagged` (array of strings, empty when nothing was flagged). |
 | `publisher` | String | How the caller proved control: `oidc` or `device`. |
 | `published_at` | Timestamp | Set by the service. |
 
-Skill and command frontmatter hooks use the Markdown file path in a `hook` ID.
-Agent frontmatter hooks ignored by all supported agents are absent from
-`executables`.
+- See [hook IDs for skill and command frontmatter](executable-parts.md#loaders-and-part-ids).
+- Omit agent frontmatter hooks ignored by all supported agents from `executables`.
+- Each version is immutable.
+- A second `publish` with the same version makes the file invalid.
+- Build metadata is invalid in a version, so `1.0.0+a` and `1.0.0+b` cannot coexist.
+- `published_at` must be at or after the identity's `created_at`.
 
 #### Declared powers
 
-`declared` is required. It has exactly the keys `fs` (an object with `read` and `write`), `net`, `env` and `exec`, and every list is present, even when empty. A missing or extra key makes the file invalid. It holds the powers the package's `ks.toml` declares for the executable part.
+The required `declared` table records what the publisher's `ks.toml` declares for an executable part.
+
+| Field | Type |
+| --- | --- |
+| `fs` | Object with exactly `read` and `write`, both lists. |
+| `net` | List. |
+| `env` | List. |
+| `exec` | List. |
+
+- Every list is required, even when empty.
+- A missing or extra key invalidates the file.
+
+A canonical table has this shape:
 
 ```json
 {"fs":{"read":["~/.config/foo"],"write":[]},"net":["api.example.org"],"env":[],"exec":["git"]}
 ```
 
-- Each list is strictly ascending by UTF-8 bytes, so it has no duplicates. The manifest may declare entries in any order, with duplicates. The service writes the sorted, distinct set, which is the set the powers digest already hashes. Compare bytes, not UTF-16 code units: `"\uff5e"` sorts before `"\ud800\udc00"` (U+10000) because its UTF-8 bytes begin with `ef` and the others with `f0`.
-- At most 32 entries per list, at most 128 bytes per entry, and at most 4096 bytes of entries in one table. The constants are `MAX_POWER_ENTRIES`, `MAX_POWER_ENTRY_BYTES` and `MAX_POWER_TABLE_BYTES` in `knacksack_index::powers`. The manifest validation and the index parser use the same ones.
-- The `powers` digest must equal the [powers digest](lock.md#approval-entries) of this table. A line where it does not is invalid, and so is the whole file, like any other invalid line. The service refuses a publish before it would write such a line.
-- An entry is not empty. The parser checks shape, order, the caps and the digest, and nothing about the characters in an entry, because a stricter parser would invalidate lines that were valid when published if the unsafe-character list grows. The service writes only entries that passed the manifest rules below, and clients remove unsafe characters, and replace backticks, when they show an entry.
+**Order, limits, and digest**
 
-Manifest entries follow these rules, in `ks.toml` validation and again in the service: no blank entry; no control, bidirectional, zero-width, joiner, variation selector, filler, tag or non-ASCII space character (`knacksack_index::text::is_unsafe_entry`, the same list the service applies to hook and server IDs; descriptions and other prose use the narrower `is_unsafe`); no quote or backtick; `net` entries are ASCII without spaces, commas or semicolons; `fs` entries are rooted paths without `..` components. See the [authoring guide](authoring.md#check-your-work) for the `env` and `exec` entry rules.
+- Each list is strictly ascending by UTF-8 bytes, which rules out duplicates.
+- The manifest can declare entries in any order and can repeat them.
+- The service writes the sorted, distinct set used by the [powers digest](lock.md#approval-entries).
+- Compare UTF-8 bytes, not UTF-16 code units.
+- `"\uff5e"` sorts before `"\ud800\udc00"` (U+10000) because the UTF-8 bytes start with `ef` and `f0`, respectively.
 
-The table is the publisher's declaration. Nothing in the index enforces it, and the client checks it against the real manifest only when it writes a lock: it recomputes the digest from the fetched `ks.toml` and requires it to equal `powers`.
+| Scope | Maximum | Constant in `knacksack_index::powers` |
+| --- | --- | --- |
+| List | 32 entries | `MAX_POWER_ENTRIES` |
+| Entry | 128 bytes | `MAX_POWER_ENTRY_BYTES` |
+| Table | 4,096 bytes of entries | `MAX_POWER_TABLE_BYTES` |
 
-A version appears once. A second `publish` line with the same `version` makes the file invalid, and a `version` with build metadata (`1.0.0+a`) is invalid, so `1.0.0+a` and `1.0.0+b` cannot both exist. `published_at` must not be earlier than the identity's `created_at`. Versions are immutable.
+- Manifest validation and the index parser use the same limits.
+- The table must hash to `powers`.
+- A digest mismatch invalidates the line and the whole file, as any invalid line does.
+- The service refuses the publish before it writes such a line.
+
+**Parser, publisher, and client**
+
+- Entries must be nonempty.
+- The parser checks shape, order, limits, and the digest.
+- The parser never checks which characters an entry contains, so a longer unsafe-character list cannot invalidate previously valid lines.
+- The service writes only entries that pass the manifest rules.
+- When displaying entries, clients remove unsafe characters and replace backticks.
+- The index records the declaration without enforcing it.
+- The client checks the table against the fetched manifest only when writing a lock. See [record verification](#verifying-a-record-against-git).
+
+**Manifest entry rules**
+
+Both `ks.toml` validation and the publish service apply these rules.
+
+- Reject blank entries.
+- Reject quotes and backticks.
+- Reject the following characters using `knacksack_index::text::is_unsafe_entry`:
+  - Control
+  - Bidirectional
+  - Zero-width
+  - Joiner
+  - Variation selector
+  - Filler
+  - Tag
+  - Non-ASCII space
+- The service uses the same list for hook and server IDs.
+- Descriptions and other prose use the narrower `is_unsafe`.
+
+| Entry | Rule |
+| --- | --- |
+| `net` | ASCII without spaces, commas, or semicolons. |
+| `fs` | Rooted paths without `..` components. |
+| `env` and `exec` | See the [authoring guide](authoring.md#check-your-work). |
 
 ### yank, unyank, delist
 
-- `yank` has `version`, `kind`, `reason` and `at`. `kind` is `yank` or `malware`. A yanked version is skipped by new resolutions and stays installable from a lock, with a warning. A `malware` yank also fails a `--locked` install.
-- `unyank` has `version` and `at`. It is invalid for a version with a `malware` yank.
-- `delist` has `reason` and `at`. It removes the package from short-name resolution and search. A full `owner/name` still resolves, and install warns.
+| Line type | Fields | Result |
+| --- | --- | --- |
+| `yank` | `version`, `kind`, `reason`, and `at` | New resolutions skip the version. The locked version stays installable, with a warning. |
+| `unyank` | `version` and `at` | Invalid after a `malware` yank for the version. |
+| `delist` | `reason` and `at` | Removes the package from short-name resolution and search. Full `owner/name` still resolves, and install warns. |
 
-A `yank`, `unyank` or `delist` line may only refer to a version that an earlier line published, and a `delist` needs at least one earlier `publish`. A plain `yank` after a `malware` yank leaves the version in the `malware` state. The state of a version is the result of its lines read in order.
+- Yank `kind` is `yank` or `malware`.
+- **`malware` yank.** A `--locked` install also fails.
+- Any version referenced by `yank`, `unyank`, or `delist` must have an earlier `publish` line.
+- A `delist` needs at least one earlier `publish`.
+- A plain `yank` after a `malware` yank leaves the version in the `malware` state.
+- Read lines in order to determine the version state.
 
 ## meta.json
+
+`meta.json` describes and authenticates a snapshot.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -117,10 +226,12 @@ A `yank`, `unyank` or `delist` line may only refer to a version that an earlier 
 | `expires_at` | Timestamp | The client refuses the snapshot after this time. |
 | `cooling_days` | Integer | Cooling period for short names, 7 in version 1. |
 | `min_client` | String | Lowest client version that can read this index. |
-| `snapshot_digest` | String | `sha256:` digest of the exact bytes of `v1/snapshot.json`. |
-| `signature` | Object | `{key_id, value}`, `value` is base64. |
+| `snapshot_digest` | String | SHA-256 of the exact bytes served as `v1/snapshot.json`, written as `sha256:` and 64 lowercase hex digits. |
+| `signature` | Object | `{key_id, value}`, where `value` is base64. |
 
-`snapshot_digest` is SHA-256 of the bytes of `v1/snapshot.json` as served, written `sha256:` and 64 lowercase hex digits. A client fetches `meta.json` and `v1/snapshot.json`, checks the digest, and then checks every package file or hint it reads against the snapshot. It never needs to read the whole index.
+- The client fetches `meta.json` and `v1/snapshot.json`, then checks the snapshot digest.
+- It checks each package file or hint it reads against the snapshot.
+- It never needs to read the whole index.
 
 The signed message is these lines in order, each ending in a line feed:
 
@@ -134,56 +245,174 @@ min_client=<min_client>
 snapshot_digest=<snapshot_digest>
 ```
 
-`min_client` is signed so that a mirror cannot lower it to push an old client onto a newer index. The parser rejects a `min_client` that contains a line break, because it would not fit on one signed line. The signature is Ed25519 over those bytes, made by an online signing key that `v1/keys.json` lists. The client pins root keys only; neither `meta.json` nor `keys.json` supplies a trusted root. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client, and the key holder and the rotation steps are a decision for the registry service.
+- The signature covers `min_client` so a mirror cannot lower it to push an old client onto a newer index.
+- The parser rejects a line break in `min_client` because the value must fit on one signed line.
+- An online signing key listed in `v1/keys.json` signs those bytes using Ed25519.
+- The client pins root keys only.
+- Neither `meta.json` nor `keys.json` supplies a trusted root.
+- The parser preserves the signature as text.
+- Signature verification belongs to the client.
+- The client checks the signature's base64 form during verification.
+- The client enforces `min_client` and `cooling_days`.
+- The registry service decides who holds the key and how to rotate it.
 
 ## snapshot.json
+
+The snapshot lists every file under `v1/p/` and `v1/s/`.
+
+A snapshot entry has this shape:
 
 ```json
 {"v":1,"files":{"v1/p/owner/name.jsonl":{"sha256":"<64 hex>","len":123}}}
 ```
 
-`files` lists every file under `v1/p/` and `v1/s/`, keyed by its path relative to the index root. `sha256` is the lowercase hex SHA-256 of the file bytes and `len` its length in bytes. A path outside `v1/p/` and `v1/s/`, such as `meta.json`, is invalid. The reader rejects duplicate keys. The service writes keys in UTF-8 byte order with no insignificant whitespace, and the digest in `meta.json` covers those exact bytes. A file the client reads must be listed, and its bytes must match `sha256` and `len`, or the client treats the snapshot as stale and refetches without cache once before failing.
+| Field | Meaning |
+| --- | --- |
+| `v` | Format version, 1. |
+| `files` | Map keyed by file path relative to the index root. |
+| `sha256` | Lowercase hexadecimal SHA-256 of the file bytes. |
+| `len` | File length in bytes. |
+
+- A path outside `v1/p/` and `v1/s/`, such as `meta.json`, is invalid.
+- The reader rejects duplicate keys.
+- The service writes keys in UTF-8 byte order with no insignificant whitespace.
+- The digest in `meta.json` covers those exact bytes.
+- Every file the client reads must appear in the snapshot.
+- The file must match both `sha256` and `len`.
+- **Missing entry or mismatch.** The client treats the snapshot as stale and refetches once without cache before failing.
 
 ## keys.json
+
+An offline root key signs `keys.json` to delegate signing to online keys.
+
+A key list has this shape:
 
 ```json
 {"v":1,"serial":1,"expires_at":"2027-01-01T00:00:00Z","keys":[{"key_id":"k1","public":"<base64>","not_before":"2026-12-01T00:00:00Z","not_after":"2027-03-01T00:00:00Z"}],"signature":{"key_id":"root1","value":"<base64>"}}
 ```
 
-`keys.json` delegates signing to online keys. A root key held offline signs it. The signed message is `knacksack-keys-v1`, then `serial=<serial>`, `expires_at=<expires_at>`, and one `key=<key_id>,<public>,<not_before>,<not_after>` line per key in UTF-8 byte order of `key_id`, each line ending in a line feed. A `meta.json` signature is valid only when its `key_id` is listed, the signing time falls between `not_before` and `not_after`, and the list verifies against a pinned root key. The client keeps the highest `serial` of `keys.json` it has accepted. Revoking an online key means publishing a new `keys.json` without it. Rotating a root key needs a client release. The parser keeps `public` and `value` as text; verification belongs to the client.
+| Field | Meaning |
+| --- | --- |
+| `v` | Format version, 1. |
+| `serial` | Key-list publication serial. |
+| `expires_at` | Key-list expiration timestamp. |
+| `keys` | Listed online keys and their validity windows. |
+| `key_id` | Key identifier. |
+| `public` | Online public key, kept as text by the parser. |
+| `not_before` | Start of a key's signing window. |
+| `not_after` | End of a key's signing window. |
+| `signature` | Root signature with a `key_id` and `value`. The parser keeps `value` as text. |
 
-A client stores the highest `serial` it has accepted and refuses a lower one, an expired snapshot, or a `generated_at` more than one day ahead of its own clock.
+**Signed lines**
+
+Each line ends in a line feed.
+
+1. `knacksack-keys-v1`
+2. `serial=<serial>`
+3. `expires_at=<expires_at>`
+4. One `key=<key_id>,<public>,<not_before>,<not_after>` per key in UTF-8 byte order of `key_id`.
+
+**Signature acceptance**
+
+The client accepts a `meta.json` signature only when all these conditions hold.
+
+- Its `key_id` appears in the key list.
+- The signing time falls between `not_before` and `not_after`.
+- The list verifies against a pinned root key.
+
+**Rotation and freshness**
+
+- Revoke an online key by publishing a new `keys.json` without it.
+- Rotate a root key through a client release.
+- The client keeps the highest `keys.json` serial it has accepted.
+- The client also stores the highest `meta.json` `serial` it has accepted.
+
+| Snapshot case | Client result |
+| --- | --- |
+| Serial below the highest accepted | Refuse. |
+| Expired snapshot | Refuse. |
+| `generated_at` more than one day ahead of the client's clock | Refuse. |
 
 ## Short-name hint
 
-`v1/s/<short>.json` is `{"v":1,"short":"<short>","candidates":[{"owner":"...","name":"..."}]}`. A client treats it as a list of files to read. It reads each candidate's package file, trusts only that file, and ignores a candidate whose name differs from `short`. A candidate that the hint names and the snapshot does not list is an error, because the hint would otherwise hide a package from the ambiguity check.
+`v1/s/<short>.json` identifies candidate package files for a short name.
+
+The hint has this shape:
+
+```json
+{"v":1,"short":"<short>","candidates":[{"owner":"...","name":"..."}]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Format version, 1. |
+| `short` | Short name used for the lookup. |
+| `candidates` | Package identities, each with an `owner` and a `name`. |
+
+- The client reads each candidate's package file and trusts only that file.
+- **Candidate name differs from `short`.** Ignore it.
+- **Candidate missing from the snapshot.** Report an error because the hint would otherwise hide a package from the ambiguity check.
 
 ## Short-name resolution
 
-`ks add <short>` resolves to a registry package only when all of these hold:
+`ks add <short>` resolves to a registry package only when all the following conditions hold.
 
-1. Exactly one candidate exists across the hint and the user's own sources. Two candidates make an error that lists the full names.
-2. The package's `identity.created_at` is at least `cooling_days` before the client's effective time, which is the `generated_at` of the signed `meta.json`, never the local clock. A user setting may lengthen the period and never shorten it.
-3. The package is not delisted. A delisted candidate still counts toward rule 1, so delisting a package never makes another candidate unambiguous.
+1. Exactly one candidate exists across the hint and the user's own sources.
+2. The package's `identity.created_at` is at least `cooling_days` before the client's effective time.
+3. The package is not delisted.
 
-A full `owner/name` skips these rules. A minimum release age for upgrades is a client policy and has no field in the index.
+- **Two candidates.** Resolution reports an error listing the full names.
+- The effective time is the signed `meta.json` field `generated_at`.
+- The local clock never determines the cooling period.
+- A user setting may lengthen the period and never shorten it.
+- A delisted candidate still counts toward rule 1.
+- Delisting never makes another candidate unambiguous.
+- A full `owner/name` skips these rules.
+- A minimum release age for upgrades is a client policy with no index field.
 
 ## Verifying a record against git
 
-The client checks a record before it writes anything to the lock. Any mismatch stops the install.
+The client checks the record against the named commit before writing anything to the lock.
+
+- Any mismatch in these steps stops the install.
 
 1. Fetch `source` and read `commit`. The commit must exist.
-2. Compute the tree checksum of the package folder at that commit and require it to equal `checksum`.
-3. Read `ks.toml` at that commit and require `[package].name` to equal the registry `name`.
-4. The set of executable parts with powers tables in the package must match `executables` by kind and ID. Every table must name a part that a supported agent runs. For each entry, compute the [per-part digest](executable-parts.md) of the matching part and require it to equal `digest`. The `powers` digest must equal the digest of the matching powers table in the manifest.
+2. Compute the package folder's tree checksum at that commit. Require it to equal `checksum`.
+3. Read `ks.toml` at that commit. Require `[package].name` to equal the registry `name`.
+4. Verify `executables` as described below.
 5. Require `source` to name the same GitHub owner as the registry `owner`.
 
-Agreement with an existing lock entry is a separate check. The lock's `source`, `commit` and `checksum` must equal the record's. A difference is reported and the lock is not changed. A locked package whose version carries a `malware` yank fails `--locked` installs, and a changed `owner_id` is reported.
+**Executable verification**
+
+- Match the set of parts with manifest powers tables to `executables` by kind and ID.
+- Each powers table must name a part a supported agent runs.
+- Compute each matching [per-part digest](executable-parts.md) and require it to equal `digest`.
+- Compute the digest of the matching manifest powers table and require it to equal `powers`.
+
+**Existing lock**
+
+- A lock entry takes precedence over the index.
+- The client separately compares the lock's `source`, `commit`, and `checksum` with the record.
+- All three fields must match.
+- The client reports differences and leaves the lock unchanged.
+- See [yank handling](#yank-unyank-delist) for a locked version with a `malware` yank.
+- The client reports a changed `owner_id`.
 
 ## Trust model
 
-The root of trust in version 1 is the signing key the client pins, together with the publish service that holds the private key. A compromised CDN can withhold updates until `expires_at` and cannot alter a file or roll the index back. The lock pins `commit` and `checksum`, so a changed index cannot change an installed package, and `ks check` reports lock changes that add approvals.
+Version 1 relies on the signing key pinned by the client and the publish service that holds the private key.
+
+- A compromised CDN can withhold updates until `expires_at`.
+- It cannot alter an index file or roll back the index.
+- The lock's pinned `commit` and `checksum` keep a changed index from changing an installed package.
+- `ks check` reports lock changes that add approvals.
 
 ## Versioning
 
-`index_version`, the `v1` path and the `v` of each line version the format. A change that adds an optional field keeps `v`. A change that removes or reinterprets a field raises `v` and the path.
+The format uses `index_version`, the `v1` path, and each line's `v`.
+
+| Change | Version effect |
+| --- | --- |
+| Add an optional field | Keep `v`. |
+| Remove or reinterpret a field | Raise `v` and change the path. |
+| Make any change old clients cannot read | Use a new directory. |
