@@ -32,7 +32,7 @@ use crate::{
     marketplace::folder,
     output::{
         capabilities::{self, Capability, Tier},
-        code::{self, PartFindings},
+        code::{self, MarkdownShell, PartFindings},
         diagnostic::Diagnostic,
         powers::{POWERS_CHANGED, write_prompt_declaration},
         script::{self, Launch},
@@ -195,6 +195,8 @@ pub struct Needed {
     definition: Option<(PartSource, String)>,
     #[serde(skip)]
     findings: Option<PartFindings>,
+    #[serde(skip)]
+    markdown_shell: Vec<MarkdownShell>,
     #[serde(flatten)]
     sandbox: States,
     #[serde(skip)]
@@ -280,6 +282,7 @@ impl Needed {
             part_kind: approval.kind,
             definition: source.map(|command| (part.source, command.path.clone())),
             findings: None,
+            markdown_shell: Vec::new(),
             sandbox: States::default(),
             sandbox_address: source.and_then(|command| command.agent_address.clone()),
             selector: part.selector(),
@@ -401,6 +404,7 @@ impl Needed {
             part_kind: kind,
             definition: None,
             findings: None,
+            markdown_shell: Vec::new(),
             sandbox: States(
                 agents
                     .iter()
@@ -818,6 +822,7 @@ pub(crate) fn locked_review_sections(
     (lock, manifest_dir): (&Lock, &Path),
     (parts, manifest, sandbox): (&[ExecPart], &Manifest, &crate::sandbox::part::ScopeStatus),
     findings: &BTreeMap<(ApprovalKind, &str), PartFindings>,
+    markdown_shell: &[MarkdownShell],
     verbose: bool,
 ) -> Vec<ReviewSection> {
     let version = package.version.as_ref().map(ToString::to_string);
@@ -833,7 +838,7 @@ pub(crate) fn locked_review_sections(
         .collect::<Vec<_>>();
     let commands: Vec<_> = parts.iter().map(ExecutableCommand::from).collect();
     let event_scripts = event_scripts(&commands);
-    let needed: Vec<_> = parts
+    let mut needed: Vec<_> = parts
         .iter()
         .zip(&commands)
         .filter_map(|(part, command)| {
@@ -874,18 +879,23 @@ pub(crate) fn locked_review_sections(
     let mut sections = vec![ReviewSection::render("Source", |out| {
         write_source(out, theme, &source, folder.as_ref(), false, true)?;
         write_review_agents(out, theme, &targets)?;
-        if needed.is_empty() {
+        if needed.is_empty() && markdown_shell.is_empty() {
             writeln!(out, "\nRuns no code of its own.")?;
         }
         Ok(())
     })];
-    if !needed.is_empty() {
+    if let Some(first) = needed.first_mut() {
+        first.markdown_shell = markdown_shell.to_vec();
         let parts: Vec<_> = needed.iter().collect();
         let mut preview = HookPreview::new(verbose);
         let [mut capabilities, code] =
             decision_sections(theme, &parts, &targets, false, &mut preview);
         capabilities.lines.extend(preview.omission_lines(theme));
         sections.extend([capabilities, code]);
+    } else if !markdown_shell.is_empty() {
+        sections.push(ReviewSection::render("What the code does", |out| {
+            code::write_markdown_shell(out, theme, markdown_shell, verbose, "", None)
+        }));
     }
     sections
 }
@@ -1113,7 +1123,11 @@ fn write_code_body(
         .iter()
         .zip(parts)
         .map(|(name, part)| (name.as_str(), part.findings.as_ref()));
-    write_findings_slot(out, theme, findings, verbose)
+    write_findings_slot(out, theme, findings, verbose)?;
+    if let Some(part) = parts.iter().find(|part| !part.markdown_shell.is_empty()) {
+        code::write_markdown_shell(out, theme, &part.markdown_shell, verbose, "", None)?;
+    }
+    Ok(())
 }
 
 fn write_mixed_declarations(
@@ -2313,6 +2327,7 @@ fn preview_targets(
     };
     let mut needed = Vec::new();
     let mut prepared = BTreeMap::new();
+    let mut claude_packages = BTreeSet::new();
     for &adapter in adapters {
         let agent = adapter.agent();
         if !engine::present(env, &session.scope, agent) {
@@ -2353,6 +2368,9 @@ fn preview_targets(
                 .collect(),
         )?;
         for package in &wanted.packages {
+            if agent == Agent::Claude {
+                claude_packages.insert(package.name.clone());
+            }
             prepared
                 .entry(package.name.clone())
                 .or_insert_with(|| package.clone());
@@ -2372,7 +2390,11 @@ fn preview_targets(
         )?;
     }
     describe_folders(&mut needed, lock, session.manifest_dir())?;
-    describe_code_findings(&mut needed, &prepared.into_values().collect::<Vec<_>>());
+    describe_code_findings(
+        &mut needed,
+        &prepared.into_values().collect::<Vec<_>>(),
+        |name| claude_packages.contains(name),
+    );
     if let Some(previous) = previous {
         describe_history(
             &mut needed,
@@ -2687,22 +2709,32 @@ pub(super) fn describe_folders(
 }
 
 /// Read only the reviewed parts, in one batch per verified preview tree.
-pub(super) fn describe_code_findings(needed: &mut [Needed], packages: &[DesiredPackage]) {
+pub(super) fn describe_code_findings(
+    needed: &mut [Needed],
+    packages: &[DesiredPackage],
+    targets_claude: impl Fn(&str) -> bool,
+) {
     for package in packages {
+        let Some(first) = needed.iter().position(|part| part.package == package.name) else {
+            continue;
+        };
         let requested: BTreeMap<_, _> = needed
             .iter()
             .enumerate()
             .filter(|(_, part)| part.package == package.name)
             .map(|(index, part)| ((part.part_kind, part.id.as_str()), index))
             .collect();
-        if requested.is_empty() {
-            continue;
-        }
         let Ok(entries) =
             desired::verified_entries(&package.name, &package.checksum, &package.tree)
         else {
             continue;
         };
+        let markdown_shell = code::markdown_shell(
+            &entries,
+            package.kind,
+            targets_claude(&package.name),
+            &package.without,
+        );
         let Ok(executable) = executable_parts(&entries, &EntryFiles::new(&entries)) else {
             continue;
         };
@@ -2712,6 +2744,7 @@ pub(super) fn describe_code_findings(needed: &mut [Needed], packages: &[DesiredP
                 Some((part, *index))
             })
             .unzip();
+        needed[first].markdown_shell = markdown_shell;
         for ((part, index), findings) in
             parts
                 .iter()
@@ -3607,7 +3640,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parts.len(), 4);
-        describe_code_findings(&mut parts, &[package]);
+        describe_code_findings(&mut parts, &[package], |_| true);
         let review = review_lines(&parts, false).join("\n");
         assert!(
             review.contains(

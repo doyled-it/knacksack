@@ -66,6 +66,44 @@ fn checks_a_new_skill_without_errors() {
 }
 
 #[test]
+fn check_reports_body_shell_without_executable_parts_for_claude_only() {
+    let (_dir, root) = scaffold("--skill");
+    put(
+        &root,
+        "SKILL.md",
+        "---\nname: sample\ndescription: Sample skill\n---\n!`echo hi`\n\n```!\necho there\n```\n",
+    );
+    ks(&root, &["check"])
+        .assert()
+        .success()
+        .stderr(contains("2 shell command lines in 1 file"));
+    ks(&root, &["check", "-v"])
+        .assert()
+        .success()
+        .stderr(contains("`SKILL.md` (1 inline, 1 fenced)"));
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr("");
+    let output = ks(&root, &["check", "--json"])
+        .assert()
+        .success()
+        .stderr("");
+    assert_eq!(
+        document(&output)["markdown_shell"],
+        json!([
+            {"plugin":"sample", "plugin_path":null, "files":[{"path":"SKILL.md", "inline_lines":1, "fenced_lines":1}]}
+        ])
+    );
+    let manifest = fs::read_to_string(root.join("ks.toml")).unwrap();
+    put(&root, "ks.toml", &format!("agents = ['codex']\n{manifest}"));
+    ks(&root, &["check"])
+        .assert()
+        .success()
+        .stderr(contains("shell command lines").not());
+}
+
+#[test]
 fn checks_a_new_plugin_without_errors() {
     assert_clean("--plugin", "plugin");
 }

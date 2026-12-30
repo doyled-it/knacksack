@@ -267,6 +267,8 @@ $ ks sync [options]
 - The default view shows the capability that says the module runs inside the agent.
 - Reviews and local queries show unknown hook types with their supplied commands and arguments.
 - Local `ks why` and `ks info` use the same declaration wording.
+- **Claude Code targets.** Sync and add show a [Markdown shell advisory](sandbox.md) in the trust review or as an install note.
+- `--quiet` and `--json` hide the standalone note.
 - See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining, and leaving out parts.
 
 **JSON output**
@@ -398,6 +400,8 @@ $ ks why <package> [options]
 - **With `--json`.** `executables` lists parts a targeted agent loads in the queried package.
 - Each executable entry has `kind`, `id`, `path`, and `code`.
 - The `code` field uses the [local info format](#ks-info).
+- Reports shell command lines in the queried package's Claude Code skills and commands. Use `-v` for counts by file.
+- With `--json`, matches appear in `markdown_shell` with the [local info file entries](#ks-info).
 - An external folder marketplace shows the declared and absolute paths on the `marketplace folder:` line.
 - JSON gives those paths as `marketplace_folder.declared` and `marketplace_folder.resolved`.
 - **Missing cached remote tree.** Run [`ks lock --restore-cache`](#ks-lock) in the same scope, then repeat the query shown by `ks why`.
@@ -531,6 +535,7 @@ $ ks info <package> [options]
 - Lists parts ignored by all targeted agents below the review, with reasons.
 - **For a bare skill.** Follows the generated skill wrapper and includes frontmatter hooks.
 - Marks loose hooks that cannot be skipped on their own.
+- Reports shell command lines in Claude Code skills and commands. Use `-v` for paths and counts by file.
 - **Tree verification fails.** Lists recorded approvals and suggests `ks sync` to refresh the tree.
 - **With no approvals.** Reports that no executable parts can be listed.
 
@@ -564,6 +569,7 @@ $ ks info <package> [options]
 - `code.files` gives `read` paths, `skipped` pairs of `[path, reason]`, and `package_limit_reached`.
 - `code.reader_version` identifies the findings format.
 - JSON includes every observation regardless of `-v`.
+- When shell command lines are found in Claude Code skills or commands, `package.markdown_shell` lists `{path, inline_lines, fenced_lines}` for each matching file.
 
 ## ks new
 
@@ -618,6 +624,8 @@ $ ks check [options]
 - The default view shows one definition-site location per name in each group.
 - Use `-v` for all distinct findings and unfollowed locations.
 - `--quiet` suppresses these notes.
+- Reports shell command lines in Claude Code skills and commands as a text note. Use `-v` for counts by file.
+- With `--json`, matches appear in a top-level `markdown_shell` array of `{plugin, plugin_path, files}`. Its `files` use the [local info file entries](#ks-info).
 - JSON puts notes in `warnings` with `"level": "note"`.
 - Findings appear only in the top-level `code` array.
 

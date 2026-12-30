@@ -16,7 +16,7 @@ use crate::{
     manifest::Manifest,
     marketplace::folder,
     output::{
-        code::{self, CodeView, PartFindings},
+        code::{self, CodeView, MarkdownShell, PartFindings},
         diagnostic::Diagnostic,
         powers, sanitize, sync,
         theme::Theme,
@@ -34,6 +34,7 @@ struct ReadPackage {
     kind: PackageKind,
     manifest: Manifest,
     parts: Vec<(ExecPart, PartFindings, States)>,
+    markdown_shell: Vec<MarkdownShell>,
 }
 
 pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
@@ -114,6 +115,9 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
                 sandbox.add_json_fields(&mut fields);
                 fields
             }).collect::<Vec<_>>());
+            if !reading.markdown_shell.is_empty() {
+                fields["markdown_shell"] = json!(reading.markdown_shell);
+            }
         }
         Ok(fields)
     });
@@ -135,6 +139,12 @@ fn read_package(
     let (kind, selection) =
         super::scope::local_parts(&entries, package).map_err(|error| error.to_string())?;
     let manifest = approval_manifest(&entries)?;
+    let markdown_shell = code::markdown_shell(
+        &entries,
+        kind,
+        desired::targets(package, Agent::Claude),
+        &package.without,
+    );
     let runs = |part: &ExecPart| {
         [Agent::Claude, Agent::Codex]
             .into_iter()
@@ -159,6 +169,7 @@ fn read_package(
         kind,
         manifest,
         parts,
+        markdown_shell,
     }))
 }
 
@@ -232,7 +243,15 @@ fn write_explanation(
             .iter()
             .zip(&reading.parts)
             .map(|(label, (_, findings, _))| (label.as_str(), Some(findings)));
-        return code::write_prompt(out, theme, findings, verbose, "  ").map(|_| ());
+        code::write_prompt(out, theme, findings, verbose, "  ")?;
+        return code::write_markdown_shell(
+            out,
+            theme,
+            &reading.markdown_shell,
+            verbose,
+            "  ",
+            None,
+        );
     }
     let error = reading.as_ref().err();
     if error.is_some() || package.approvals.is_empty() {

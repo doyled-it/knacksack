@@ -4639,6 +4639,250 @@ fn a_piped_dry_run_shows_plain_review_headings() {
         .stderr(contains("\x1b[?1049h").not());
 }
 
+#[test]
+fn body_shell_note_in_dry_run_review_respects_agent_and_verbosity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[4..]);
+    put_body_shell_skills(&root.join("plugin"));
+    command(root)
+        .args(["sync", "--dry-run", "--agent", "claude"])
+        .assert()
+        .success()
+        .stdout(contains("2 shell command lines in 1 file").count(1))
+        .stdout(contains("skills/active/SKILL.md").not());
+    command(root)
+        .args(["sync", "--dry-run", "--agent", "claude", "-v"])
+        .assert()
+        .success()
+        .stdout(contains("skills/active/SKILL.md` (1 inline, 1 fenced)"))
+        .stdout(contains("skills/plain/SKILL.md").not());
+    #[cfg(unix)]
+    command(root)
+        .args(["sync", "--dry-run", "--agent", "codex"])
+        .assert()
+        .success()
+        .stdout(contains("shell command lines").not());
+}
+
+#[cfg(unix)]
+#[test]
+fn body_shell_note_for_unattended_install_and_body_only_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[]);
+    let path = root.join("plugin/SKILL.md");
+    fs::write(
+        &path,
+        "---\nname: demo\ndescription: Sample skill\n---\n!`echo hi`\n",
+    )
+    .unwrap();
+    let sync = || {
+        let mut cmd = command(root);
+        cmd.args(["sync", "--agent", "claude"]);
+        cmd
+    };
+    sync()
+        .assert()
+        .success()
+        .stderr(contains("note: demo: 1 shell command line in 1 file").count(1));
+    sync()
+        .assert()
+        .success()
+        .stderr(contains("Audited"))
+        .stderr(contains("shell command line").not());
+
+    for (opts, body) in [
+        (&["-v"][..], "!`echo verbose`"),
+        (&["--quiet"], "!`echo quiet`"),
+        (&["--json"], "!`echo json`"),
+    ] {
+        fs::write(
+            &path,
+            format!("---\nname: demo\ndescription: Sample skill\n---\n{body}\n"),
+        )
+        .unwrap();
+        let run = sync().args(opts).assert().success();
+        if opts == ["-v"] {
+            run.stderr(contains("`SKILL.md` (1 inline, 0 fenced)"));
+        } else {
+            run.stdout(contains("shell command line").not())
+                .stderr(contains("shell command line").not());
+        }
+        let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
+            .unwrap();
+        assert!(lock.packages[0].approvals.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn body_shell_edit_preserves_an_existing_hook_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[4..5]);
+    let lock_package = || {
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
+            .unwrap()
+            .packages
+            .remove(0)
+    };
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust"])
+        .assert()
+        .success();
+    let before = lock_package();
+    assert_eq!(before.approvals.len(), 1);
+
+    let (skill, text, ..) = REVIEW_FIXTURES[4];
+    fs::write(
+        root.join("plugin").join(skill),
+        format!("{text}\n!`echo body`\n"),
+    )
+    .unwrap();
+    command(root)
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .success()
+        .stderr(contains("note: demo: 1 shell command line in 1 file").count(1));
+    let after = lock_package();
+    assert_ne!(before.checksum, after.checksum);
+    assert_eq!(before.approvals, after.approvals);
+}
+
+#[cfg(unix)]
+#[test]
+fn body_shell_note_for_trusted_install_with_a_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[4..5]);
+    let (skill, text, ..) = REVIEW_FIXTURES[4];
+    fs::write(
+        root.join("plugin").join(skill),
+        format!("{text}\n!`echo body`\n"),
+    )
+    .unwrap();
+
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(contains("1 shell command line in 1 file").count(1))
+        .stderr(contains("shell command line").not());
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust"])
+        .assert()
+        .success()
+        .stderr(contains("note: demo: 1 shell command line in 1 file").count(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn body_shell_note_for_add_of_commands_without_approvals() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/commands")).unwrap();
+    fs::write(root.join("plugin/commands/check.md"), "!`echo add`\n").unwrap();
+    command(root)
+        .args(["add", "demo", "--path", "plugin", "--agent", "claude"])
+        .assert()
+        .success()
+        .stderr(contains("note: demo: 1 shell command line in 1 file").count(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn body_shell_note_in_fullscreen_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[4..5]);
+    put_body_shell_skills(&root.join("plugin"));
+    let mut pty = review_command(root, "n", &["sync", "--agent", "claude"]);
+    pty.env("KNACKSACK_TEST_PTY_ROWS", "40")
+        .env("LANG", "C.UTF-8");
+    assert_cmd::Command::from_std(pty)
+        .timeout(std::time::Duration::from_secs(15))
+        .assert()
+        .code(1)
+        .stdout(contains("\x1b[?1049h"))
+        .stdout(contains("2 shell command lines in 1 file"));
+}
+
+fn put_body_shell_skills(plugin: &Path) {
+    for (name, body) in [
+        ("active", "!`echo inline`\n\n```!\necho fenced\n```\n"),
+        ("plain", "```bash\necho example\n```\n"),
+    ] {
+        let skill = plugin.join("skills").join(name);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Sample skill\n---\n{body}"),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn body_shell_note_in_local_info_and_why_without_executable_approvals() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put_body_shell_skills(&root.join("plugin"));
+    fs::create_dir(root.join("plugin/.claude-plugin")).unwrap();
+    fs::write(
+        root.join("plugin/.claude-plugin/plugin.json"),
+        r#"{"name":"demo"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\n",
+    )
+    .unwrap();
+    command(root).args(["lock"]).assert().success();
+    for (args, prefix) in [
+        (&["info", "--local", "demo"][..], "/package"),
+        (&["why", "demo"][..], ""),
+    ] {
+        command(root)
+            .args(args)
+            .assert()
+            .success()
+            .stdout(contains("2 shell command lines in 1 file"))
+            .stdout(contains("Runs no code of its own").not());
+        command(root)
+            .args(args)
+            .arg("-v")
+            .assert()
+            .success()
+            .stdout(contains("skills/active/SKILL.md` (1 inline, 1 fenced)"));
+        let output = command(root).args(args).arg("--json").assert().success();
+        let json: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(
+            json.pointer(&format!("{prefix}/executables")),
+            Some(&serde_json::json!([]))
+        );
+        assert_eq!(
+            json.pointer(&format!("{prefix}/markdown_shell")),
+            Some(&serde_json::json!([
+                {"path":"skills/active/SKILL.md", "inline_lines":1, "fenced_lines":1}
+            ]))
+        );
+    }
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin', without = ['skills/active'] }\n",
+    )
+    .unwrap();
+    command(root).args(["lock"]).assert().success();
+    command(root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout(contains("shell command lines").not());
+}
+
 #[cfg(unix)]
 #[test]
 fn an_explicit_opt_out_or_ci_shows_plain_review_headings() {

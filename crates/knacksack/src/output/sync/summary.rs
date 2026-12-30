@@ -1,4 +1,7 @@
-use std::io::{self, Write};
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+};
 
 use anstream::AutoStream;
 use anstyle::{AnsiColor, Style};
@@ -6,7 +9,10 @@ use anstyle::{AnsiColor, Style};
 use crate::{
     Globals,
     agents::Agent,
-    output::diagnostic::render_indented_entry,
+    output::{
+        code::{self, MarkdownShell},
+        diagnostic::render_indented_entry,
+    },
     sync::notices::{ChangeKind, LOAD_CHANGES, PackageChanges, STOP_REMOVED},
 };
 
@@ -72,6 +78,24 @@ pub(crate) fn notices(globals: &Globals, warnings: &[Diagnostic], notes: &[Strin
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
     let _ = write_notices(&mut stderr, &theme, warnings, notes, globals.verbose > 0);
+}
+
+pub(crate) fn markdown_shell(globals: &Globals, packages: &BTreeMap<String, Vec<MarkdownShell>>) {
+    if globals.quiet || globals.json || packages.is_empty() {
+        return;
+    }
+    let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+    let mut stderr = AutoStream::new(io::stderr().lock(), colour);
+    for (name, files) in packages {
+        let _ = code::write_markdown_shell(
+            &mut stderr,
+            &theme,
+            files,
+            globals.verbose > 0,
+            "",
+            Some(name),
+        );
+    }
 }
 
 pub(super) fn write_notices(

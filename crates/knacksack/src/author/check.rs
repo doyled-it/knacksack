@@ -30,7 +30,7 @@ use crate::{
         MarketplaceRemote, Package, Powers, absolute_marketplace_path,
     },
     output::{
-        code::{PartFindings, part_findings},
+        code::{self, MarkdownShell, PartFindings, part_findings},
         diagnostic::Diagnostic,
         sanitize,
     },
@@ -58,6 +58,7 @@ pub(crate) struct PackageCode {
     pub(crate) folder: Option<String>,
     pub(crate) name: String,
     pub(crate) parts: Vec<PartCode>,
+    pub(crate) markdown_shell: Vec<MarkdownShell>,
 }
 
 pub(crate) struct PartCode {
@@ -535,6 +536,15 @@ fn check_executable_powers(
         );
     }
     if let Some(code) = &mut findings.code {
+        let kind = crate::agents::build::package_kind(|path| {
+            let path = crate::checksum::fold_package_path(path);
+            entries.iter().any(|entry| {
+                crate::checksum::fold_package_path(&entry.path) == path
+                    && entry.kind != crate::checksum::EntryKind::Symlink
+            })
+        });
+        let markdown_shell =
+            code::markdown_shell(&entries, kind, targets.contains(&Agent::Claude), &[]);
         let requested: Vec<_> = selection
             .parts
             .iter()
@@ -544,7 +554,7 @@ fn check_executable_powers(
                     .any(|&agent| locked_part_runs_on(part, agent))
             })
             .collect();
-        if !requested.is_empty() {
+        if !requested.is_empty() || !markdown_shell.is_empty() {
             let parts = requested
                 .iter()
                 .zip(read_parts(&entries, &selection, &requested))
@@ -601,6 +611,7 @@ fn check_executable_powers(
                 folder,
                 name,
                 parts,
+                markdown_shell,
             });
         }
     }

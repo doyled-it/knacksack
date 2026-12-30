@@ -100,6 +100,7 @@ pub(super) fn run_operation(
             ]),
         );
     }
+    summary::markdown_shell(globals, &report.markdown_shell);
     let fields = report_fields(&report);
     if !report.failed.is_empty() {
         summary::notices(globals, &report.warnings, &report.notes);

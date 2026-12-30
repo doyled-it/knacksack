@@ -13,7 +13,11 @@ use crate::{
     git::Git,
     lock::{Approval, Lock, LockedPackage},
     marketplace::folder,
-    output::{diagnostic::Diagnostic, sanitize},
+    output::{
+        code::{self, MarkdownShell},
+        diagnostic::Diagnostic,
+        sanitize,
+    },
     source::SourceId,
 };
 
@@ -35,6 +39,23 @@ pub(crate) type PackageChanges = BTreeMap<PackageChange, Vec<Agent>>;
 
 pub(crate) const LOAD_CHANGES: &str = "to load the changes";
 pub(crate) const STOP_REMOVED: &str = "to stop the removed plugins";
+
+pub(super) fn markdown_shell(
+    packages: &[DesiredPackage],
+    installing: &BTreeSet<String>,
+) -> BTreeMap<String, Vec<MarkdownShell>> {
+    packages
+        .iter()
+        .filter(|package| installing.contains(&package.name))
+        .filter_map(|package| {
+            let entries =
+                super::desired::verified_entries(&package.name, &package.checksum, &package.tree)
+                    .ok()?;
+            let files = code::markdown_shell(&entries, package.kind, true, &package.without);
+            (!files.is_empty()).then(|| (package.name.clone(), files))
+        })
+        .collect()
+}
 
 pub(super) fn ignored_marketplace_files(
     git: &Git,

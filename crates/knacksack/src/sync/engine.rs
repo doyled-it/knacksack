@@ -19,7 +19,7 @@ use crate::{
     fetch::FetchOptions,
     lock::{Lock, LockedPackage},
     manifest::{self, Manifest, ManifestScope},
-    output::diagnostic::Diagnostic,
+    output::{code::MarkdownShell, diagnostic::Diagnostic},
     resolve::{
         composite::CompositeCatalog,
         lockgen::{self, LockError, LockInput, LockOptions, Mode},
@@ -116,6 +116,7 @@ pub struct Report {
     pub warnings: Vec<Diagnostic>,
     /// Informational notices.
     pub notes: Vec<String>,
+    pub(crate) markdown_shell: BTreeMap<String, Vec<MarkdownShell>>,
     /// Agents absent on the slow path, for display when status output is enabled.
     pub absent_agents: Vec<&'static str>,
     /// Executable parts that require confirmation on this invocation.
@@ -838,6 +839,7 @@ impl Engine<'_> {
             sandbox.launcher = None;
             let mut trees_to_verify = BTreeSet::new();
             let mut installing = BTreeSet::new();
+            let mut claude_installing = BTreeSet::new();
             let mut installations_current = true;
             let skipped = desired::skips(&report.lock, &prepared);
             for &adapter in &agents {
@@ -997,6 +999,9 @@ impl Engine<'_> {
                                     Step::InstallPlugin { plugin } | Step::EnablePlugin { plugin } if plugin == &key))
                             {
                                 installing.insert(package.name.clone());
+                                if agent == Agent::Claude && !request.raw_hook_ids {
+                                    claude_installing.insert(package.name.clone());
+                                }
                                 materialising.insert(package.name.clone());
                             }
                         }
@@ -1144,7 +1149,15 @@ impl Engine<'_> {
                             && accepted.is_none()
                             && !(request.locked && new_approvals)))
                 {
-                    trust::describe_code_findings(&mut report.needed, &prepared);
+                    let claude = agents
+                        .iter()
+                        .any(|adapter| adapter.agent() == Agent::Claude);
+                    trust::describe_code_findings(&mut report.needed, &prepared, |name| {
+                        claude
+                            && report.lock.packages.iter().any(|package| {
+                                package.name == name && desired::targets(package, Agent::Claude)
+                            })
+                    });
                 }
                 if request.locked && new_approvals {
                     report.blocked = Some(
@@ -1325,6 +1338,15 @@ impl Engine<'_> {
             }
             report.lock = prospective;
             changed |= new_approvals;
+            claude_installing.retain(|name| {
+                (request.trust && !request.dry_run)
+                    || !report
+                        .needed
+                        .iter()
+                        .chain(accepted.iter().flatten())
+                        .any(|part| part.package == *name)
+            });
+            report.markdown_shell = notices::markdown_shell(&prepared, &claude_installing);
             report.warnings.extend(notices::ignored_marketplace_files(
                 &self.fetch.git,
                 self.session.manifest_dir(),
@@ -1832,6 +1854,7 @@ impl Report {
             failed: Vec::new(),
             warnings: Vec::new(),
             notes,
+            markdown_shell: BTreeMap::new(),
             absent_agents: Vec::new(),
             needed: Vec::new(),
             sandbox: Vec::new(),
