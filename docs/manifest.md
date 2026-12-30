@@ -2,7 +2,12 @@
 
 # ks.toml
 
-Projects keep `ks.toml` beside `ks.lock`. Global scope uses the [config folder](environment.md#config). [`ks init`](commands.md#ks-init) creates an empty manifest. Unknown keys fail validation. Add and remove preserve comments, order and line endings.
+Projects keep `ks.toml` beside `ks.lock`.
+
+- Global scope uses the [config folder](environment.md#config).
+- [`ks init`](commands.md#ks-init) creates an empty manifest.
+- Unknown keys fail validation.
+- Add and remove preserve comments, order, and line endings.
 
 ## Top-level tables
 
@@ -10,53 +15,71 @@ Projects keep `ks.toml` beside `ks.lock`. Global scope uses the [config folder](
 | --- | --- |
 | `[package]` | Package metadata. |
 | `[dependencies]` | Project or global installs. |
-| `[marketplaces]` | Extra lookup sources (root only). |
-| `[marketplace]`, `[[marketplace.plugin]]` | Marketplace publishing. |
+| `[marketplaces]` | Extra lookup sources. Only the root manifest can declare sources for resolution. |
+| `[marketplace]` | Marketplace publishing metadata. |
+| `[[marketplace.plugin]]` | Plugin entries for marketplace publishing. |
 | `agents` | Package or manifest targets. |
-| `[hooks.<id>]`, `[mcp.<server>]`, `[lsp.<server>]`, `[monitor.<name>]`, `[module."<path>"]`, `[setting.<key>]` | Executable powers. |
+| `[hooks.<id>]` | Hook powers. |
+| `[mcp.<server>]` | MCP powers. |
+| `[lsp.<server>]` | LSP powers. |
+| `[monitor.<name>]` | Monitor powers. |
+| `[module."<path>"]` | Module powers. |
+| `[setting.<key>]` | Command setting powers. |
 
 ## [package]
 
-| Key | Type | Meaning |
-| --- | --- | --- |
-| `name` | string | Required. 1 to 64 characters: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit. |
-| `version` | string | Required. A [SemVer](https://semver.org/) version. |
-| `description` | string | One line describing the package. |
-| `license` | string | The package's license. |
-| `agents` | array of strings | The agents the package supports: `claude`, `codex`. Both when omitted. |
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | Required | 1 to 64 lowercase ASCII letters, digits, periods, underscores, or hyphens. Starts with a letter or digit. |
+| `version` | string | Required | A [SemVer](https://semver.org/) version. |
+| `description` | string | Omitted | One line describing the package. |
+| `license` | string | Omitted | The package's license. |
+| `agents` | array of strings | Both agents | The package supports `claude`, `codex`, or both. |
 
 ## [dependencies]
 
-Keys follow the package naming rule. Use a SemVer string or a table. A bare name or version-only entry uses [root-only short-name lookup](resolution.md#package-sources-and-names).
+Declare dependencies by name using a SemVer string or table:
 
 ```toml
 [dependencies]
 superpowers = "^7"
-example = { marketplace = "tools" }
-roadmap = { git = "https://github.com/example-org/skills", subdir = "plugins/roadmap", version = "^1.3" }
-example-skill = { path = "skills/example-skill" }
+
+[dependencies.example]
+marketplace = "tools"
+
+[dependencies.roadmap]
+git = "https://github.com/example-org/skills"
+subdir = "plugins/roadmap"
+version = "^1.3"
+
+[dependencies.example-skill]
+path = "skills/example-skill"
 ```
 
-| Key | Type | Meaning |
-| --- | --- | --- |
-| `version` | string | A SemVer requirement such as `^1.2`, `>=1, <3` or `*`. |
-| `git` | string | Read the package from this Git repository. |
-| `subdir` | string | The folder inside the repository. |
-| `marketplace` | string | Read the package from this marketplace. |
-| `registry` | string | The exact registry package, as `owner/name`. Its name part must equal the dependency name. |
-| `path` | string | A folder inside the project. Relative, `/` separators, no `..` parts. |
-| `rev`, `branch`, `tag` | string | Pin a Git source to a commit, branch or tag. |
-| `without` | array of strings | Parts of the package to leave out, using [part selectors](commands.md#excluding-parts). |
-| `agents` | array of strings | Install for these agents only. |
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `version` | string | `*` | SemVer requirement such as `^1.2`, `>=1, <3`, or `*`. |
+| `git` | string | Omitted | Git repository to read. |
+| `subdir` | string | Repository root | Folder within the Git repository. Requires `git`. |
+| `marketplace` | string | Omitted | Marketplace to read. |
+| `registry` | string | Omitted | Exact registry package as `owner/name`. The name must match the dependency key. Use `version` to select a release. |
+| `path` | string | Omitted | Folder inside the project. Use a relative path with `/` and no `..` components. |
+| `rev` | string | Omitted | Pin a Git source to a commit. |
+| `branch` | string | Omitted | Pin a Git source to a branch. |
+| `tag` | string | Omitted | Pin a Git source to a tag. |
+| `without` | array of strings | Empty | Exclude parts using [part selectors](commands.md#excluding-parts). |
+| `agents` | array of strings | Manifest `agents` if set, otherwise all present agents | Install for the listed agents only. |
 
-- Choose at most one source: `git`, `marketplace`, `registry` or `path`.
-- Choose at most one pin: `rev`, `branch` or `tag`. Pins need `git` or `marketplace` and allow only `version = "*"`.
-- `subdir` needs `git`. With `registry`, use `version` to select a release.
-- For `without`, use the [exclusion selectors](commands.md#excluding-parts). Use the resolved plugin-relative path for modules. Frontmatter hooks require container exclusions.
+- Dependency keys follow the [package naming rule](#package).
+- **Bare name or version-only entry.** Use [root-only short-name lookup](resolution.md#package-sources-and-names).
+- Choose at most one source among `git`, `marketplace`, `registry`, and `path`.
+- Choose at most one pin among `rev`, `branch`, and `tag`.
+- Pins require `git` or `marketplace`.
+- Pins allow only `version = "*"` when a version is specified.
 
 ## [marketplaces]
 
-Declare extra marketplaces alongside `claude-plugins-official`. Use a Git string, an HTTPS manifest with `url`, or a working-tree folder with `path`. [`ks add --marketplace <alias>=<url>`](commands.md#ks-add) can declare Git and add packages together.
+Declare extra marketplaces alongside the built-in `claude-plugins-official`:
 
 ```toml
 [marketplaces]
@@ -65,37 +88,49 @@ tools = { url = "https://example.org/catalog/marketplace.json" }
 work = { path = "../skills" }
 ```
 
-- Use forward slashes and either an absolute path or a manifest-relative `./` or `../` path. Global scope requires absolute. Tilde, environment variables and UNC, device and drive-relative paths are unsupported.
+| Alias value | Source | Default |
+| --- | --- | --- |
+| String | Git repository URL. | None |
+| Inline table with `url` | HTTPS marketplace manifest. | None |
+| Inline table with `path` | Working-tree folder. | None |
+
+- Use [`ks add --marketplace <alias>=<url>`](commands.md#ks-add) to declare a Git marketplace and add packages together.
+- Use forward slashes in folder paths.
+- **Project manifest.** Use an absolute path or a manifest-relative `./` or `../` path.
+- **Global manifest.** Use an absolute path.
+- The folder path rejects tilde and environment variables.
+- UNC, device, and drive-relative folder paths are unsupported.
 - The folder needs `.claude-plugin/marketplace.json` (preferred) or `.agents/plugins/marketplace.json`.
-- Local sources must stay inside the folder. No symlinks in plugin trees or on the path to manifests. See [testing a checkout](try-local-changes.md).
+- Local sources must stay inside the folder.
+- Symlinks are forbidden in plugin trees and on the path to manifests.
+- See [testing a checkout](try-local-changes.md).
 
 ## Authoring tables
 
-Use the authoring guide for [marketplace entries](authoring.md#add-a-plugin-to-a-marketplace) and [powers](authoring.md#check-your-work).
+- See the authoring guide for [marketplace entries](authoring.md#add-a-plugin-to-a-marketplace) and [powers](authoring.md#check-your-work).
 
-| Table | Keys |
-| --- | --- |
-| `[marketplace]` | `name` and `owner` (required, not blank), `description` (optional) |
-| `[[marketplace.plugin]]` | A local plugin by path, or a remote one with `name`, `git`, `subdir`, `rev`, `tag`, `description` and `unpinned`. |
-| Each powers table | `fs.read`, `fs.write`, `net`, `env` and `exec` are lists of short entries. |
+| `[marketplace]` key | Default | Meaning |
+| --- | --- | --- |
+| `name` | Required | Nonblank marketplace name. |
+| `owner` | Required | Nonblank owner name. |
+| `description` | Omitted | Marketplace description. |
 
 ### Marketplace entry rules
 
-Marketplace entries describe local and remote plugins.
+Each `[[marketplace.plugin]]` entry describes a local or remote plugin.
 
-| Entry | Rules |
-| --- | --- |
-| Marketplace `description` | Optional. |
-| Local plugin `path` | Relative to the marketplace. It must stay inside that folder. |
-| Local scaffold location | `plugins/`, or the common parent of all listed local plugins when they share one. |
-| Remote `name` | Match the remote plugin name. Names must be unique across local and remote entries. |
-| Remote `git` | HTTPS or SSH, with no query or fragment. The URL is copied into both catalogs. |
-| Remote `rev` | Full lowercase 40-digit hexadecimal commit. |
-| Remote `tag` | Git tag, optionally paired with `rev`. |
-| Remote `unpinned` | Set to `true` for the default branch. Omit both pins. |
-| Remote `branch` | Unsupported. |
-| Remote `subdir` | Use forward slashes without parent components such as `..`. Omit at the repository root. |
-| Remote `description` | Optional. Included in the Claude Code catalog. |
+| Entry | Default | Rules |
+| --- | --- | --- |
+| Local plugin `path` | Required for local entries | Relative to the marketplace and inside that folder. |
+| Local scaffold location | `plugins/` | Use the common parent of all listed local plugins when they share one. |
+| Remote `name` | Required | Match the remote plugin name. Names must be unique across local and remote entries. |
+| Remote `git` | Required | HTTPS or SSH, with no query or fragment. The URL is copied into both catalogs. |
+| Remote `rev` | Omitted | Full lowercase 40-digit hexadecimal commit. |
+| Remote `tag` | Omitted | Git tag, optionally paired with `rev`. |
+| Remote `unpinned` | `false` | Set to `true` for the default branch. Omit both pins. |
+| Remote `branch` | Unsupported | Omit this key. |
+| Remote `subdir` | Repository root | Use forward slashes without parent components such as `..`. |
+| Remote `description` | Omitted | Included in the Claude Code catalog when supplied. |
 
 - Both agents reject `git-subdir` with a path of `.`.
 - Remote plugins supply their own metadata.
@@ -107,7 +142,7 @@ Marketplace entries describe local and remote plugins.
 
 ### Generated marketplace files
 
-The build reads `[marketplace]` and writes two-space JSON with a final newline.
+- The build reads `[marketplace]` and writes two-space JSON with a final newline.
 
 Both catalogs contain this `source` field for the [pinned subdirectory example](authoring.md#list-a-plugin-from-another-git-repository):
 
@@ -125,10 +160,10 @@ Both catalogs contain this `source` field for the [pinned subdirectory example](
 
 | Entry change | Catalog result |
 | --- | --- |
-| Existing local or remote entry with the same name | Retains handwritten keys, their positions and nested values, including `author` and `dependencies`. |
+| Existing local or remote entry with the same name | Retains handwritten keys, their positions, and nested values, including `author` and `dependencies`. |
 | New entry | Contains only generated keys. |
 | Entry removed from manifest | Disappears from both catalogs. |
-| Plugin switches between local and remote or changes remote repository or subdirectory | Drops entry-level `version`, `sha` and `ref`. |
+| Plugin switches between local and remote or changes remote repository or subdirectory | Drops entry-level `version`, `sha`, and `ref`. |
 
 - Catalogs follow manifest entry order.
 - New generated catalog keys append in sorted order.
@@ -183,13 +218,13 @@ Declare powers for each runnable command part.
 - Each table allows up to 4096 bytes.
 - Entries cannot contain quotes, backticks, or invisible or control characters.
 
-| List | Rules |
-| --- | --- |
-| `fs.read` | Rooted paths without `..`. |
-| `fs.write` | Rooted paths without `..`. |
-| `net` | No spaces. |
-| `env` | ASCII letter or underscore first. Remaining characters can be ASCII letters, digits, underscores or parentheses. Example: `ProgramFiles(x86)`. |
-| `exec` | Program name without spaces, or rooted path. Use single ordinary spaces between words, none at either end. No tabs or look-alike spaces. |
+| List | Default | Rules |
+| --- | --- | --- |
+| `fs.read` | Empty | Rooted paths without `..`. |
+| `fs.write` | Empty | Rooted paths without `..`. |
+| `net` | Empty | No spaces. |
+| `env` | Empty | ASCII letter or underscore first. Remaining characters can be ASCII letters, digits, underscores, or parentheses. Example `ProgramFiles(x86)`. |
+| `exec` | Empty | Program name without spaces, or rooted path. Use single ordinary spaces between words, none at either end. No tabs or look-alike spaces. |
 
 `exec` path roots:
 
@@ -200,11 +235,11 @@ Declare powers for each runnable command part.
 - Drive prefix followed by `:\` or `:/`
 - `\\`
 
-- Slashes, backslashes and spaces delimit `..` components.
+- Slashes, backslashes, and spaces delimit `..` components.
 - Avoid words that start with `-`.
 - After the first space, avoid a slash plus one ASCII letter such as `/K`.
 - Supply the program without arguments.
-- The checks catch common command lines, but `/bin/sh script.sh` passes.
+- The checks catch common command lines. `/bin/sh script.sh` passes validation.
 - See [launch-time path rules](sandbox.md#generated-launcher-contract).
 
 Wrapped commands receive Claude Code's values when supplied:
@@ -212,4 +247,4 @@ Wrapped commands receive Claude Code's values when supplied:
 - `CLAUDE_CODE_MCP_SERVER_NAME`
 - `CLAUDE_CODE_MCP_SERVER_URL`
 
-See also the [ks.lock format](lock.md), which `ks` writes from this file.
+- See the [ks.lock format](lock.md) for the lock that `ks` writes from this manifest.
