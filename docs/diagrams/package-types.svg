@@ -1,44 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 544" role="img" aria-labelledby="package-types-title package-types-desc">
-  <title id="package-types-title">Skills, plugins and marketplaces</title>
-  <desc id="package-types-desc">A marketplace lists plugin sources. Plugins bundle skills and other components. The agents differ in which plugin parts they load and which hooks can run.</desc>
-  <rect class="diagram-paper" width="360" height="544" rx="12" fill="#f3f4ee"/>
-  <g font-family="system-ui, sans-serif" font-size="13">
-    <rect class="diagram-panel" x="12" y="12" width="336" height="91" rx="8" fill="#eaede1" stroke="#828570"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360" role="img" aria-labelledby="package-types-title package-types-desc">
+  <title id="package-types-title">A marketplace, its plugins, and their skills</title>
+  <desc id="package-types-desc">A marketplace lists Workflow, Review, and Notes. The Workflow plugin hands off from brainstorm to plan to build to finish. Its optional command hooks and local MCP server need ks approval. Workflow depends on the Review plugin, which contains one skill.</desc>
+  <rect class="diagram-paper" width="360" height="360" rx="12" fill="#f3f4ee"/>
+  <g font-family="system-ui, sans-serif" font-size="14">
+    <rect class="diagram-panel" x="12" y="12" width="336" height="64" rx="8" fill="#eaede1" stroke="#828570"/>
     <g class="diagram-text" fill="#272819">
-      <text x="26" y="34" font-size="16" font-weight="700">Marketplace</text>
-      <text x="26" y="53">Catalog of plugins and where to fetch them</text>
-      <text class="diagram-mono" x="26" y="74" font-family="monospace">.claude-plugin/marketplace.json</text>
-      <text class="diagram-mono" x="26" y="91" font-family="monospace">.agents/plugins/marketplace.json</text>
+      <text x="26" y="37" font-size="17" font-weight="700">Marketplace</text>
+      <text x="26" y="59">Catalog listing Workflow, Review, and Notes</text>
     </g>
-    <path class="diagram-line" d="M34 103v23m-4-5 4 5 4-5" fill="none" stroke="#515b1e" stroke-width="1.5"/>
-    <text class="diagram-muted" x="47" y="120" fill="#575b47">lists plugin sources</text>
-    <rect class="diagram-panel" x="12" y="130" width="336" height="402" rx="8" fill="#eaede1" stroke="#828570"/>
-    <g class="diagram-text" fill="#272819">
-      <text x="26" y="152" font-size="16" font-weight="700">Plugin</text>
-      <text class="diagram-mono" x="26" y="172" font-family="monospace">.claude-plugin/plugin.json</text>
-      <text x="26" y="188" font-size="12">Optional for Claude Code</text>
-      <text class="diagram-mono" x="26" y="207" font-family="monospace">.codex-plugin/plugin.json</text>
-      <text x="26" y="223" font-size="12">Codex compatibility manifest</text>
+    <path class="diagram-line" d="M33 76v25m-5-6 5 6 5-6" fill="none" stroke="#515b1e" stroke-width="1.5"/>
+
+    <rect class="diagram-panel" x="12" y="106" width="336" height="146" rx="8" fill="#eaede1" stroke="#828570"/>
+    <text class="diagram-text" x="26" y="131" font-size="17" font-weight="700" fill="#272819">Workflow plugin</text>
+    <text class="diagram-muted" x="26" y="154" fill="#575b47">Skill handoffs</text>
+    <g class="diagram-card" fill="#f3f4ee" stroke="#828570">
+      <rect x="26" y="163" width="86" height="29" rx="4"/>
+      <rect x="130" y="163" width="52" height="29" rx="4"/>
+      <rect x="200" y="163" width="54" height="29" rx="4"/>
+      <rect x="272" y="163" width="62" height="29" rx="4"/>
     </g>
-    <rect class="diagram-card" x="24" y="236" width="312" height="60" rx="4" fill="#f3f4ee" stroke="#828570"/>
-    <rect class="diagram-accent" x="24" y="304" width="312" height="91" rx="4" fill="#dce3bf" stroke="#515b1e"/>
-    <rect class="diagram-card" x="24" y="403" width="312" height="117" rx="4" fill="#f3f4ee" stroke="#828570"/>
-    <g class="diagram-text" fill="#272819">
-      <text x="35" y="255" font-weight="700">Skill</text>
-      <text class="diagram-mono" x="72" y="255" font-family="monospace">SKILL.md</text>
-      <text x="35" y="272">Instructions the agent loads when relevant</text>
-      <text x="35" y="288" font-size="12">Claude Code skills can run shell commands on load</text>
-      <text x="35" y="323" font-weight="700">Can run code</text>
-      <text x="35" y="341">Command hooks, local MCP and LSP, monitors</text>
-      <text x="35" y="358">Modules and command settings</text>
-      <text x="35" y="375" font-size="12">Claude Code runs skill and command frontmatter hooks</text>
-      <text x="35" y="389" font-size="12">and ignores hooks in plugin agent files</text>
-      <text x="35" y="422" font-weight="700">Installing for Codex</text>
-      <text x="35" y="440">Codex turns commands into skills</text>
-      <text x="35" y="457">Codex ignores agents/ and project-scope MCP</text>
-      <text x="35" y="474">It skips LSP servers, monitors and modules</text>
-      <text x="35" y="491">It also skips command settings and hooks in</text>
-      <text x="35" y="508">skill and command frontmatter</text>
+    <path class="diagram-line" d="M112 177h16m-5-4 5 4-5 4m59-4h16m-5-4 5 4-5 4m61-4h16m-5-4 5 4-5 4" fill="none" stroke="#515b1e" stroke-width="1.5"/>
+    <g class="diagram-text" fill="#272819" text-anchor="middle">
+      <text x="69" y="182">brainstorm</text>
+      <text x="156" y="182">plan</text>
+      <text x="227" y="182">build</text>
+      <text x="303" y="182">finish</text>
     </g>
+    <rect class="diagram-accent" x="26" y="203" width="308" height="34" rx="4" fill="#dce3bf" stroke="#515b1e"/>
+    <text class="diagram-text" x="36" y="225" fill="#272819">Optional hooks / MCP · ks approval</text>
+
+    <path class="diagram-line" d="M33 252v33m-5-6 5 6 5-6" fill="none" stroke="#515b1e" stroke-width="1.5"/>
+    <text class="diagram-muted" x="47" y="273" fill="#575b47">depends on</text>
+    <rect class="diagram-panel" x="12" y="290" width="336" height="58" rx="8" fill="#eaede1" stroke="#828570"/>
+    <text class="diagram-text" x="26" y="325" font-size="17" font-weight="700" fill="#272819">Review plugin</text>
+    <rect class="diagram-card" x="192" y="304" width="142" height="30" rx="4" fill="#f3f4ee" stroke="#828570"/>
+    <text class="diagram-text" x="263" y="324" text-anchor="middle" fill="#272819">review skill</text>
   </g>
 </svg>

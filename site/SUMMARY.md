@@ -4,7 +4,7 @@
 
 - [Get started](start.md)
   - [Tutorial: install a skill from a folder](getting-started.md)
-  - [Skills, plugins and marketplaces](packages-explained.md)
+  - [Skills, plugins, and marketplaces](packages-explained.md)
   - [Install knacksack](install.md)
 - [Use packages](use-packages.md)
   - [Add, update and remove packages](manage-packages.md)

@@ -1,22 +1,25 @@
 <!-- diataxis: explanation -->
 
-# Skills, plugins and marketplaces
+# Skills, plugins, and marketplaces
 
-![How marketplaces, plugins and skills fit together](diagrams/package-types.svg)
+![A marketplace lists plugins. Plugins group skills and can depend on other plugins.](diagrams/package-types.svg)
 
-1. A **marketplace** lists plugins and their sources. A listing can point to a folder in the marketplace or a separate repository.
-2. A **plugin** can bundle skills, commands and agent definitions. It can also bundle hooks, servers and monitors.
-3. A **skill** is a folder with `SKILL.md`, which the agent loads when relevant. The agent can invoke scripts bundled with a skill.
+1. The **marketplace** lists Workflow, Review, and Notes. Each listing can point to a folder in the marketplace or a separate repository.
+2. The **Workflow** skills hand off from brainstorm to plan to build to finish. Its optional command hooks and local MCP server need `ks` approval.
+3. The **Review** plugin contains one skill. Workflow depends on Review, which people can also install on its own.
+
+- A plugin can also bundle commands, agent definitions, and monitors.
+- A skill is a folder with `SKILL.md`, which the agent loads when relevant. The agent can invoke scripts bundled with the skill.
 
 | What it is | What marks it | Can it run code |
 | --- | --- | --- |
-| **Skill** | `SKILL.md` | Bundled scripts, frontmatter hooks and Claude Code shell commands |
-| **Plugin** | Optional `plugin.json` in `.claude-plugin/`, or a Codex compatibility manifest in `.codex-plugin/` | Command hooks, local MCP and LSP servers, monitors, modules and command settings |
+| **Skill** | `SKILL.md` | Bundled scripts, frontmatter hooks, and Claude Code shell commands |
+| **Plugin** | Optional `.claude-plugin/plugin.json`, or a Codex compatibility manifest at `.codex-plugin/plugin.json` | Command hooks, local MCP and LSP servers, monitors, modules, and command settings |
 | **Marketplace** | `.claude-plugin/marketplace.json` or `.agents/plugins/marketplace.json` | The catalog is data |
 
 knacksack does not read a root `plugin.json`. It still finds hook and MCP files in their default locations.
 
-To add a local skill, a Git plugin or a marketplace plugin:
+To add a local skill, a Git plugin, or a marketplace plugin:
 
 ```console
 $ ks add review --path ./review
@@ -26,10 +29,35 @@ $ ks add tools --marketplace team=https://example.org/market.git
 
 The last command adds `tools` from the marketplace. `ks.toml` keeps the name `team` for that marketplace.
 
+## How to split your work
+
+- **Skill.** Give each skill one job and explain when to use it in the description. Agents list available skills and read the instructions when they select one, keeping the initial context small.
+- **Handoff.** Write a skill for each decision point and name the next skill at the handoff.
+- **Plugin.** Group skills that people install together because they serve the same purpose and change together.
+- **Sequence.** Use an entry skill to name the chain inside one plugin. [Superpowers](https://github.com/obra/superpowers) uses separate skills for brainstorming, planning, execution, and finishing.
+- **Executable parts.** Put hooks and MCP servers in the plugin that needs them. Instruction-only plugins install without `ks` trust review.
+- **Marketplace.** Use one catalog per publisher or team to list multiple plugins.
+
+| Signal | Do this |
+| --- | --- |
+| People always use the skills together | Put them in one plugin. |
+| Someone wants one without the other | Use separate plugins. |
+| Only one skill needs a hook or MCP server | Consider a separate plugin. |
+| One plugin builds on another | Use separate plugins with a dependency. |
+| A skill has grown past one job | Split it into skills that hand off. |
+
+- Avoid a separate plugin for every skill people always use together.
+- Avoid one large plugin full of unrelated skills.
+- `ks` installs [dependencies declared in any of these places](resolution.md#transitive-requirements).
+  - The plugin's [`ks.toml`](manifest.md#dependencies).
+  - Either agent's `plugin.json` in the location listed above.
+  - The plugin's marketplace entry.
+- Claude Code resolves plugin dependencies on native installs, subject to marketplace rules. When installing from a local marketplace in Codex, install each required plugin separately.
+
 ## How the agents differ
 
 - **Claude Code.** Skills and commands can run frontmatter hooks. Claude Code loads plugin agent definitions but ignores their frontmatter hooks.
-- **Codex.** Plugin commands become skills, and plugin `agents/` is ignored. Codex skips LSP servers, monitors, modules, command settings and hooks in skill and command frontmatter.
+- **Codex.** Plugin commands become skills, and plugin `agents/` is ignored. Codex skips LSP servers, monitors, modules, command settings, and hooks in skill and command frontmatter.
 - **Project-scope MCP.** Codex skips MCP servers from project plugins.
 - **Agent-only plugins.** knacksack skips these on Codex when they contain only agent definitions and packaging files.
 
