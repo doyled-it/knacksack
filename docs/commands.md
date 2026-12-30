@@ -7,7 +7,9 @@ Both `ks` and `knacksack` run the same commands.
 - Use `ks <command> --help` for the options in your installed version.
 - See [planned commands](planned.md) and [environment variables and exit codes](environment.md).
 
-## Global options
+<a id="global-options"></a>
+
+**Global options**
 
 `-g`, `--global`
 : Use the global manifest, lock, and installation. Defaults to project scope.
@@ -38,7 +40,7 @@ Both `ks` and `knacksack` run the same commands.
 
 - **JSON failure.** Stdout gets `{"status":"error","error":{...}}` and stderr gets the readable message.
 
-## Scope and streams
+**Scope and streams**
 
 - A project has a `ks.toml` with `[dependencies]`, or a `ks.lock` beside its manifest.
 - The search starts in the current folder and stops at the first Git repository root or your home folder.
@@ -51,7 +53,9 @@ Both `ks` and `knacksack` run the same commands.
 - In local info, `ks why`, `ks list`, and `ks check --against`, definition paths appear only when the IDs carry them.
 - For example, `pyright-lsp` identifies a server without its loader path.
 
-## Progress
+<a id="progress"></a>
+
+**Progress**
 
 - `lock`, `update`, `remove`, `add`, and `sync` show progress on terminal stderr.
 - `--quiet`, `--json`, and redirecting stderr hide progress.
@@ -274,7 +278,7 @@ $ ks sync [options]
 : [Sandbox status](sandbox.md#reading-json) per package, agent, and part.
 
 `needed[].command`
-: The command or URL supplied for review. For modules, it describes what loads, and otherwise it explains why none appears.
+: The command or URL supplied for review, or a description of what a module loads. If neither applies, it says why no command can be shown.
 
 ## ks lock
 
@@ -431,7 +435,7 @@ $ ks doctor [options]
 : [Repair managed installations and offer cleanup](doctor-adopt.md#repair). Read-only by default.
 
 `--offline`
-: Skip registry checks and repair from cached trees only. See [offline doctor options](doctor-adopt.md#ks-doctor).
+: Skip registry checks and repair from cached trees only. Online by default. See [offline doctor options](doctor-adopt.md#ks-doctor).
 
 `--yes`
 : [Confirm stale-project cleanup](doctor-adopt.md#ks-doctor). Cleanup requires confirmation by default.
@@ -771,7 +775,7 @@ $ ks publish [options]
 : Select an existing local tag. The default derives the tag from the package and version.
 
 `--dry-run`
-: Print the request without contacting the registry. Add `--json` for JSON.
+: Print the request instead of submitting it, without contacting the registry. Add `--json` for JSON.
 
 - Builds the request from the local tag and the package's GitHub origin.
 - Requires a configured registry.
