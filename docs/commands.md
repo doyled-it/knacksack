@@ -574,7 +574,7 @@ $ ks info <package> [options]
 
 ## ks new
 
-Create a skill, plugin or marketplace folder.
+Create a skill, plugin or marketplace folder:
 
 ```console
 $ ks new <--skill|--plugin|--marketplace> [<name>] [options]
@@ -593,36 +593,51 @@ $ ks new <--skill|--plugin|--marketplace> [<name>] [options]
 : Create a marketplace.
 
 `--standalone`
-: With `--skill`, create a separate skill package even when run inside a plugin or marketplace.
+: With `--skill`, create a separate skill package. The default uses the containing plugin or marketplace when applicable.
 
-- Refuses to overwrite files. See [authoring](authoring.md).
+- Refuses to overwrite files.
+- See [authoring](authoring.md).
 
 ## ks check
 
-Validate the skill, plugin or marketplace in the current folder.
+Validate the skill, plugin or marketplace in the current folder:
 
 ```console
 $ ks check [options]
 ```
 
 `--remote`
-: Also check that each listed Git repository advertises the marketplace's tags and commit pins. Each probe has a 30-second limit.
+: Check advertised marketplace tags and commit pins. Each Git probe has a 30-second limit. The default skips probes.
 
 `--against <ref>`
-: Also compare `ks.lock` with the lock at a Git ref. Run from the folder holding `ks.lock`.
+: Compare `ks.lock` with the lock at a Git ref. Run from the folder holding `ks.lock`. Omitted by default.
 
 - The status line counts warnings only.
 - A project check warns about machine-specific absolute marketplace paths.
 
-> [!IMPORTANT]
-> `ks check`, `ks lock` and `ks sync` reject a symlink at a bare skill or plugin's root `SKILL.md`. Installation copies the whole tree, so this includes a root file outside the declared components. Replace the symlink with a regular file.
+- `ks check`, `ks lock` and `ks sync` reject a symlink at a bare skill or plugin's root `SKILL.md`.
+- Installation copies the whole tree, so this includes a root file outside the declared components.
+- Replace the symlink with a regular file.
 
 **Code findings**
 
-- Text shows one advisory note per package folder with executable parts its targeted agents load. It uses the trust-review layout, ordered by file, line and name within each topic.
-- The default view shows one definition-site location per name in each group. Use `-v` for all distinct findings and unfollowed locations. `--quiet` suppresses these notes.
-- JSON puts notes in `warnings` with `"level": "note"`. Findings appear only in the top-level `code` array, as `{plugin, plugin_path, kind, id, path, code, sandbox}`.
-- `plugin` is the manifest name or the package folder name if omitted. `plugin_path` is relative to the checked folder, or null for that folder itself. `path` is relative to the package folder. `code` uses the [local info format](#ks-info).
+- Text shows one advisory note per package folder when its targeted agents load executable parts.
+- It uses the trust-review layout, ordered by file, line and name within each topic.
+- The default view shows one definition-site location per name in each group.
+- Use `-v` for all distinct findings and unfollowed locations.
+- `--quiet` suppresses these notes.
+- JSON puts notes in `warnings` with `"level": "note"`.
+- Findings appear only in the top-level `code` array.
+
+| Finding field | Meaning |
+| --- | --- |
+| `plugin` | Manifest name, or package folder name if the manifest omits it. |
+| `plugin_path` | Path relative to the checked folder. Null for that folder itself. |
+| `kind` | Part kind. |
+| `id` | Part ID. |
+| `path` | Path relative to the package folder. |
+| `code` | [Local info format](#ks-info). |
+| `sandbox` | [Sandbox status](sandbox.md#reading-json). |
 
 **What check validates**
 
@@ -640,7 +655,7 @@ $ ks check [options]
 - Credentialed Git URLs fail the check.
 - Tag-only and default-branch pins produce warnings.
 - The default check works offline.
-- With `--remote`, check warns about unadvertised commit pins and tags that point somewhere other than the pinned commit.
+- **With `--remote`.** Check warns about unadvertised commit pins and tags that point somewhere other than the pinned commit.
 - An unadvertised pin may still exist.
 - Remote checks leave contents and plugin names unverified.
 - Remote probes disable Git prompts and ignore `core.sshCommand`.
@@ -648,7 +663,8 @@ $ ks check [options]
 - Check warns when a local catalog entry and its `plugin.json` list different dependencies.
 - The comparison ignores duplicate dependencies and list order.
 - The build preserves both dependency lists as written.
-- Check warns about the folder-only `git` catalog source kind. Use `url` in a published catalog.
+- Check warns about the folder-only `git` catalog source kind.
+- Use `url` in a published catalog.
 - Check and release inspect generated catalogs and manifests for local paths.
 - Check warns about local marketplace dependencies and paths outside a package.
 - Release refuses local marketplace dependencies and paths outside a package.
@@ -659,9 +675,9 @@ $ ks check [options]
 - A powers table naming a missing or universally ignored part fails validation.
 - The registry rejects those tables with `unknown_executable`.
 - Codex ignores a plugin’s `agents/` directory.
-- For Codex, check notes agent definitions in plugins with other components.
+- **For Codex.** Check notes agent definitions in plugins with other components.
 - Check warns when Codex skips an agent-only plugin and suggests `agents = ["claude"]` in `[package]`.
-- With `without`, check inspects local paths and cached trees for the working lock.
+- **With `without`.** Check inspects local paths and cached trees for the working lock.
 - Check warns about unmatched selectors.
 - Check warns when remaining skills, commands or agents refer to removed parts.
 
@@ -673,12 +689,7 @@ $ ks check [options]
 | Approval set is unchanged | No approval warning. |
 | Ref cannot be resolved | Check fails. |
 
-Accepted Git refs:
-
-- Branch.
-- Tag.
-- Commit.
-- Relative ref.
+- Accepted Git refs include branches, tags, commits and relative refs.
 
 - Lock comparison runs normal checks.
 - It covers all executable kinds.
@@ -694,11 +705,11 @@ Accepted Git refs:
 | JSON | One stdout document with `problems` and `warnings`. |
 | Marketplace JSON | Includes `remote_plugins` and relative `plugin` paths on listed-plugin findings. |
 
-See [checking your work](authoring.md#check-your-work).
+- See [checking your work](authoring.md#check-your-work).
 
 ## ks version
 
-Bump or set the package version.
+Bump or set the package version:
 
 ```console
 $ ks version <major|minor|patch|version> [options]
@@ -711,7 +722,7 @@ $ ks version <major|minor|patch|version> [options]
 : In a marketplace, select one of its listed plugins.
 
 `--dry-run`
-: Show the change without writing files.
+: Show the change without writing files. The default writes the new version.
 
 - A component bump resets lower components and clears prerelease and build metadata.
 - The new version must increase SemVer precedence.
@@ -720,11 +731,11 @@ $ ks version <major|minor|patch|version> [options]
 - Rewritten plugin manifests use LF line endings instead of CRLF.
 - `--json` reports old and new versions and files in one document.
 
-See [authoring](authoring.md#set-the-package-version).
+- See [authoring](authoring.md#set-the-package-version).
 
 ## ks release
 
-Tag the committed version and create the hosted release.
+Tag the committed version and create the hosted release:
 
 ```console
 $ ks release [options]
@@ -734,16 +745,16 @@ $ ks release [options]
 : In a marketplace, select one of its listed plugins.
 
 `--notes <text>`
-: Set the release notes.
+: Set the release notes. The default depends on the host.
 
 `--host <github|gitlab>`
-: Choose the hosting service when the remote's host name does not say.
+: Choose the hosting service. The default detects it from the remote host name.
 
 `--no-push`
-: Create only the local annotated tag.
+: Create only the local annotated tag. The default also pushes it and creates the hosted release.
 
 `--dry-run`
-: Check the prerequisites and print the commands that would run.
+: Check prerequisites and print the commands that would run. The default runs them.
 
 - Uses an annotated `v<version>` tag.
 - **Plugin listed by a marketplace in the same repository.** Uses `<plugin>--v<version>`.
@@ -761,7 +772,7 @@ $ ks release [options]
 - **Notes start with a dash.** Use `--notes=<text>`.
 - `--json` emits one result.
 
-See [authoring](authoring.md#release-the-committed-version).
+- See [authoring](authoring.md#release-the-committed-version).
 
 ## ks publish
 
