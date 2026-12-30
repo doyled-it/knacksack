@@ -2,24 +2,70 @@
 
 # Set up the public registry mirror
 
-Mirror signed metadata, the key list and snapshot in Git outside the hosting account. A scheduled Action fetches them over HTTPS and verifies signatures against pinned roots. Keep `main` history so the workflow can compare serials.
+Mirror the signed registry index in Git outside the hosting account.
+
+- The scheduled Action runs every 30 minutes.
+- The Action fetches the files over HTTPS.
+- It verifies signatures against pinned roots.
+- It records accepted files in protected history.
+- Keep `main` history so the workflow can compare serials.
 
 ## Configure the mirror
 
-1. Create the public GitHub repository `doyled-it/knacksack-registry-mirror` with `main` as its default branch.
-2. Copy the contents of [the mirror template](https://github.com/doyled-it/knacksack/tree/main/docs/registry-mirror), including the hidden `.github` directory, into the repository root.
-3. In **Settings → Secrets and variables → Actions → Variables**, add the repository variable `REGISTRY_URL` with the registry's HTTPS base URL, for example `https://registry.example.org`. The workflow needs only public reads from the registry.
-4. Put the registry's pinned root public keys in `pinned-roots.txt`, one `key_id:base64` pair per line. Use the base64 public value from the trusted client pin or the [root key ceremony](registry-keys.md). Leave the signing seed on its offline media.
-5. In `.github/workflows/mirror.yml`, set `KNACKSACK_REF` to the full commit SHA of a knacksack release that includes `verify-meta` and `scripts/registry/mirror-check.sh`. Commit the template and pins to `main`.
-6. Create an active branch ruleset for `main` that blocks force pushes and restricts deletions. Allow normal fast-forward commits from the workflow token by granting it write access to repository contents and leaving direct updates to `main` available to it.
-7. Enable GitHub Actions failure email notifications for the account responsible for the scheduled runs.
-8. In **Actions**, open **Mirror registry** and select **Run workflow** on `main` to trigger `workflow_dispatch`. Check for the verification report and a commit containing `v1/meta.json`, `v1/keys.json`, and `v1/snapshot.json`. Run it again to confirm unchanged bytes produce no new commit.
+1. Create the public GitHub repository `doyled-it/knacksack-registry-mirror`.
+2. Set `main` as its default branch.
+3. Copy [the mirror template](https://github.com/doyled-it/knacksack/tree/main/docs/registry-mirror) into the repository root, including the hidden `.github` directory.
+4. Open **Settings → Secrets and variables → Actions → Variables**.
+5. Set the repository variable `REGISTRY_URL` to the registry's HTTPS base URL, such as `https://registry.example.org`.
+6. Write the pinned root public keys to `pinned-roots.txt`, one `key_id:base64` pair per line.
+7. Use the base64 public value from the trusted client pin or the [root key ceremony](registry-keys.md).
+8. In `.github/workflows/mirror.yml`, set `KNACKSACK_REF` to the full commit SHA of a knacksack release with both tools:
 
-The mirror preserves the exact served bytes. Verification covers the signed fields in `meta.json` and `keys.json` and the full snapshot digest. Extra fields in the metadata and key list are unsigned and may contain text supplied by the registry host. The checker limits each of those two files to 64 KiB.
+   - `verify-meta`
+   - `scripts/registry/mirror-check.sh`
+
+9. Commit the template and pins to `main`.
+10. Create an active ruleset for `main`.
+11. Block force pushes.
+12. Restrict deletions.
+13. Give the workflow token write access to repository contents.
+14. Keep direct updates to `main` available to the workflow token so it can push normal fast-forward commits.
+15. Enable GitHub Actions failure email notifications for the account responsible for scheduled runs.
+16. In **Actions**, open **Mirror registry**.
+17. Select **Run workflow** on `main` to trigger `workflow_dispatch`.
+18. Check the verification report.
+19. Check that the first commit contains the following files:
+
+    - `v1/meta.json`
+    - `v1/keys.json`
+    - `v1/snapshot.json`
+
+20. Run the workflow again to confirm unchanged bytes produce no new commit.
+
+> [!WARNING]
+> Leave the signing seed on its offline media. The workflow needs only public reads from the registry.
+
+**Verification and limits**
+
+- The mirror preserves exact served bytes.
+- Verification covers the signed fields in `meta.json` and `keys.json`.
+- Verification covers the full snapshot digest.
+- The checker also fetches the registry health status.
+- Extra fields in the metadata and key list are unsigned and may contain text from the registry host.
+- The checker limits each metadata and key-list file to 64 KiB.
 
 ## Respond to an alert
 
-Open the **Verify and record** step of the failed run. A warning has exit code 3. The job records verified files before it reports failure and keeps failing on each 30-minute run until the warning clears. A rejected check has exit code 1 and leaves the last verified commit in place. GitHub disables scheduled workflows in public repositories after 60 days without repository activity. If runs stop appearing, check the workflow's status in Actions. A stopped workflow cannot report its own inactivity.
+Open the **Verify and record** step of the failed run.
+
+| Check result | Exit code | What the job records |
+| --- | --- | --- |
+| Warning | 3 | Records verified files before failing. Fails on each 30-minute run until the warning clears. |
+| Rejected check | 1 | Leaves the last verified commit in place. |
+
+- GitHub disables scheduled workflows in public repositories after 60 days without repository activity.
+- **Runs stop appearing.** Check the workflow's status in Actions.
+- A stopped workflow cannot report its own inactivity.
 
 | Alert | What to do |
 | --- | --- |
@@ -34,8 +80,16 @@ Open the **Verify and record** step of the failed run. A warning has exit code 3
 | A signature, key window, expiry, file format, or snapshot digest fails verification | Check the pins against the trusted ceremony record, then inspect the files served by the registry. Restore a complete signed set and rerun the Action. |
 | The writer is frozen | Inspect the service's consistency result and repair the index before running `unfreeze`. Follow the [service operator procedure](registry-service.md#operator-actions). |
 
-To run a check by hand, build `registry-tools` from the pinned source and put it on `PATH`. The checker requires curl 8.4 or newer and `jq`. Run it from the mirror root to verify against the files in `v1/` and update them on success or warning. To check without changing the checkout, pass a scratch directory containing a copy of `v1/` instead.
+**Run a check by hand**
 
-```sh
-sh ../knacksack/scripts/registry/mirror-check.sh https://registry.example.org pinned-roots.txt v1
-```
+1. Build `registry-tools` from the pinned source.
+2. Put `registry-tools` on `PATH`.
+3. Use curl 8.4 or newer and `jq`.
+4. Run the checker from the mirror root to verify against `v1/`:
+
+   ```console
+   $ sh ../knacksack/scripts/registry/mirror-check.sh https://registry.example.org pinned-roots.txt v1
+   ```
+
+- The checker updates files in `v1/` on success or warning.
+- **Check without changing the checkout.** Pass a scratch directory containing a copy of `v1/` instead.

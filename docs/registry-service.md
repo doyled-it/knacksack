@@ -2,17 +2,44 @@
 
 # Registry publish service
 
-The publish service verifies a tagged release and appends a signed record to the [static index](registry-index.md). The library lives in `crates/registry-service` and the Cloudflare adapter in `crates/registry-worker`.
+The publish service verifies tagged releases and appends signed records to the [static index](registry-index.md).
+
+- Rust library: `crates/registry-service`.
+- Cloudflare adapter: `crates/registry-worker`.
 
 ## Design target
 
-- The Rust library exposes `GitHub`, `Store`, `State` and `Signer` traits and a `Clock`. A platform adapter implements them.
-- Cloudflare Workers serve index reads directly from R2, including `GET` and `HEAD /v1/keys.json`. One Durable Object serializes mutations and runs maintenance.
-- Tarball hashing exceeds the free plan's 10 ms CPU limit per request, so deployment targets Workers Paid (about USD 5 per month). The library also runs natively on a small host with an in-memory or file-backed store.
+- A platform adapter implements the library's `GitHub`, `Store`, `State`, and `Signer` traits and supplies a `Clock`.
+- Cloudflare Workers serve index reads from R2, including `GET` and `HEAD /v1/keys.json`.
+- One Durable Object serializes mutations and runs maintenance.
+- Tarball hashing exceeds the free plan's 10 ms CPU limit per request.
+- The deployment targets Workers Paid (about USD 5 per month).
+- The library also runs natively on a small host with an in-memory or file-backed store.
 
 ## Endpoints
 
-Handlers take a request (method, path, headers, body) and return a status, headers and a JSON body. An unknown path returns `404` and a wrong method on a known path returns `405`. A busy writer returns `503` with kind `service_busy` and a `retry_after_secs` hint. Errors have the form `{"status":"error","error":{"kind":"...","message":"..."}}`. The service never echoes a token.
+Handlers take a method, path, headers, and body, and return a status, headers, and JSON body.
+
+| Case | Response |
+| --- | --- |
+| Unknown path | HTTP 404. |
+| Wrong method on a known path | HTTP 405. |
+| Busy writer | HTTP 503 with kind `service_busy` and a `retry_after_secs` hint. |
+
+> [!WARNING]
+> The service never echoes a token.
+
+Errors use this JSON shape:
+
+```json
+{
+  "status": "error",
+  "error": {
+    "kind": "...",
+    "message": "..."
+  }
+}
+```
 
 | Endpoint | Caller | Effect |
 | --- | --- | --- |
@@ -25,71 +52,300 @@ Handlers take a request (method, path, headers, body) and return a status, heade
 
 ## Proving ownership
 
-Owners prove control of the repository in one of two ways. Both yield the lowercase owner login, the numeric owner id and repository id, and the repository name.
+Both authentication methods yield the lowercase owner login, numeric owner ID, numeric repository ID, and repository name.
 
-GitHub Actions OIDC (trusted publishing), sent as `Authorization: Bearer <token>`:
+**GitHub Actions OIDC (trusted publishing)**
 
-- RS256 only, checked against GitHub's published key set. Other algorithms, `crit` headers and unencoded payloads are refused.
-- `iss` is the GitHub Actions issuer and `aud` is the configured audience.
-- `exp`, `nbf` and `iat` are checked, and the token must be no older than `token_max_age_secs` (600 by default).
-- `event_name` is `push`, `release` or `workflow_dispatch`. A `pull_request` token is refused.
-- `ref` is `refs/tags/<tag>`, `sha` equals the requested commit, and the claims name the repository and owner ids.
-- `job_workflow_ref` is pinned on a package's first publish, without its `@<ref>` suffix, and every later OIDC publish must come from the same workflow file. The pin is stored only after the publish or hold is stored. Device-flow publishes do not use or create a pin, because they prove repository admin. Only an operator can change the pin, with `clear-pin` or `transfer`. Rejecting a first hold, or letting it expire, removes the pin that hold stored.
-- A `jti` is accepted once. The service claims it as soon as the token verifies, before it spends quota or calls GitHub, so a token is single use even when the request later fails and a replayed token costs nothing. An author whose request failed mints a new token.
+- Send the token as `Authorization: Bearer <token>`.
+- Verification uses GitHub's published key set.
+- The service refuses algorithms other than RS256, `crit` headers, and unencoded payloads.
 
-GitHub device flow, sent as `X-GitHub-Token`: the user token must belong to the registry's OAuth app and have admin permission on the repository. The service uses the token for the checks and never stores or logs it. An OIDC token needs only the right to push a tag and run the pinned workflow, so a yank by OIDC is weaker proof than a yank by device flow.
+| Claim | Requirement |
+| --- | --- |
+| `iss` | GitHub Actions issuer. |
+| `aud` | Configured audience. |
+| `exp`, `nbf`, `iat` | Checked together. Token age must be within `token_max_age_secs`, 600 seconds by default. |
+| `event_name` | `push`, `release`, or `workflow_dispatch`. The service refuses `pull_request` tokens. |
+| `ref` | `refs/tags/<tag>`. |
+| `sha` | Requested commit. |
+| Repository and owner IDs | The claims must identify both. |
+| `job_workflow_ref` | The first OIDC publish pins the workflow without its `@<ref>` suffix. Later OIDC publishes must use the same workflow file. |
+| `jti` | Single use, even if the request later fails. |
 
-If the package already exists, the owner id and repository id must equal the latest recorded ids. A recycled login or a transferred repository is refused until an operator writes a `transfer` line. A `transfer` changes the ids and not the owner login in the key, so a repository that moves to an owner with a different login needs a new package under the new owner. Only public repositories are supported.
+- The service saves a workflow pin only after storing the publish or hold.
+- Only an operator can change the pin, using `clear-pin` or `transfer`.
+- **First hold rejected or expired.** The service removes the pin stored by that hold.
+- The service claims the `jti` after verification, before spending quota or calling GitHub.
+- Replaying the token costs no quota.
+- **Request failed.** Mint a new token.
+- For an OIDC yank, the caller only needs to push a tag and run the pinned workflow.
+- An OIDC yank is weaker proof of ownership than a device-flow yank.
+
+**GitHub device flow**
+
+- Send the user token as `X-GitHub-Token`.
+- The token must belong to the registry's OAuth app.
+- The token must have admin permission on the repository.
+- The service uses the token for its checks.
+- Device-flow publishes prove repository admin and neither use nor create workflow pins.
+
+> [!WARNING]
+> The service never stores or logs the device-flow token.
+
+**Repository identity**
+
+| Case | Requirement or result |
+| --- | --- |
+| Existing package | Owner and repository IDs must match the latest recorded IDs. |
+| Recycled login or transferred repository | Refused until an operator writes a `transfer` line. |
+| Repository moves to a different owner login | Publish under a new package key. `transfer` changes the IDs and preserves the owner login in the key. |
+| Non-public repository | Unsupported. |
 
 ## What a publish checks
 
-All of these must pass. Nothing is written otherwise.
+Every required check must pass before the service writes a publish or hold.
 
-1. The kill switch is off, and the per-owner, new-owner and global daily limits are not exceeded. These checks run before any GitHub call. A new owner is one with no package in the index and no pending hold. The service refunds the slot when the publish is rejected before anything is written. Counters use fixed daily windows.
-2. The tag resolves to the requested commit (annotated tags are peeled), and the commit is on the default branch (`identical` or `behind` in a compare).
-3. The tarball at the commit reads within the limits: 20 MiB compressed, 50 MiB inflated, 5000 entries, 255-byte names, depth 16. Hard links, devices, `..`, absolute paths, invalid UTF-8, case-folded duplicates and symlinks that leave the package are refused.
-4. The package folder's tree checksum, computed with the same code as the client, is the recorded `checksum`.
-5. `ks.toml` is valid, `[package].name` equals the registry name, and `[package].version` equals the tag after removing `v`, or the `<name>-v` or `<name>--v` prefix. The version has no build metadata and is not already published.
-6. Every dependency has a canonical `git+` source.
-7. The service discovers hooks, MCP servers, language servers, monitors, modules and command settings using the [executable-parts rule](executable-parts.md). A part with a matching powers table produces an `executables` entry when at least one supported agent runs it. An invalid loader or definition returns `422` with `invalid_executable`. A powers table that names a missing part or a part no supported agent runs returns `422` with `unknown_executable`.
-8. A first publish passes the name rules and comes from an account at least `min_account_age_days` old (14 by default).
-9. The static scan runs and its flags go to `checks.flagged`. The undeclared executable flags can hold a publish (see Holds).
+1. Check that the kill switch is off.
+2. Check the per-owner, new-owner, and global daily limits before calling GitHub.
+3. Resolve the tag to the requested commit, peeling an annotated tag.
+4. Check that the commit is on the default branch (`identical` or `behind` in a compare).
+5. Read the tarball within the configured limits.
+6. Compute the package folder checksum with the client code and record it as `checksum`.
+7. Validate `ks.toml` and its package identity.
+8. Require a canonical `git+` source for every dependency.
+9. Discover executable parts using the [executable-parts rule](executable-parts.md).
+10. On a first publish, apply the name rules and minimum account age.
+11. Run the static scan and record its flags in `checks.flagged`.
+
+**Quotas**
+
+- Both the kill switch and quota checks run before any GitHub call.
+- A new owner has no package in the index and no pending hold.
+- Counters use fixed daily windows.
+- The service refunds the slot when it rejects the publish before writing anything.
+
+- See [configuration](#configuration) for the tarball limits.
+
+**Rejected entries**
+
+- Hard links.
+- Devices.
+- `..` paths.
+- Absolute paths.
+- Invalid UTF-8.
+- Case-folded duplicates.
+- Symlinks that leave the package.
+
+| Manifest field | Requirement |
+| --- | --- |
+| `[package].name` | Equals the registry name. |
+| `[package].version` | Equals the tag after removing `v`, `<name>-v`, or `<name>--v`. Must omit build metadata and must be unpublished. |
+
+**Executable types**
+
+- Hooks.
+- MCP servers.
+- Language servers.
+- Monitors.
+- Modules.
+- Command settings.
+
+| Executable case | Result |
+| --- | --- |
+| Matching powers table and at least one supported agent runs the part | Produces an `executables` entry. |
+| Invalid loader or definition | HTTP 422 with `invalid_executable`. |
+| Powers table names a missing part or one no supported agent runs | HTTP 422 with `unknown_executable`. |
+
+- A first publish requires an account at least `min_account_age_days` old.
+- Undeclared executable flags can [hold a publish](#holds).
 
 ### Name rules
 
-Reserved names such as `ks`, `knacksack` and `registry` are refused, as are names in `protected_names` for other owners. Within one owner, two names with the same skeleton (the name without `-`, `_` and `.`) are refused. Across owners, a new name is refused when its skeleton, or its confusable-folded skeleton (`0` as `o`, `1` and `i` as `l`, `rn` as `m`, `vv` as `w`), equals an existing package's, or is one edit away for skeletons of five or more characters. The error names the existing package. The operator allowlist `allowed_lookalikes` lets a name through.
+| Case | Result |
+| --- | --- |
+| Built-in reserved name such as `ks`, `knacksack`, or `registry` | Refused. |
+| `protected_names` entry for another owner | Refused. |
+| Same owner and same skeleton | Refused. A skeleton removes `-`, `_`, and `.`. |
+| Different owners and equal skeletons or confusable-folded skeletons | Refused. |
+| Different owners and skeletons of at least five characters one edit apart | Refused. |
+| Name admitted by `allowed_lookalikes` | Allowed through the lookalike check. |
+
+- The lookalike error names the existing package.
+
+| Confusable text | Folds to |
+| --- | --- |
+| `0` | `o` |
+| `1` or `i` | `l` |
+| `rn` | `m` |
+| `vv` | `w` |
 
 ### Static scan
 
-The service reads shell, Python, JavaScript and TypeScript reached from supported executable parts. It shares file readings across the package and checks each part against its own powers table. It uses empty powers for undeclared parts. The line scanner still checks unsupported languages and selected files with no launch to interpret.
+The service reads code reached from executable parts that supported agents run.
 
-The `network`, `fs-write`, `env`, `exec` and `fs-read` flags give the path and line of an observation. The service adds `unfollowed: <part id>` when it cannot finish following a part, such as when it encounters an unfamiliar program or package, cannot read a file, or reaches a reading limit. The fallback adds `file-not-read: <path>` for unsupported files and files it skips at its input limit.
+- The reader supports shell, Python, JavaScript, and TypeScript.
+- It shares file readings across the package.
+- It checks each part against its own powers table.
+- It uses empty powers for undeclared parts.
+- The line scanner still checks unsupported languages and selected files with no launch to interpret.
+- Scan findings are advisory.
+- Hold decisions use executable records and undeclared flags.
 
-The reader's input limits are 4 MiB per file, 4 MiB per part and 16 MiB per package. The line scanner has its own 4 MiB per file and 16 MiB per publish limits. The archive limits apply separately. Scan findings are advisory. The service uses executable records and undeclared flags for the hold rules below.
+| Flag | Evidence |
+| --- | --- |
+| `network` | Observation path and line. |
+| `fs-write` | Observation path and line. |
+| `env` | Observation path and line. |
+| `exec` | Observation path and line. |
+| `fs-read` | Observation path and line. |
+| `unfollowed: <part id>` | The reader could not finish a part. Causes include unknown programs or packages, unreadable files, and reading limits. |
+| `file-not-read: <path>` | The line scanner skipped an unsupported file or hit its input limit. |
 
-For every part that at least one supported agent runs and that lacks a matching table in `ks.toml`, the service adds its ID to the corresponding flag. The prefixes are `undeclared hooks: `, `undeclared mcp: `, `undeclared lsp: `, `undeclared monitors: `, `undeclared modules: ` and `undeclared settings: `. Skill and command frontmatter hooks use the hook flag. Hooks ignored by all supported agents produce no flag. Each flag lists the IDs in sorted order, separated by a comma and a space (`, `). IDs may themselves contain commas. The `undeclared content: sha256:<hex>` flag detects changes even if the displayed list looks the same. The service computes it by hashing the concatenated raw 32-byte part digests in sorted order. It keeps these flags when the flag list is cut at 200. `ks info` shows the content digest with `-v`, and `--json` includes it.
+| Input limit | Reader | Line scanner |
+| --- | --- | --- |
+| Per file | 4 MiB | 4 MiB |
+| Per part | 4 MiB | None |
+| Combined | 16 MiB per package | 16 MiB per publish |
+
+- Archive limits apply separately.
+
+**Undeclared executables**
+
+- Flag runnable parts that lack a matching `ks.toml` table when at least one supported agent runs them.
+- Hooks ignored by all supported agents produce no flag.
+- Each flag sorts its part IDs and joins them with a comma and a space (`, `).
+- Part IDs may contain commas.
+- `undeclared content: sha256:<hex>` detects changes even if the displayed IDs stay the same.
+- The service hashes the concatenated raw 32-byte part digests in sorted order.
+- The service keeps the undeclared flags when truncating the flag list at 200.
+- `ks info -v` shows the content digest.
+- `ks info --json` includes the content digest.
+
+| Kind | Prefix |
+| --- | --- |
+| Hooks, including skill and command frontmatter | `undeclared hooks: ` |
+| MCP servers | `undeclared mcp: ` |
+| Language servers | `undeclared lsp: ` |
+| Monitors | `undeclared monitors: ` |
+| Modules | `undeclared modules: ` |
+| Command settings | `undeclared settings: ` |
 
 ### Holds
 
-The service holds a first publish with any part that a supported agent runs for `hold_hours` (24 by default). It also holds a version when the set of declared `(kind, id, digest, powers)` records or the set of undeclared flags differs from the latest non-yanked version by publish time. Changing a definition changes its part digest even when its ID stays the same. A shared code change affects every part digest. A version-only change in a plugin manifest leaves the part digests intact.
+| Case | Result |
+| --- | --- |
+| First publish with a part that a supported agent runs | Hold for `hold_hours`. |
+| Set of declared `(kind, id, digest, powers)` records changes | Hold against the latest non-yanked version by publish time. |
+| Set of undeclared flags changes | Hold against the latest non-yanked version by publish time. |
+| Part definition changes | Changes its digest even when its ID stays the same. |
+| Shared code changes | Changes every part digest. |
+| Only the plugin manifest version changes | Preserves the part digests. |
 
-The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity, the workflow pin and the default branch, and appends the line, setting `published_at` at that moment. A hold that still fails after `hold_max_age_days` (7 by default) is dropped with the reason recorded.
+- A held publish returns HTTP 202 with its release time.
+- An operator can reject a hold.
+- When a hold is due, scheduled `release_due_holds` rechecks identity, workflow pin, and default branch.
+- On release it appends the line and sets `published_at` at the time of the write.
+- The service drops a hold that still fails after `hold_max_age_days` and records the reason.
 
 ## What the service writes
 
-For each change the service writes, in this order: the package file, the short-name hint, `v1/snapshot.json`, and `v1/meta.json`. Writes are conditional on the stored version of each file, so two writers cannot overwrite each other, and one retry follows a conflict. `meta.json` carries a new serial, a `generated_at`, an `expires_at` of `meta_ttl_hours` (48 by default) and the new snapshot digest, signed by an online key. The daily job at 04:00 UTC renews the signature and backs up workflow pins and holds. It counts and skips undecodable state records. The hourly job at minute 17 releases due holds, refreshes the GitHub OIDC keys, sweeps expired private records, and retries resigning when metadata is missing or more than 24 hours old. The writer stops accepting OIDC keys after 24 hours without a successful refresh. The public status page names the first condition that needs attention and shows the last successful maintenance runs. Missing cron successes need attention once the signed metadata is more than two hours old. A writer that has run for over an hour without refreshing OIDC keys also needs attention. Each failure shows its job, kind and age. A successful resign clears a daily resign failure, including when the hourly job retries it. Other failures clear when their job succeeds. The mirror job drives alerts.
+The service writes these files in order for each change.
 
-When the writer opens, and on request, it lists the index files, recomputes the snapshot, and compares it with the stored snapshot and meta. A mismatch freezes the writer: every write returns `503` until an operator runs `unfreeze`. The service refuses to sign when `v1/keys.json` is missing or does not list the signing key as valid now. When `root_keys` is configured, it also refuses to sign unless `keys.json` carries a valid, unexpired signature from one of those root keys.
+1. Package file.
+2. Short-name hint.
+3. `v1/snapshot.json`.
+4. `v1/meta.json`.
+
+- Each write is conditional on the stored version, so two writers cannot overwrite each other.
+- The service retries once after a conflict.
+- An online key signs the new `meta.json`.
+
+| Metadata field | Value for each write |
+| --- | --- |
+| Serial | New serial. |
+| `generated_at` | Generation time. |
+| `expires_at` | Expires after `meta_ttl_hours`. |
+| Snapshot digest | Digest of the new snapshot. |
+
+| Schedule | Job |
+| --- | --- |
+| Daily at 04:00 UTC | Renew the signature. Back up workflow pins and holds. Count and skip undecodable state records. |
+| Hourly at minute 17 | Release due holds. Refresh GitHub OIDC keys. Sweep expired private records. Retry re-signing when metadata is missing or over 24 hours old. |
+
+**Health and consistency**
+
+- The writer stops accepting OIDC keys after 24 hours without a successful refresh.
+- The public status page names the first condition that needs attention.
+- It shows the last successful maintenance runs.
+- **Signed metadata older than two hours.** Missing cron successes require attention.
+- **Writer ran over an hour without refreshing OIDC keys.** The status needs attention.
+- Each cron failure shows its job, kind, and age.
+- A successful re-sign clears a daily re-sign failure, including when the hourly job retries it.
+- Other failures clear when their own job succeeds.
+- The mirror job drives alerts.
+- When the writer opens or receives a consistency request, it lists the index files.
+- It recomputes the snapshot and compares it with the stored snapshot and metadata.
+- **Mismatch.** The writer freezes and returns HTTP 503 for writes until an operator runs `unfreeze`.
+
+| Signing case | Requirement |
+| --- | --- |
+| `v1/keys.json` missing | Refuses to sign. |
+| `v1/keys.json` does not list the signer as currently valid | Refuses to sign. |
+| `root_keys` configured | Requires a valid, unexpired signature on `keys.json` from one configured root. |
 
 ## Operator actions
 
-Operator requests are signed. The message is `knacksack-operator-v1`, the `deployment_id`, the action, `issued_at`, a nonce and the SHA-256 of the body, each on its own line, so a request signed for another deployment is refused. The service checks Ed25519 signatures against `operator_keys`, requires distinct keys, accepts `issued_at` within ten minutes, and rejects a reused nonce. `malware-yank`, `delist`, `reject-hold`, `clear-pin` and `unfreeze` need one signature. `transfer` and `redact` need `transfer_threshold` signatures. The threshold is never below 2, whatever the configuration says. No password or bearer secret exists. Signatures are checked before the writer is locked. Nonces and token ids live in the state store; the adapter must persist them, or a restart inside the ten minute window allows a replay.
+The service verifies signed operator requests before it locks the writer.
 
-`redact` takes `{path, replacement}`. The replacement must keep the same line types in the same order, the same identity, and for each publish line the same version, source, commit, checksum, tag and `published_at`. Only free text (descriptions, reasons, flags) may change. The service compares every other field, including yank kinds and times.
+**Signed message fields, one per line**
+
+1. `knacksack-operator-v1`
+2. `deployment_id`
+3. Action name
+4. `issued_at`
+5. Nonce
+6. Body SHA-256
+
+- The service rejects requests signed for another deployment.
+- It verifies Ed25519 signatures against `operator_keys`.
+- Signatures must use distinct keys.
+- The service accepts `issued_at` within ten minutes.
+- It rejects reused nonces.
+- Operator requests use no password or bearer secret.
+- Nonces and token IDs live in the state store.
+
+> [!WARNING]
+> The adapter must persist nonces and token IDs. A restart within the ten-minute window otherwise allows a replay.
+
+| Action | Required signatures |
+| --- | --- |
+| `malware-yank` | 1 |
+| `delist` | 1 |
+| `reject-hold` | 1 |
+| `clear-pin` | 1 |
+| `unfreeze` | 1 |
+| `transfer` | `transfer_threshold`, never below 2. |
+| `redact` | `transfer_threshold`, never below 2. |
+
+**Redaction**
+
+| Body field | Value |
+| --- | --- |
+| `path` | Indexed package file. |
+| `replacement` | Complete replacement JSONL text. |
+
+- Preserve the line types and their order.
+- Preserve the package identity.
+- Preserve each publish line's version, source, commit, checksum, tag, and `published_at`.
+- Only descriptions, reasons, and flags may change.
+- The service compares every other field, including yank kinds and times.
 
 ## Configuration
 
-`ServiceConfig` loads from TOML. Every field has a default and unknown fields are errors.
+`ServiceConfig` loads from TOML.
+
+- Every field has a default.
+- Unknown fields are errors.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -108,35 +364,85 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the `deplo
 | `root_keys` | none | Root public keys used to verify `keys.json`. |
 | `token_max_age_secs` | 600 | Maximum OIDC token age. |
 | `meta_ttl_hours` | 48 | Lifetime of a signed `meta.json`. |
-| `reserved_names`, `protected_names`, `allowed_lookalikes` | built-in lists | Name policy. |
-| `operator_keys`, `transfer_threshold` | none, 2 | Operator public keys and the transfer threshold. |
-| `limits.*` | see above | Tarball limits. |
+| `reserved_names` | Empty | Additional reserved package names. Built-in reservations still apply. |
+| `protected_names` | Empty | Names protected for specific owners. |
+| `allowed_lookalikes` | Empty | Name lookalike exceptions. |
+| `operator_keys` | None | Operator public keys. |
+| `transfer_threshold` | 2 | Required signatures for transfer and redaction. |
+| `limits.max_tarball_bytes` | 20 MiB | Maximum compressed tarball size. |
+| `limits.max_inflated_bytes` | 50 MiB | Maximum inflated tarball size. |
+| `limits.max_entries` | 5,000 | Maximum entries. |
+| `limits.max_name_bytes` | 255 | Maximum bytes per name. |
+| `limits.max_depth` | 16 | Maximum path depth. |
 
 ## Takedown procedure
 
-1. Receive the report at the abuse contact.
-2. For a malicious version, sign and send `malware-yank` for the version. The service re-signs at once. Clients that fetch a fresh `meta.json` refuse the version in `--locked` installs.
-3. For a malicious package, send `delist` as well. The package leaves short-name resolution and search, and a full `owner/name` still resolves with a warning.
-4. For a name taken by an unrelated account, or a recycled login, send `transfer` with two signatures after checking the evidence.
-5. Only for secrets or a legal demand, send `redact` to replace a package file. The service refreshes the snapshot, so clients accept the rewrite. Record why in the abuse log.
-6. Tell the author through the repository or the abuse contact.
+Receive the report at the abuse contact and follow the [signed request procedure](registry-deploy.md#operator-requests-and-takedowns).
+
+1. **Malicious version.** Sign and send `malware-yank` for that version.
+2. **Malicious package.** Send `delist` as well.
+3. **Unrelated account took the name, or a recycled login.** After checking the evidence, send `transfer` with two signatures.
+4. **Only for secrets or a legal demand.** Send `redact` to replace the package file.
+5. **Redaction.** Record the reason in the abuse log.
+6. Tell the author through the repository or abuse contact.
+
+| Action | Client effect |
+| --- | --- |
+| `malware-yank` | The service re-signs at once. Clients that fetch fresh `meta.json` refuse the version in `--locked` installs. |
+| `delist` | Removes the package from short-name resolution and search. The full `owner/name` still resolves with a warning. |
+| `redact` | The service refreshes the snapshot so clients accept the rewrite. |
 
 ## Operator checklist
 
-Use the [deployment reference](registry-deploy.md) for owner setup and recovery, and the [key custody and ceremony reference](registry-keys.md) for key setup and rotation. The unchecked steps require a person with the relevant accounts and authority.
+Use the [deployment reference](registry-deploy.md) and [key ceremonies](registry-keys.md) for setup and recovery.
 
-- [x] Provide Wrangler configuration with distinct staging and production Workers, buckets, writer namespaces, audiences, and cron triggers.
-- [x] Provide scripts for bootstrap, dry-run and gated deployment, verified keys upload, the kill switch, and backup.
-- [x] Document key rotation, frozen writer recovery, takedowns, and credential incidents.
-- [ ] Open the hosting account, enable Workers Paid and R2, and set billing notifications.
-- [ ] Decide custody of each offline root and its backup. Generate the online keys and distribute operator keys. Configure the public roots and operator keys and upload the online seed and verified key list.
-- [ ] Create the OAuth app and GitHub token for each environment and configure their secrets.
-- [ ] Attach both custom domains, set the client index URL, verify the monitored abuse and security contacts and response targets, and add a dashboard rate-limiting rule.
-- [ ] [Set up the public registry mirror](registry-mirror.md) and its expiry alerts, so a frozen writer and a `meta.json` close to expiry are reported outside the hosting account.
-- [ ] Verify the shared executable-parts rule and review hold, account age, daily limit, and name policies in staging.
-- [ ] Smoke-test staging, record the tested commit, and deploy production.
+- Unchecked steps require a person with the relevant accounts and authority.
+
+**Implemented**
+
+- [x] Distinct staging and production Workers, buckets, writer namespaces, and audiences in Wrangler.
+- [x] Cron triggers in Wrangler.
+- [x] Bootstrap script.
+- [x] Dry-run and gated deployment script.
+- [x] Verified keys upload script.
+- [x] Kill-switch script.
+- [x] Backup script.
+- [x] Key rotation documentation.
+- [x] Frozen writer recovery documentation.
+- [x] Takedown documentation.
+- [x] Credential incident documentation.
+
+**Operator work**
+
+- [ ] Open the hosting account.
+- [ ] Enable Workers Paid.
+- [ ] Enable R2.
+- [ ] Set billing notifications.
+- [ ] Decide custody of each offline root and backup.
+- [ ] Generate the online keys.
+- [ ] Distribute operator keys.
+- [ ] Configure the public roots.
+- [ ] Configure the operator keys.
+- [ ] **Upload the online seed.**
+- [ ] Upload the verified key list.
+- [ ] Create the OAuth app for each environment.
+- [ ] Create the GitHub token for each environment.
+- [ ] **Configure their secrets.**
+- [ ] Attach both custom domains.
+- [ ] Set the client index URL.
+- [ ] Verify the monitored abuse and security contacts.
+- [ ] Verify the response targets.
+- [ ] Add the dashboard rate-limiting rule.
+- [ ] [Set up the public registry mirror](registry-mirror.md).
+- [ ] Enable mirror expiry and frozen-writer alerts outside the hosting account.
+- [ ] Verify the shared executable-parts rule in staging.
+- [ ] Review the hold, account age, daily limit, and name policies in staging.
+- [ ] Smoke-test staging.
+- [ ] Record the tested staging commit.
+- [ ] Deploy production.
 
 ## Open items
 
-- The owner must configure production credentials, custom domains, dashboard limits, and mirror alerts. Follow the [owner checklist](registry-deploy.md#first-deployment).
-- Prove both environments with live smoke checks after the owner authorizes first deployment.
+- The owner must configure production credentials, custom domains, dashboard limits, and mirror alerts.
+- Follow the [owner checklist](registry-deploy.md#first-deployment).
+- Prove both environments with live smoke checks only after the owner authorizes first deployment.

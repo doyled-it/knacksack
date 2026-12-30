@@ -2,7 +2,7 @@
 
 # Registry keys and ceremonies
 
-Use separate staging and production keys, key lists and deployment IDs. See [what the root signs](registry-index.md#keysjson) and [operator envelopes and thresholds](registry-service.md#operator-actions).
+Use separate keys, key lists, and deployment IDs for staging and production.
 
 | Key | Purpose | Custody and lifetime |
 | --- | --- | --- |
@@ -12,72 +12,260 @@ Use separate staging and production keys, key lists and deployment IDs. See [wha
 | Operator offline backup | Provides a second signature during recovery or when needed for a two-signature action. | Keep the seed offline and separate from the primary. |
 | Operator second custodian | Provides an independent operator signature. | Give the seed to the second custodian. |
 
-- Transfer and redact need two distinct operator signatures. Other actions need one.
-- Keep a verified offline backup of each root seed apart from the signing copy. Keep root seeds out of Git, CI, the Worker, logs and network transfers.
-- Give the operator backup separate offline custody. Service configuration holds only public root and operator keys.
+> [!WARNING]
+> Keep a verified offline backup of each root seed apart from the signing copy.
+> Keep root seeds out of Git, CI, the Worker, logs, and network transfers.
+
+- Give the operator backup separate offline custody.
+- Service configuration holds only public root and operator keys.
+- See [what the root signs](registry-index.md#keysjson) and [operator envelopes and thresholds](registry-service.md#operator-actions).
 
 ## Workstation setup
 
-Build the native binary with `cargo build -p registry-tools --locked`. Put `registry-tools` and `jq` on `PATH`, or set `KS_REGISTRY_TOOLS` and `KS_JQ` to their executable paths. For an online secret upload, use Wrangler on `PATH` or set `KS_WRANGLER`. The script shows which executables it resolved, including Git. It uses a Unix shell and GNU or BSD `date`.
+Build the native tools:
 
-Point `KS_REGISTRY_KEYS_DIR` at a private directory on the offline signing media, outside any Git repository, including a bare repository or a dotfiles repository rooted at your home directory. The guard checks ancestor `.git` entries, checks the canonical path, and asks Git when it is available. The Git probe ignores inherited `GIT_*` settings and refuses the directory if Git reports an unexpected error. Git configurations that the guard cannot discover and other version control systems are outside that check. The directory check uses Unix permission bits. Keep the directory and its parents under trusted custody. The script uses a separate subdirectory for each environment and requires the exact environment name before writing.
+```console
+$ cargo build -p registry-tools --locked
+```
 
-`registry-tools gen-key --id <key-id> --out <dir>` creates a mode-`0600` `.seed` file containing base64 and a `.pub` file containing `ed25519-public:<base64>`. Supply the tagged files to public-file arguments. Generation and key-list signing reject a public value that matches a seed in the same directory or directly inside `KS_REGISTRY_KEYS_DIR`. Client pins and the signed JSON use the untagged base64 public value.
+| Tool | Override | Default |
+| --- | --- | --- |
+| Registry tools | `KS_REGISTRY_TOOLS` | `registry-tools` on `PATH`. |
+| jq | `KS_JQ` | `jq` on `PATH`. |
+| Wrangler for online seed uploads | `KS_WRANGLER` | `wrangler` on `PATH`. |
 
-The examples use staging. For production, repeat the full procedure with `production` and its own custody. The expected deployment IDs are `staging` and `production`. Run the commands below from the repository root, keeping the key directory outside it.
+- The script prints the resolved executables, including Git.
+- Use a Unix shell and GNU or BSD `date`.
+
+> [!WARNING]
+> Set `KS_REGISTRY_KEYS_DIR` to a private directory on offline signing media, outside any Git repository.
+> This includes bare repositories and dotfiles repositories rooted at your home directory.
+> Keep the directory and its parents under trusted custody.
+
+**Directory guard**
+
+- It checks ancestor `.git` entries.
+- It checks the canonical path.
+- It asks Git when available and ignores inherited `GIT_*` settings.
+- An unexpected Git error causes refusal.
+- Undiscoverable Git configurations and other version control systems are outside the check.
+- It checks Unix permission bits.
+- The script uses a separate subdirectory for each environment.
+- It requires the exact environment name before writing.
+
+Generate a key pair:
+
+```console
+$ registry-tools gen-key --id <key-id> --out <dir>
+```
+
+| Output | Contents and use |
+| --- | --- |
+| `.seed` | Base64 seed. File mode `0600`. |
+| `.pub` | Tagged `ed25519-public:<base64>` value for public-file arguments. |
+
+- Generation and key-list signing reject public values matching local seeds.
+- This check covers seeds in the same directory or directly inside `KS_REGISTRY_KEYS_DIR`.
+- Use untagged base64 public values in client pins and the signed JSON.
+- The examples use staging.
+- Run the examples from the repository root with the key directory outside it.
+- **Staging.** The deployment ID is `staging`.
+- **Production.** Repeat the full procedure with `production` as the deployment ID and its own custody.
 
 ## Initialize an environment
 
-1. Run `scripts/registry/ceremony.sh init staging` and type `staging`. The script generates one root, one online key, and three operator keys. It signs and verifies the initial list at serial 1.
-2. Back up the root and distribute the operator seeds to their custodians. Record the public keys and deployment ID. Use the printed service fragment for `root_keys`, `operator_keys`, and `transfer_threshold`, and the separate client fragment to configure root pins.
-3. Put the local `staging/keys.json` at `v1/keys.json`. Transfer only the online seed to the authorized deployment workstation or secret store. The script prints the Wrangler command with stdin redirected from the online seed file. When the deployment context is set up and you intend to upload during initialization, run the initial command with `--run-wrangler`. The option installs the verified local list before it uploads the seed. If the upload fails, run the printed retry command manually because `init` refuses an already installed key list.
-4. Publish signed metadata with the deployed online key and verify the served key list and metadata with a pinned client.
+> [!WARNING]
+> The script prints a Wrangler upload command with stdin redirected from the online seed file.
+>
+> **To upload during initialization, only when the deployment context is ready,** add `--run-wrangler` to the initial command.
+>
+> **Upload fails.** Run the printed retry command manually because `init` refuses an already installed list.
+
+1. Start the ceremony:
+
+   ```console
+   $ scripts/registry/ceremony.sh init staging
+   ```
+
+2. Type `staging`.
+3. **Back up the root.**
+4. **Distribute the operator seeds to their custodians.**
+5. Record the public keys and deployment ID.
+6. Apply the printed service fragment for `root_keys`, `operator_keys`, and `transfer_threshold`.
+7. Configure root pins using the separate client fragment.
+8. Put the local `staging/keys.json` at `v1/keys.json`.
+9. **Transfer only the online seed to the authorized deployment workstation or secret store.**
+10. Publish signed metadata with the deployed online key.
+11. Verify the served key list and metadata with a pinned client.
+
+- Initialization generates one root key, one online key, and three operator keys.
+- It signs and verifies the initial list at serial 1.
+
+| Option | Default and effect |
+| --- | --- |
+| `--run-wrangler` | Off by default. Installs the verified local list before uploading the online seed. |
 
 ## Rotate the online key
 
-1. At 90 days, compare the current public key-list serial with the serial on the signing media. Run `scripts/registry/ceremony.sh rotate-online staging` and type `staging`. The new list includes the new key and retains the unexpired keys with their existing validity windows. The ceremony warns when an active online key has less than 30 days left.
-2. Publish the higher-serial list at `v1/keys.json` and verify it using the pinned root.
-3. Set the new `ONLINE_KEY_SEED` using the printed stdin redirection. Have the service re-sign the index and verify that served metadata names the new key and passes client verification.
-4. Retire the old seed under the custody policy. An old delegation ends at its existing `not_after`, and expired entries are omitted on the next ceremony.
+1. At 90 days, compare the current public key-list serial with the serial on the signing media.
+2. Generate the new key and list:
+
+   ```console
+   $ scripts/registry/ceremony.sh rotate-online staging
+   ```
+
+3. Type `staging`.
+4. Publish the higher-serial list at `v1/keys.json`.
+5. Verify the published list with the pinned root.
+6. **Set the new `ONLINE_KEY_SEED` with the printed stdin redirection.**
+7. Have the service re-sign the index.
+8. Verify that served metadata names the new key.
+9. Verify the served metadata with a client.
+10. **Retire the old seed under the custody policy.**
+
+- The new list includes the new key.
+- It retains each unexpired key with its existing validity window.
+- The ceremony warns when an active online key has less than 30 days left.
+- An old delegation ends at its existing `not_after`.
+- The next ceremony omits expired entries.
 
 ## Refresh the key list
 
-Verify the local or served list with the deployment's pinned public root. For a local staging list:
+Verify the local or served list with the deployment's pinned public root.
 
-```sh
-root_public=$(cat "$KS_REGISTRY_KEYS_DIR/staging/staging-root.pub")
-registry-tools verify-keys \
+To verify a local staging list:
+
+```console
+$ root_public=$(cat "$KS_REGISTRY_KEYS_DIR/staging/staging-root.pub")
+$ registry-tools verify-keys \
   --root "staging-root:${root_public#ed25519-public:}" \
   --file "$KS_REGISTRY_KEYS_DIR/staging/keys.json"
 ```
 
-The command prints the whole days remaining. It exits 3 and prints a warning when less than 21 days remain. Schedule a reminder for 21 days before expiry. If the list is still current, run `scripts/registry/ceremony.sh resign-keys staging` and type `staging`. Publish the verified, higher-serial list. This refreshes the expiry of the list and preserves the online keys' validity windows. Rotate any online key due for replacement on its own schedule.
+- Verification prints the whole days remaining.
+- **Less than 21 days remain.** The command warns and exits 3.
+- Schedule a reminder for 21 days before expiry.
 
-Keep the signing media's copy in step with the published list. The ceremony advances the verified local serial and does not read the served serial. `verify-keys --allow-expired` still checks the root signature, reports the expiry, and exits 0 for an otherwise valid expired list. `rotate-online`, `resign-keys`, and `revoke-online` use this mode for recovery. When no unexpired online keys remain, run `rotate-online`. If the local list is missing, first recover the latest authenticated list from deployment records.
+1. **List still current.** Refresh its expiry:
 
-`sign-keys` requires `--initial` for serial 1 or `--current <keys.json>` for a serial above the verified current serial. The maximum serial is 9,007,199,254,740,991. The key list must expire within 180 days. Each online validity window can last at most 120 days, can begin up to five minutes ahead of the signing clock, and must end by the list's expiry. The signing command prints each expiry. The hidden `--now` flag in `sign-keys` and `verify-keys` is for test fixtures and requires `KS_REGISTRY_TOOLS_TEST_CLOCK=1`. The ceremony uses the workstation's UTC clock.
+   ```console
+   $ scripts/registry/ceremony.sh resign-keys staging
+   ```
+
+2. Type `staging`.
+3. Publish the verified, higher-serial list.
+4. Rotate any online key due for replacement on its own schedule.
+
+- Re-signing preserves online key validity windows.
+- Keep the signing media's copy in step with the published list.
+- The ceremony advances the verified local serial and never reads the served serial.
+
+| Recovery case | Action or result |
+| --- | --- |
+| List expired | `verify-keys --allow-expired` still checks the root signature, reports expiry, and exits 0 for an otherwise valid list. |
+| Ceremony recovery | `rotate-online`, `resign-keys`, and `revoke-online` use this verification mode. |
+| No unexpired online keys remain | Run `rotate-online`. |
+| Local list missing | Recover the latest authenticated list from deployment records first. |
+
+These options control key signing and verification:
+
+| Option | Default and requirement |
+| --- | --- |
+| `--initial` | Off by default. Required for `sign-keys` at serial 1. |
+| `--current <keys.json>` | No default. Required for `sign-keys` above the verified current serial. |
+| `--allow-expired` | Off by default. Lets `verify-keys` accept an otherwise valid expired list. |
+| `--now` | Hidden in `sign-keys` and `verify-keys`. For test fixtures with `KS_REGISTRY_TOOLS_TEST_CLOCK=1`. Otherwise the tools use the current clock. |
+
+| Limit | Maximum or requirement |
+| --- | --- |
+| Serial | 9,007,199,254,740,991 |
+| Key list expiry | Within 180 days. |
+| Online key validity window | At most 120 days. Must end by the list's expiry. |
+| Online window start | At most five minutes ahead of the signing clock. |
+
+- The signing command prints each expiry.
+- The ceremony uses the workstation's UTC clock.
 
 ## Revoke an online key
 
-Identify the leaked key by ID from verified records. The latest locally generated online key is the script's default. For an incident, specify the affected ID explicitly.
+The script defaults to the latest locally generated online key.
 
-```sh
-scripts/registry/ceremony.sh revoke-online staging --key-id staging-online-2
-```
+> [!WARNING]
+> Identify the leaked key by ID from verified records and specify it explicitly.
 
-1. Contain the incident by stopping writes or taking the compromised signer out of service. Use the trusted offline root and intact signing records.
-2. Compare the previous local serial with the served serial. Run the command and type `staging`. It omits the affected key and adds a replacement with a new key ID.
-3. Publish the revoked list at `v1/keys.json`, switch the online secret with the printed stdin redirection, and re-sign the index. Coordinate these changes so the newly served metadata verifies against the new list. During the switch, clients may reject metadata still signed by the revoked key.
-4. Confirm the revoked key is absent, the new metadata verifies, and affected clients can refresh. Report the key ID, affected window, and remediation through the registry's incident communication channels. Handle the compromised seed under the incident evidence policy.
+1. Contain the incident by stopping writes or taking the compromised signer out of service.
+2. **Use the trusted offline root and intact signing records.**
+3. Compare the previous local serial with the served serial.
+4. Revoke the affected key:
+
+   ```console
+   $ scripts/registry/ceremony.sh revoke-online staging --key-id staging-online-2
+   ```
+
+5. Type `staging`.
+6. Publish the revoked list at `v1/keys.json`.
+7. **Switch the online secret with the printed stdin redirection.**
+8. Re-sign the index.
+9. Confirm the revoked key is absent.
+10. Confirm that the new metadata verifies.
+11. Confirm that affected clients can refresh.
+12. Report the key ID, affected window, and remediation through the registry's incident communication channels.
+13. **Handle the compromised seed under the incident evidence policy.**
+
+- The ceremony omits the affected key and adds a replacement with a new ID.
+- Coordinate the list, secret, and signature changes so the served metadata verifies against the new list.
+- During the switch, clients may reject metadata still signed by the revoked key.
 
 ## Rotate the root
 
-Run `scripts/registry/ceremony.sh root-rotation` to display the release procedure. Generate a root with a new key ID using `registry-tools gen-key --id staging-root-2 --out "$KS_REGISTRY_KEYS_DIR/staging"`. Verify its backup and release a client that pins both roots. Configure the service with both public roots and give clients time to upgrade before switching the key list's signer.
+1. Display the release procedure:
 
-Use `registry-tools sign-keys` with the new root ID and seed, the next serial, and the intended online keys and validity windows. Supply `--current <keys.json>` and pass the old public pin as `--root <id>:<base64>` to verify the current list. Verify the new list against the distributed pin, publish it, and keep the matching root key files and updated `keys.json` on the environment's signing media. After the transition, release clients and update service configuration to remove the old public root. Retire the old seed under offline custody.
+   ```console
+   $ scripts/registry/ceremony.sh root-rotation
+   ```
+
+2. Generate a root with a new key ID:
+
+   ```console
+   $ registry-tools gen-key --id staging-root-2 --out "$KS_REGISTRY_KEYS_DIR/staging"
+   ```
+
+3. **Verify the root backup.**
+4. Release a client that pins both roots.
+5. Configure the service with both public roots.
+6. Give clients time to upgrade before switching the list's signer.
+7. **Sign with the new root ID and seed, the next serial, and the intended online keys and validity windows.** Use `registry-tools sign-keys`.
+8. Verify the new list against the distributed pin.
+9. Publish it.
+10. **Keep the matching root key files and updated `keys.json` on the environment's signing media.**
+11. After the transition, release clients that remove the old public root.
+12. Update service configuration to remove the old public root.
+13. **Retire the old seed under offline custody.**
+
+| Signing option | Requirement |
+| --- | --- |
+| `--current <keys.json>` | Supply the current list. |
+| `--root <id>:<base64>` | Supply the old public pin to verify the current list. |
 
 ## Operator request files
 
-Use `registry-tools operator-sign` once per custodian. Each signer must check the exact JSON body file, deployment ID, action, timestamp, and nonce before signing. Pass the same body, action, timestamp, and nonce to `registry-tools operator-assemble` with each returned signature file. The signer prints the envelope fields and body SHA-256 to stderr. To verify signatures locally during assembly, supply `--deployment-id` and one `--operator-key <id>:<pubfile>` for each signature. The service verifies signatures, checks the ten-minute timestamp window, and rejects reused nonces. See the [operator actions reference](registry-service.md#operator-actions) for action names and thresholds.
+Follow the [operator request procedure](registry-deploy.md#operator-requests-and-takedowns).
 
-If a ceremony was interrupted before it wrote the list, retry with the same current list and key directory. The script reuses a key pair only after checking that the private seed matches the public file. If it reports a partial pair or leaves a ceremony lock, verify no ceremony is active before reconciling those files on the signing media.
+1. Each signer checks the exact JSON body file, deployment ID, action, timestamp, and nonce before signing.
+2. Run `registry-tools operator-sign` once per custodian.
+3. Pass the same body, action, timestamp, and nonce to `registry-tools operator-assemble`.
+4. Include each returned signature file in the assembly.
+
+- The signer prints the envelope fields and body SHA-256 to stderr.
+- See [operator actions](registry-service.md#operator-actions) for action names, thresholds, timestamp checks, and nonce reuse rules.
+
+| Assembly option | Default and use |
+| --- | --- |
+| `--deployment-id` | No default for local verification. Supply it to verify signatures locally. |
+| `--operator-key <id>:<pubfile>` | No keys by default. Supply one public key per signature for local verification. |
+
+**Interrupted ceremonies**
+
+- **Interrupted before writing the list.** Retry with the same current list and key directory.
+- The script reuses a pair only after checking that the private seed matches the public file.
+- **Partial pair or leftover ceremony lock.** Verify no ceremony is active before reconciling the files on the signing media.
