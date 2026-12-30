@@ -2,13 +2,12 @@
 
 <!-- diataxis: reference -->
 
-Knacksack hashes each executable part using its own definition, extra loader
-fields, and the package's shared code. A definition edit affects that part.
-A shared code edit affects every part in the package.
+Each part digest covers its definition, extra loader fields, and the package's shared code.
 
-Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-executable-parts).
-
-See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/main/docs/proof/powers.md) for examples of both edits.
+- **Definition edit.** The digest changes for that part.
+- **Shared code edit.** The digest changes for every part in the package.
+- Before installation, `ks` identifies executable parts and asks for [confirmation](manage-packages.md#confirm-executable-parts).
+- See [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/main/docs/proof/powers.md) for examples of both kinds of edit.
 
 ## Loaders and part IDs
 
@@ -22,155 +21,168 @@ See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/
 | `settings.json` at the plugin root | Command objects under `statusLine` and `subagentStatusLine` |
 | `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` | Inline definitions or file references for `hooks`, `mcpServers`, `lspServers`, `experimental.monitors`, and `monitors` |
 
-Manifest `lspServers` accepts a relative path, a server map, or an array
-mixing these forms. `experimental.monitors` and the legacy `monitors` key
-accept a relative path or an inline array. A monitor needs a string `name`
-and a string `command`. A command setting needs an object with a string
-`command`. A top-level `hooks` key in plugin settings is a loader error.
-A standalone hooks file accepts only `hooks`, `description`, and `modules`
-at the top level, including when it contains only modules. Put event groups
-inside the `hooks` object. Claude Code documents `$schema` for the plugin
-manifest and omits it from the standalone hooks file format, so `ks` rejects
-it in a hooks file. [Hooks reference](https://code.claude.com/docs/en/hooks),
-[plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference).
-Resolve each module entry relative to the directory containing its hooks file.
-For example, `./live/register.js` in `hooks/hooks.json` names
-`hooks/live/register.js` in the package. A `..` segment may move up a directory
-within the package. The resolved path must name an existing file inside the
-package. The [runtime proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/hook-module-paths.md) observed `./` entries in default and referenced hooks files and a leading `../` inside the package, and `ks` conservatively refuses `$`, `~`, `%`, trailing slashes, and `..` after a named segment.
-An inline hooks object with `modules` is a loader error. List modules in `hooks/hooks.json` or a
-hooks file referenced by the manifest. LSP and monitor file wrappers may
-contain only their `lspServers` or `monitors` key, respectively. Inline MCP and
-LSP entries use a server map directly under the manifest key. The wrapper
-names `mcpServers` and `lspServers` are reserved in their respective inline maps
-and cannot be used as server names there.
+**Accepted loader fields**
 
-The command settings `statusLine` and `subagentStatusLine` in the plugin's root
-`settings.json` have `setting` part IDs when they declare a command.
+| Location and field | Accepted form |
+| --- | --- |
+| Manifest `lspServers` | A relative path, a server map, or an array mixing both forms. |
+| Manifest `experimental.monitors` or legacy `monitors` | A relative path or an inline array. Each monitor needs a string `name` and a string `command`. |
+| Root `settings.json` command setting | An object with a string `command`. A top-level `hooks` key is a loader error. |
+| Standalone hooks file | Only `hooks`, `description`, and `modules` at the top level, including in a module-only file. Event groups go inside the `hooks` object. |
+| Inline hooks object | A `modules` field is a loader error. List modules in `hooks/hooks.json` or a hooks file referenced by the manifest. |
+| LSP or monitor file wrapper | Only its wrapper key, `lspServers` or `monitors` respectively. |
+| Inline MCP or LSP entries | A server map directly under the manifest key. Its wrapper name, `mcpServers` or `lspServers`, is reserved as a server name in that map. |
 
-Match loader paths using NFC normalization and Unicode simple case folding
-with the store's lowercase rule. Hook IDs use the tree's spelling. Loader
-references must resolve inside the package. An unreadable loader, two entries
-that match one loader path, a missing referenced loader,
-or conflicting handlers for the same hook ID is an error. Loader files may
-be at most 1 MiB. The JSON reader strips a leading UTF-8 BOM and rejects
-duplicate keys at every depth.
+- **`$schema` in a hooks file.** `ks` rejects it. Claude Code documents it for the plugin manifest only. [Hooks reference](https://code.claude.com/docs/en/hooks), [plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference).
 
-Hook IDs use `<file>:<event in snake_case>:<group index>:<hook index>`. Both
-indices start at zero. A server or monitor uses its name as its ID. Names
-are 1 to 128 ASCII letters, digits, dots, underscores, or hyphens. A module's
-ID and definition are its resolved path relative to the plugin root, with
-forward slashes. A root-level file with the same relative name does not become
-a module part. Both files remain subject to the shared-code rules below.
-A command setting's ID is its top-level key. A server, monitor, or command setting uses its configuration
-object as its definition. A hook's definition has three keys. The `event`
-key holds the original event spelling. The `group` key contains the
-group's fields except its `hooks` array. The value of `hook` is the handler
-object. When several loaders define the same name for a given kind, one part
-covers all definitions. LSP and monitor definitions for the same name must
-agree. Hook entries with the same ID must agree on the command and handler type. Every
-part hashes a JSON array of `[loader path, definition]` pairs sorted by UTF-8
-loader path, including parts with a single definition. The reported
-definition path is the first loader path. A part's reach is the sorted set
-of its definition paths, shared code paths, and loader paths with nonempty
-remainders.
+**Module paths**
 
-A Markdown hook uses the Markdown file path in its ID. The loader matches
-the top-level `hooks` key without regard to ASCII case and expects the same
-event map as the JSON hook loader. An empty value, `~`, or an empty string
-defines no hooks.
-`ks` parses component Markdown under a plugin's `skills/`, `commands/`, and
-`agents/` at any depth. It also parses files named by the manifest's `skills`,
-`commands`, or `agents` keys and all Markdown beneath directories named there.
-Use `.` to include the whole package for that component kind. Empty segments
-and `.` segments are ignored, so `./`, `./.`, `.//`, and `././` mean the same
-thing. Parent segments (`..`) are refused.
-A package with a root `SKILL.md` and no plugin manifest is a bare skill. The
-root filename is matched using the same folding rule as loader paths and
-installed as `SKILL.md`.
-`ks` reads all its Markdown as skill content because installation copies the
-whole package under `skills/<name>/`. Hook IDs use the source package paths.
-This is the `ks` reader's scope. The issue design records the agent's loading
-behaviour. Other Markdown follows the shared-code rules below without YAML
-parsing, so malformed documentation cannot block discovery.
+- Resolve each module relative to its hooks file's directory.
+- For example, `./live/register.js` in `hooks/hooks.json` names `hooks/live/register.js`.
+- A `..` segment may move up a directory within the package.
+- The resolved path must name an existing file inside the package.
+- `ks` refuses `$`, `~`, `%`, trailing slashes, and `..` after a named segment.
+- The [runtime proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/hook-module-paths.md) observed `./` in default and referenced hooks files, and leading `../` within the package.
 
-The store's path matching rules classify files by their component directories.
-A manifest `skills` or `commands` entry classifies a file as that component,
-even under `agents/`. Component paths reached through symlinks are refused.
-Claude Code ignores hooks loaded only as plugin agents, so `ks` skips the
-approval prompt for those hooks. A loose hook such as one in
-`skills/check/reference.md` has no individual skip selector. A bare skill's
-root `SKILL.md` hook has no individual skip selector because leaving out its
-container would leave out the whole skill.
+**Loader validation**
+
+- Match paths with NFC normalization and Unicode simple case folding using the store's lowercase rule.
+- Loader references must resolve inside the package.
+- Reject an unreadable loader.
+- Reject multiple entries that match one loader path.
+- Reject a missing referenced loader.
+- Reject conflicting handlers for the same hook ID.
+- Loader files may be at most 1 MiB.
+- The JSON reader strips a leading UTF-8 BOM.
+- The JSON reader rejects duplicate keys at every depth.
+
+**IDs and definitions**
+
+| Part | ID | Definition |
+| --- | --- | --- |
+| Hook | `<file>:<event in snake_case>:<group index>:<hook index>`. Both indices start at zero. Use the path spelling from the tree, including the Markdown path for frontmatter hooks. | Three keys, described below. |
+| Server or monitor | Its name, consisting of 1 to 128 ASCII letters, digits, dots, underscores, or hyphens. | Its configuration object. |
+| Module | Resolved path relative to the plugin root, with forward slashes. | The same path as the ID. |
+| Command setting | The top-level key, `statusLine` or `subagentStatusLine`, when it declares a command in root `settings.json`. | Its configuration object. |
+
+| Hook definition key | Value |
+| --- | --- |
+| `event` | Original event spelling. |
+| `group` | Group fields excluding its `hooks` array. |
+| `hook` | Handler object. |
+
+- A root-level file with the same relative name does not become a module part.
+- Both files remain subject to the [shared-code rules](#shared-code-and-extra-loader-fields).
+- **Same kind and name across loaders.** One part covers all definitions.
+- **Same LSP or monitor name.** The definitions must agree.
+- **Same hook ID.** The command and handler type must agree.
+- Every part hashes a JSON array of `[loader path, definition]` pairs, including parts with a single definition.
+- Sort the pairs by UTF-8 loader path.
+- Report the first loader path as the definition path.
+- A part's reach is the sorted set of definition paths, shared code paths, and loader paths with nonempty remainders.
+
+**Markdown component scope**
+
+- The Markdown loader matches the top-level `hooks` key without regard to ASCII case.
+- It expects the same event map as the JSON hook loader.
+- An empty value, `~`, or an empty string defines no hooks.
+- `ks` parses component Markdown at any depth under these plugin directories:
+  - `skills/`
+  - `commands/`
+  - `agents/`
+- It parses files named by the manifest's `skills`, `commands`, or `agents` keys and all Markdown beneath directories named there.
+- Use `.` to include the entire package for that component kind.
+- The reader ignores empty segments and `.` segments.
+- For example, `./`, `./.`, `.//`, and `././` all mean the same thing.
+- The reader refuses parent segments (`..`).
+- **Bare skill.** A package has a root `SKILL.md` and no plugin manifest.
+- The reader matches the root filename using the loader path folding rule.
+- Installation uses the name `SKILL.md` for the root file.
+- Installation copies the entire bare skill under `skills/<name>/`, so `ks` reads all its Markdown as skill content.
+- Bare skill hook IDs use the source package paths.
+- These rules describe the `ks` reader. The issue design records how the agents load components.
+- Other Markdown follows the [shared-code rules](#shared-code-and-extra-loader-fields) without YAML parsing, so malformed documentation cannot block discovery.
+- The store's path matching rules classify files by component directory.
+- **Manifest `skills` or `commands` entry.** It classifies the file as that component even under `agents/`.
+- The reader refuses component paths reached through symlinks.
+- **Hook loaded only as a plugin agent.** Claude Code ignores it, so `ks` skips the approval prompt.
+- **Loose hook.** A hook such as one in `skills/check/reference.md` has no individual skip selector.
+- **Bare skill root hook.** A root `SKILL.md` hook has no individual skip selector. Excluding its container excludes the whole skill.
+
+**Action descriptions**
 
 Sync review, `ks why`, and `ks info --local` show the same action descriptions.
-They show command settings, a command hook's explicit `shell` or `args`, HTTP
-hook URLs, and `cwd` and `envFile` when present. Server argument lists include
-every argument, with non-string arguments rendered as JSON. Each MCP
-`headersHelper` or `http_headers_helper` command appears beside its endpoint.
-Environment variable values are never shown. An MCP server can list variable
-names from its `env` map.
 
-The loader parses a block as YAML when it contains a backslash or the
-substring `hooks` in any ASCII case. It accepts one document up to 1 MiB
-and 16 levels of nesting. Mapping keys must be scalars. YAML syntax errors,
-duplicate keys, anchors, aliases, tags, merge keys, and floats under
-`hooks` are loader errors.
-Vertical tab, form feed, next line, line separator, paragraph separator,
-and a byte order mark inside the block also cause loader errors.
-A manifest command's inline `content` is refused if its frontmatter would
-trigger parsing.
+| Action | Details shown |
+| --- | --- |
+| Command setting | The command setting. |
+| Command hook | Explicit `shell` or `args`. |
+| HTTP hook | URL. |
+| Action with `cwd` or `envFile` | The field when present. |
+| Server arguments | Every argument, with non-string values rendered as JSON. |
+| MCP `headersHelper` or `http_headers_helper` | The command beside its endpoint. |
+| MCP `env` map | Variable names can appear. |
 
-Lock, check, sync preview, and installation reject invalid frontmatter when
-a Markdown file is in scope and its block triggers parsing. This includes
-README and reference files in bare skills or in a plugin's declared skill
-directory. Fix the YAML or move the file outside the component scope. For
-example, change `description: Use when: setting up hooks` to
-`description: "Use when: setting up hooks"`.
+- The descriptions never show environment variable values.
+
+**YAML trigger and limits**
+
+- The loader parses the block as YAML when it contains a backslash or the substring `hooks` in any ASCII case.
+- It accepts one document up to 1 MiB and 16 levels of nesting.
+- Mapping keys must be scalars.
+- The loader rejects YAML syntax errors, duplicate keys, anchors, aliases, tags, merge keys, and floats under `hooks`.
+- It also rejects these characters inside the block:
+  - Vertical tab
+  - Form feed
+  - Next line
+  - Line separator
+  - Paragraph separator
+  - Byte order mark
+- The loader refuses a manifest command's inline `content` if its frontmatter would trigger YAML parsing.
+- **In-scope Markdown whose block triggers parsing.** Lock, check, sync preview, and installation reject invalid frontmatter.
+- This includes README and reference files in bare skills or a plugin's declared skill directory.
+- Fix the YAML or move the file outside component scope.
+- For example, replace `description: Use when: setting up hooks` with `description: "Use when: setting up hooks"`.
 
 ### YAML reader behaviour
 
-`ks` follows the YAML 1.2 core schema as read by `yaml-rust2`. Scalar
-interpretation differences with Claude Code affect the digest while hook
-discovery follows the top-level `hooks` mapping.
+`ks` uses the YAML 1.2 core schema as read by `yaml-rust2`.
 
-`docs/checksum-reference.py` reads a YAML subset for vector consistency checks only.
-The Rust tests cover the YAML reader's acceptance and rejection rules.
+- Differences in scalar interpretation with Claude Code affect the digest.
+- Hook discovery follows the top-level `hooks` mapping.
+- `docs/checksum-reference.py` reads a YAML subset for vector consistency checks only.
+- The Rust tests cover the reader's acceptance and rejection rules.
 
-- `async: yes` keeps `yes` as a string.
-- `timeout: 0755` becomes the decimal integer `755`.
-- The keys `yes` and `true` are distinct.
-- A tab used as the only separator after a colon in a flow mapping causes
-  a loader error before a plain word such as the value in `command:<tab>c`.
+| YAML input | Result |
+| --- | --- |
+| `async: yes` | `yes` remains a string. |
+| `timeout: 0755` | Decimal integer `755`. |
+| Keys `yes` and `true` | Distinct keys. |
+| Tab as the only separator after a colon in a flow mapping, before a plain word such as `command:<tab>c` | Loader error. |
 
 ### Why yaml-rust2
 
-`yaml-rust2` 0.13.2 is pure Rust and licensed under MIT OR Apache-2.0. Its event
-API exposes anchors, tags, alias IDs, and source marks. Disabling its
-default features drops `encoding_rs`. Its minimum Rust version is 1.85,
-which fits the project's Rust 1.89 minimum. The lint job builds
-`knacksack-index` for `wasm32-unknown-unknown` on Rust 1.89.
+`yaml-rust2` 0.13.2 is pure Rust and licensed under MIT OR Apache-2.0.
 
-The four dependencies in its locked Cargo tree are `arraydeque` 0.5.1,
-`hashlink` 0.12.3, `hashbrown` 0.17.2, and `foldhash` 0.2.0.
-On 2026-12-15 the [RustSec advisory database](https://rustsec.org/packages/)
-listed no advisories for `yaml-rust2`, `hashlink`, or `arraydeque`.
-The older `yaml-rust` was ruled out because
-[RUSTSEC-2024-0320](https://rustsec.org/advisories/RUSTSEC-2024-0320.html)
-marks it unmaintained.
+- Its event API exposes anchors, tags, alias IDs, and source marks.
+- Disabling default features drops `encoding_rs`.
+- Its Rust minimum is 1.85, within the project's Rust 1.89 minimum.
+- The lint job builds `knacksack-index` for `wasm32-unknown-unknown` on Rust 1.89.
+- Its locked Cargo tree has four dependencies:
+
+| Dependency | Version |
+| --- | --- |
+| `arraydeque` | 0.5.1 |
+| `hashlink` | 0.12.3 |
+| `hashbrown` | 0.17.2 |
+| `foldhash` | 0.2.0 |
+
+- On 2026-12-15, RustSec listed no advisories for `yaml-rust2`, `hashlink`, or `arraydeque`. [RustSec advisory database](https://rustsec.org/packages/)
+- The older `yaml-rust` was ruled out as unmaintained. [RUSTSEC-2024-0320](https://rustsec.org/advisories/RUSTSEC-2024-0320.html)
 
 ## Shared code and extra loader fields
 
 Shared code includes every entry except the regular files in this table.
-Executable-bit files and symlinks always contribute their entry kind and
-original bytes to the shared code. A relative symlink that resolves inside
-the package also includes the full contents of its target, even if the target
-would otherwise be excluded. A directory target includes every entry below it.
-Links with outside or unresolved targets contribute only their own bytes.
-A file in the table also contributes its full bytes when its relative path
-or base name appears as a case-insensitive substring of a string value in
-a part definition or a loader remainder. Inert manifest fields such as
-`description` are outside this check.
 
 | Excluded regular files | Matching |
 | --- | --- |
@@ -178,48 +190,65 @@ a part definition or a loader remainder. Inert manifest fields such as
 | Loaders | The paths that discovery reads. Extra fields are included separately. |
 | `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json` | Package-relative path, case-insensitive |
 | `md mdx rst adoc png jpg jpeg gif svg webp ico pdf` | Extension, case-insensitive |
-| `LICENSE`, `COPYING`, `NOTICE`, `AUTHORS`, `CHANGELOG`, `README` | Case-insensitive base name, with an optional suffix starting with a hyphen or underscore and containing only ASCII letters, digits, hyphens and underscores. A single `md`, `mdx`, `txt`, `rst` or `adoc` extension is allowed. |
+| `LICENSE`, `COPYING`, `NOTICE`, `AUTHORS`, `CHANGELOG`, `README` | Case-insensitive base name, with an optional suffix starting with a hyphen or underscore and containing only ASCII letters, digits, hyphens, and underscores. A single `md`, `mdx`, `txt`, `rst`, or `adoc` extension is allowed. |
 | `.gitignore`, `.gitattributes`, `.editorconfig` | Base name, case-insensitive |
 
-For Markdown frontmatter containing a backslash or the substring `hooks` or
-`mcpservers` in any case, include the raw bytes of the block. A file named by a
-part or remainder contributes its full bytes. After an optional leading
-UTF-8 BOM, a first line that starts with `---` opens the block. The first
-later line whose Unicode-trimmed text starts with `---` closes the block. In the
-case that an agent closes earlier, the reader can report extra hooks for review.
-In the absence of a closing line, the block extends to the end of the file. Line
-breaks are CR, LF, CRLF, vertical tab, form feed, next line, line separator,
-and paragraph separator. Command Markdown body shell lines and
-frontmatter keys such as `allowed-tools` remain under the agent's tool prompts.
-Files outside the package tree are outside the checksum.
+**Executable files, links, and referenced files**
 
-An edit inside a hashed frontmatter block, including a description change,
-changes every part digest in the package. A body-only edit leaves the part
-digests unchanged when only the frontmatter is hashed.
+| Case | What contributes to shared code |
+| --- | --- |
+| Executable-bit file or symlink | Always its entry kind and original bytes. |
+| Relative symlink that resolves inside the package | Also the target's full contents, even if otherwise excluded. For a directory target, include every entry below it. |
+| Outside or unresolved symlink target | Only the link's own bytes. |
+| Otherwise excluded file named by a part definition or loader remainder | Full bytes when its relative path or base name appears as a case-insensitive substring in a string value. Inert manifest fields such as `description` are outside this check. |
+| File outside the package tree | No bytes. |
 
-A hook loader contributes all top-level fields except `hooks` and `modules`.
-A wrapped MCP loader contributes the fields outside its `mcpServers` key.
-A bare loader contributes no extra fields. A settings loader keeps all fields except those that define
-command parts. A plugin manifest contributes every field except
-`hooks`, `mcpServers`, `lspServers`, `monitors`, `name`, `version`, `description`,
-`author`, `homepage`, `repository`, `license`, `keywords`, `interface`,
-`skills`, `commands`, `agents`, and `dependencies`. Within `experimental`,
-only `monitors` is removed. If that leaves the object empty, it contributes
-no extra fields. An inline hook wrapper may contain only its
-inner `hooks` key. A sibling key is a loader error. Empty extra-field
-objects contribute no bytes.
+**Markdown frontmatter bytes**
 
-Recognizing `settings.json`, `.lsp.json`, and `monitors/monitors.json` as loaders
-and removing manifest `lspServers` from the remainder changes existing hook and
-MCP digests for packages using those shapes, with no migration because registry
-index v1 and the lock format are unreleased.
+- Include raw block bytes if it contains a backslash, `hooks`, or `mcpservers`, matching the substrings in any case.
+- After an optional leading UTF-8 BOM, a first line that starts with `---` opens the block.
+- The first later line whose Unicode-trimmed text starts with `---` closes the block.
+- **Agent closes the block earlier.** The reader can report extra hooks for review.
+- **No closing line.** The block extends to the end of the file.
+- Recognized line breaks:
+  - CR
+  - LF
+  - CRLF
+  - Vertical tab
+  - Form feed
+  - Next line
+  - Line separator
+  - Paragraph separator
+- **Edit inside a hashed block.** Every part digest changes, including when the edit only changes a description.
+- **Body-only edit.** Part digests stay the same when only the frontmatter is hashed.
+
+**Loader remainders**
+
+| Loader | Extra fields |
+| --- | --- |
+| Hook loader | All top-level fields except `hooks` and `modules`. |
+| Wrapped MCP loader | All fields outside `mcpServers`. |
+| Bare loader | None. |
+| Settings loader | All fields except those defining command parts. |
+| Plugin manifest | All fields except `hooks`, `mcpServers`, `lspServers`, `monitors`, `name`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords`, `interface`, `skills`, `commands`, `agents`, and `dependencies`. |
+| Plugin manifest `experimental` | Remove only `monitors`. If the object is then empty, it contributes no extra fields. |
+| Inline hook wrapper | Only its inner `hooks` key is allowed. Any sibling key is a loader error. |
+
+- Empty extra-field objects contribute no bytes.
+- Recognizing these loaders changes existing hook and MCP digests for packages using them:
+  - `settings.json`
+  - `.lsp.json`
+  - `monitors/monitors.json`
+- Removing manifest `lspServers` from the remainder also changes those digests for packages using that field.
+- These changes need no migration because registry index v1 and the lock format are unreleased.
 
 ## Byte layout
 
-Hash the shared code using the [exec checksum domain](checksum.md). Start the
-part's SHA-256 stream with `knacksack-part-v1\0` including the NUL. Append
-each field with its unsigned, 64-bit big-endian byte length. The unreleased
-format keeps the `knacksack-part-v1` tag with the updated definition array.
+Hash shared code using the [exec checksum domain](checksum.md#byte-layout).
+
+- Start the part's SHA-256 stream with `knacksack-part-v1\0`, including the NUL.
+- Append each field with its unsigned, 64-bit big-endian byte length.
+- The unreleased format keeps the `knacksack-part-v1` tag with the updated definition array.
 
 | Field | Encoding |
 | --- | --- |
@@ -229,43 +258,59 @@ format keeps the `knacksack-part-v1` tag with the updated definition array.
 | Loader path and extra fields | For each nonempty object in UTF-8 loader path order, append two fields. The first is the UTF-8 path and the second is the canonical JSON object. |
 | Shared code digest | The raw 32 bytes of the exec checksum |
 
-Canonical JSON sorts object keys by UTF-8 bytes, preserves array order, and
-writes no whitespace between tokens. It encodes quotes and backslashes as
-`\"` and `\\`, and characters U+0000 through U+001F as lowercase
-`\u00xx` escapes. Other characters use their UTF-8 bytes. Numbers use decimal
-signed 64-bit integers. Decimals, exponent notation, and `-0` are errors
-in part definitions and loader remainders. Inert manifest fields can contain
-noninteger numbers.
+**Canonical JSON**
+
+| Input | Encoding or rule |
+| --- | --- |
+| Object keys | Sort by UTF-8 bytes. |
+| Array elements | Preserve input order. |
+| Whitespace between tokens | Omit. |
+| Quotes and backslashes | Use `\"` and `\\`. |
+| U+0000 through U+001F | Use lowercase `\u00xx` escapes. |
+| Other characters | Use their UTF-8 bytes. |
+| Numbers | Write decimal signed 64-bit integers. |
+| Decimals, exponent notation, and `-0` | Reject in part definitions and loader remainders. Inert manifest fields can contain noninteger numbers. |
 
 ## Known re-ask causes
 
-- The first sync after upgrading to hooks-file-relative module paths asks again for each installed module whose resolved ID changed.
-- Other agents' manifests, such as `.cursor-plugin/plugin.json`, `gemini-extension.json` and `.hermes-plugin/plugin.yaml`, stay in the code set. A version bump in one of them alone re-asks every part of the package.
+- **First sync after upgrading to hooks-file-relative module paths.** It asks again for each installed module whose resolved ID changed.
+- Other agents' manifests stay in the shared code set, for example:
+  - `.cursor-plugin/plugin.json`
+  - `gemini-extension.json`
+  - `.hermes-plugin/plugin.yaml`
+- A version bump in one of those manifests alone prompts for every part in the package again.
 
 ## Accepted gaps
 
-- Loader and link paths use NFC normalization and the store's Unicode simple case folding rule. Some filesystems equate characters that Unicode simple case folding leaves distinct.
-- The offline proof checks discovery and installation of skill frontmatter hooks. Running them in a Claude Code session requires a login and remains unverified by that proof.
+- Loader and link paths use NFC normalization and the store's Unicode simple case folding rule.
+- Some filesystems equate characters that Unicode simple case folding leaves distinct.
+- The offline proof checks discovery and installation of skill frontmatter hooks.
+- Running these hooks in Claude Code requires a login and remains unverified by that proof.
 - Programs under `bin/` and scripts matching `workflows/*.js` can contribute shared code. They have no dedicated part IDs.
-- Shell lines in skill and command Markdown bodies and `allowed-tools` frontmatter remain under the agent's tool permissions. They have no dedicated part IDs.
-- The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.
+- Shell lines in skill and command Markdown bodies and `allowed-tools` frontmatter remain under the agent's tool permissions.
+- Those shell lines and frontmatter have no dedicated part IDs.
+- The named-file rule matches literal path and base-name substrings.
+- Names formed at run time by a glob or concatenation can fall outside that check.
 - An array in a manifest's `hooks` or `mcpServers` field is a loader error.
-
-For a wrapped `.mcp.json` file, `ks` lists only the servers inside
-`mcpServers`. Whether an agent also reads sibling keys is unverified. The
-canonical bytes of those siblings are in the part digest, so changing them
-asks for approval again.
+- **Wrapped `.mcp.json`.** `ks` lists only servers inside `mcpServers`.
+- Whether an agent also reads sibling keys is unverified.
+- Sibling keys contribute canonical bytes to the part digest, so changing them prompts for approval again.
 
 ## Test vectors
 
-Each vector gives its input entries and expected code and part digests or
-an expected error. The optional `sources` map gives the expected source for
-each Markdown hook. A vector with a `base` starts with that earlier vector's
-entries. Its own entries replace paths of the same name, and `remove` drops
-paths from the base. The Rust integration tests and the
-[Python reference](https://github.com/doyled-it/knacksack/blob/main/docs/checksum-reference.py) both check these vectors.
+Each vector gives input entries and expected code and part digests or an expected error.
+
+| Field | Meaning |
+| --- | --- |
+| `sources` | Optional map of the expected source for each Markdown hook. |
+| `base` | Optional earlier vector whose entries form the starting tree. The current vector's entries replace matching paths. |
+| `remove` | Paths to drop from the base. |
+
+- The Rust integration tests and the [Python reference](https://github.com/doyled-it/knacksack/blob/main/docs/checksum-reference.py) both check these vectors.
 
 ### Base
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -294,6 +339,8 @@ paths from the base. The Rust integration tests and the
 
 ### Hook-only edit
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "hook-only edit",
@@ -315,6 +362,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### MCP-only edit
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -338,6 +387,8 @@ paths from the base. The Rust integration tests and the
 
 ### Shared helper edit
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "shared helper edit",
@@ -360,6 +411,8 @@ paths from the base. The Rust integration tests and the
 
 ### Inline plugin parts
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "inline plugin parts",
@@ -378,6 +431,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Bare MCP loader
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -400,6 +455,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Version and documentation edits
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -426,6 +483,8 @@ paths from the base. The Rust integration tests and the
 
 ### Markdown frontmatter hook
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Markdown frontmatter hook",
@@ -447,6 +506,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Case-variant loader
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -471,6 +532,8 @@ paths from the base. The Rust integration tests and the
 
 ### Loader collision
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "loader collision",
@@ -483,6 +546,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Duplicate JSON key
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -497,6 +562,8 @@ paths from the base. The Rust integration tests and the
 
 ### Float
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "float",
@@ -509,6 +576,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Symlink and executable
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -533,6 +602,8 @@ paths from the base. The Rust integration tests and the
 
 ### UTF-8 order
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "UTF-8 order",
@@ -550,6 +621,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Manifest and loader remainders
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -573,6 +646,8 @@ paths from the base. The Rust integration tests and the
 
 ### BOM
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "BOM",
@@ -595,6 +670,8 @@ paths from the base. The Rust integration tests and the
 
 ### Missing loader
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "missing loader",
@@ -606,6 +683,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Notice names and code extensions
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -634,6 +713,8 @@ paths from the base. The Rust integration tests and the
 
 ### Requirements file
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "requirements file",
@@ -656,6 +737,8 @@ paths from the base. The Rust integration tests and the
 
 ### Requirements file edit
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "requirements file edit",
@@ -677,6 +760,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Symlink to notes
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -701,6 +786,8 @@ paths from the base. The Rust integration tests and the
 
 ### Symlink target edit
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "symlink target edit",
@@ -722,6 +809,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Symlink to inert files via a directory
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -748,6 +837,8 @@ paths from the base. The Rust integration tests and the
 
 ### Outside and dangling symlinks
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "outside and dangling symlinks",
@@ -771,6 +862,8 @@ paths from the base. The Rust integration tests and the
 
 ### Quoted frontmatter hooks
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "quoted frontmatter hooks",
@@ -792,6 +885,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Frontmatter hooks with spaces
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -815,6 +910,8 @@ paths from the base. The Rust integration tests and the
 
 ### Indented frontmatter hooks
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "indented frontmatter hooks",
@@ -837,6 +934,8 @@ paths from the base. The Rust integration tests and the
 
 ### BOM and CRLF frontmatter hooks
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "BOM and CRLF frontmatter hooks",
@@ -858,6 +957,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Nested dependency manifest
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -882,6 +983,8 @@ paths from the base. The Rust integration tests and the
 
 ### Plugin version and dependencies
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "plugin version and dependencies",
@@ -903,6 +1006,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Dual MCP definitions
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -926,6 +1031,8 @@ paths from the base. The Rust integration tests and the
 
 ### Dual MCP Claude definition edit
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "dual MCP Claude definition edit",
@@ -947,6 +1054,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Dual MCP Codex definition edit
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -970,6 +1079,8 @@ paths from the base. The Rust integration tests and the
 
 ### Duplicate hook ID with identical handlers
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "duplicate hook ID with identical handlers",
@@ -988,6 +1099,8 @@ paths from the base. The Rust integration tests and the
 
 ### Conflicting duplicate hook ID
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "conflicting duplicate hook ID",
@@ -1003,6 +1116,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Inert floats and exponents
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1026,6 +1141,8 @@ paths from the base. The Rust integration tests and the
 
 ### Inert fields with duplicate keys
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "inert fields with duplicate keys",
@@ -1043,6 +1160,8 @@ paths from the base. The Rust integration tests and the
 
 ### Float in hook handler
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "float in hook handler",
@@ -1059,6 +1178,8 @@ paths from the base. The Rust integration tests and the
 
 ### Float in loader remainder
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "float in loader remainder",
@@ -1074,6 +1195,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Acronym and maximum signed integer
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1093,6 +1216,8 @@ paths from the base. The Rust integration tests and the
 
 ### Integer beyond maximum
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "integer beyond maximum",
@@ -1108,6 +1233,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Negative zero in hook handler
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1125,6 +1252,8 @@ paths from the base. The Rust integration tests and the
 
 ### Exponent in hook handler
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "exponent in hook handler",
@@ -1140,6 +1269,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Executable hook loader
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1158,6 +1289,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Symlink hook loader
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1179,6 +1312,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Notice named by hook
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1203,6 +1338,8 @@ paths from the base. The Rust integration tests and the
 
 ### Edit notice named by hook
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "edit notice named by hook",
@@ -1224,6 +1361,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Unnamed notice
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1247,6 +1386,8 @@ paths from the base. The Rust integration tests and the
 
 ### Edit unnamed notice
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "edit unnamed notice",
@@ -1268,6 +1409,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Notice in inert description
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1291,6 +1434,8 @@ paths from the base. The Rust integration tests and the
 
 ### Edit notice in inert description
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "edit notice in inert description",
@@ -1312,6 +1457,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Name in loader remainder
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1336,6 +1483,8 @@ paths from the base. The Rust integration tests and the
 
 ### Edit file named in loader remainder
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "edit file named in loader remainder",
@@ -1357,6 +1506,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Frontmatter escaped hook key
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1387,6 +1538,8 @@ paths from the base. The Rust integration tests and the
 
 ### Edit escaped frontmatter hook key
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "edit escaped frontmatter hook key",
@@ -1415,6 +1568,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Quote a frontmatter hook key
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1445,6 +1600,8 @@ paths from the base. The Rust integration tests and the
 
 ### Edit quoted frontmatter hook value
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "edit quoted frontmatter hook value",
@@ -1474,6 +1631,8 @@ paths from the base. The Rust integration tests and the
 
 ### Move MCP to Codex loader
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "move MCP to Codex loader",
@@ -1496,6 +1655,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Loader name with alternate Unicode spelling
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1521,6 +1682,8 @@ paths from the base. The Rust integration tests and the
 
 ### Long s in hook loader filename
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "long s in hook loader filename",
@@ -1538,6 +1701,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Long s in hook loader directory
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1557,6 +1722,8 @@ paths from the base. The Rust integration tests and the
 
 ### Long s in MCP loader filename
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "long s in MCP loader filename",
@@ -1575,6 +1742,8 @@ paths from the base. The Rust integration tests and the
 
 ### Long s in plugin manifest filename
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "long s in plugin manifest filename",
@@ -1592,6 +1761,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Long s loader collision
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1614,6 +1785,8 @@ paths from the base. The Rust integration tests and the
 
 ### Simple case fold in a named loader
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "simple case fold in a named loader",
@@ -1633,6 +1806,8 @@ paths from the base. The Rust integration tests and the
 
 ### Inline hook wrapper sibling
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "inline hook wrapper sibling",
@@ -1649,6 +1824,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Edit inline hook wrapper sibling
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1667,6 +1844,8 @@ paths from the base. The Rust integration tests and the
 
 ### Float in inline hook wrapper sibling
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "float in inline hook wrapper sibling",
@@ -1684,6 +1863,8 @@ paths from the base. The Rust integration tests and the
 
 ### Array hook manifest
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "array hook manifest",
@@ -1700,6 +1881,8 @@ paths from the base. The Rust integration tests and the
 
 ### Array MCP manifest
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "array MCP manifest",
@@ -1715,6 +1898,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Frontmatter closes with attached text
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1738,6 +1923,8 @@ paths from the base. The Rust integration tests and the
 
 ### Frontmatter closes with trailing text
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "frontmatter closes with trailing text",
@@ -1759,6 +1946,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Frontmatter closes with nonbreaking space
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1782,6 +1971,8 @@ paths from the base. The Rust integration tests and the
 
 ### Frontmatter opens with vertical tab
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "frontmatter opens with vertical tab",
@@ -1803,6 +1994,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Frontmatter opens with nonbreaking space
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1826,6 +2019,8 @@ paths from the base. The Rust integration tests and the
 
 ### CR-only frontmatter
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "CR-only frontmatter",
@@ -1848,6 +2043,8 @@ paths from the base. The Rust integration tests and the
 
 ### Form feed frontmatter
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "form feed frontmatter",
@@ -1860,6 +2057,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Next line frontmatter
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1874,6 +2073,8 @@ paths from the base. The Rust integration tests and the
 
 ### Line separator frontmatter
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "line separator frontmatter",
@@ -1887,6 +2088,8 @@ paths from the base. The Rust integration tests and the
 
 ### Paragraph separator frontmatter
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "paragraph separator frontmatter",
@@ -1899,6 +2102,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Frontmatter without a closing delimiter
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1925,6 +2130,8 @@ paths from the base. The Rust integration tests and the
 
 ### Frontmatter MCP servers
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "frontmatter MCP servers",
@@ -1947,6 +2154,8 @@ paths from the base. The Rust integration tests and the
 
 ### Frontmatter opens with trailing BOM
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "frontmatter opens with trailing BOM",
@@ -1959,6 +2168,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Frontmatter opens with attached YAML label
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -1973,6 +2184,8 @@ paths from the base. The Rust integration tests and the
 
 ### Frontmatter opens with spaced YAML label
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "frontmatter opens with spaced YAML label",
@@ -1986,6 +2199,8 @@ paths from the base. The Rust integration tests and the
 
 ### Frontmatter opens with four dashes
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "frontmatter opens with four dashes",
@@ -1998,6 +2213,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Clean inline hook wrapper
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2022,6 +2239,8 @@ paths from the base. The Rust integration tests and the
 
 ### LSP server in a file
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "LSP server in a file",
@@ -2040,6 +2259,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Edit script named in LSP args
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2060,6 +2281,8 @@ paths from the base. The Rust integration tests and the
 
 ### Inline LSP server
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Inline LSP server",
@@ -2077,6 +2300,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### LSP manifest array
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2099,6 +2324,8 @@ paths from the base. The Rust integration tests and the
 
 ### Identical LSP definitions
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Identical LSP definitions",
@@ -2118,6 +2345,8 @@ paths from the base. The Rust integration tests and the
 
 ### Conflicting LSP definitions
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Conflicting LSP definitions",
@@ -2130,6 +2359,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Monitor in a file
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2148,6 +2379,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Monitors in a manifest
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2169,6 +2402,8 @@ paths from the base. The Rust integration tests and the
 
 ### Module-only hooks loader
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Module-only hooks loader",
@@ -2189,6 +2424,8 @@ paths from the base. The Rust integration tests and the
 
 ### Missing module
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Missing module",
@@ -2200,6 +2437,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Escaping module
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2213,6 +2452,8 @@ paths from the base. The Rust integration tests and the
 
 ### Dollar sign in a module path
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Dollar sign in a module path",
@@ -2224,6 +2465,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Tilde in a module path
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2237,6 +2480,8 @@ paths from the base. The Rust integration tests and the
 
 ### Percent sign in a module path
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Percent sign in a module path",
@@ -2248,6 +2493,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Trailing slash in a module path
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2261,6 +2508,8 @@ paths from the base. The Rust integration tests and the
 
 ### Nonleading parent segment in a module path
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Nonleading parent segment in a module path",
@@ -2272,6 +2521,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Modules in a referenced hooks file
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2295,6 +2546,8 @@ paths from the base. The Rust integration tests and the
 
 ### Invalid module entry
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Invalid module entry",
@@ -2306,6 +2559,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Command settings
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2325,6 +2580,8 @@ paths from the base. The Rust integration tests and the
 
 ### Hooks in plugin settings
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Hooks in plugin settings",
@@ -2337,6 +2594,8 @@ paths from the base. The Rust integration tests and the
 
 ### Modules in inline hooks
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Modules in inline hooks",
@@ -2348,6 +2607,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Skill frontmatter hook in block YAML
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2371,6 +2632,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Edit a skill frontmatter hook
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2396,6 +2659,8 @@ paths from the base. The Rust integration tests and the
 
 ### Edit only the Markdown body
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Edit only the Markdown body",
@@ -2420,6 +2685,8 @@ paths from the base. The Rust integration tests and the
 
 ### Hook key spelled with another case in flow YAML
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Hook key spelled with another case in flow YAML",
@@ -2442,6 +2709,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Indented quoted hook in BOM and CRLF frontmatter
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2466,6 +2735,8 @@ paths from the base. The Rust integration tests and the
 
 ### Command frontmatter hook
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Command frontmatter hook",
@@ -2488,6 +2759,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Agent frontmatter hook
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2516,6 +2789,8 @@ paths from the base. The Rust integration tests and the
 
 ### Frontmatter mentions hooks in description only
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Frontmatter mentions hooks in description only",
@@ -2533,6 +2808,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Nested metadata hooks
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2552,6 +2829,8 @@ paths from the base. The Rust integration tests and the
 
 ### Malformed YAML without a hook trigger
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Malformed YAML without a hook trigger",
@@ -2568,6 +2847,8 @@ paths from the base. The Rust integration tests and the
 
 ### Duplicate key inside frontmatter
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Duplicate key inside frontmatter",
@@ -2579,6 +2860,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Anchor and alias inside frontmatter
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2592,6 +2875,8 @@ paths from the base. The Rust integration tests and the
 
 ### Tagged frontmatter
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Tagged frontmatter",
@@ -2603,6 +2888,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Merge key inside frontmatter
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2616,6 +2903,8 @@ paths from the base. The Rust integration tests and the
 
 ### Float inside a frontmatter hook
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Float inside a frontmatter hook",
@@ -2627,6 +2916,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Second YAML document after an end marker
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2640,6 +2931,8 @@ paths from the base. The Rust integration tests and the
 
 ### Invalid frontmatter YAML mentioning hooks
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Invalid frontmatter YAML mentioning hooks",
@@ -2652,6 +2945,8 @@ paths from the base. The Rust integration tests and the
 
 ### Vertical tab inside frontmatter
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Vertical tab inside frontmatter",
@@ -2663,6 +2958,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Attached text closes the frontmatter block
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2687,6 +2984,8 @@ paths from the base. The Rust integration tests and the
 
 ### Four dashes closes the frontmatter block
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Four dashes closes the frontmatter block",
@@ -2709,6 +3008,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Indented dashes closes the frontmatter block
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2733,6 +3034,8 @@ paths from the base. The Rust integration tests and the
 
 ### Trailing space closes the frontmatter block
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Trailing space closes the frontmatter block",
@@ -2756,6 +3059,8 @@ paths from the base. The Rust integration tests and the
 
 ### YAML end marker does not close the Markdown block
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "YAML end marker does not close the Markdown block",
@@ -2774,6 +3079,8 @@ paths from the base. The Rust integration tests and the
 
 ### Byte order mark inside the frontmatter block
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Byte order mark inside the frontmatter block",
@@ -2786,6 +3093,8 @@ paths from the base. The Rust integration tests and the
 
 ### Manifest inline command content with a hook
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Manifest inline command content with a hook",
@@ -2797,6 +3106,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Manifest inline command body that mentions hooks
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2813,6 +3124,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Agent file loaded as a command
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2836,6 +3149,8 @@ paths from the base. The Rust integration tests and the
 
 ### Agent file loaded as a skill
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Agent file loaded as a skill",
@@ -2857,6 +3172,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Manifest command directory
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2880,6 +3197,8 @@ paths from the base. The Rust integration tests and the
 
 ### Skill symlink to an agent file
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Skill symlink to an agent file",
@@ -2893,6 +3212,8 @@ paths from the base. The Rust integration tests and the
 
 ### LSP wrapper with a sibling
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "LSP wrapper with a sibling",
@@ -2905,6 +3226,8 @@ paths from the base. The Rust integration tests and the
 
 ### Monitor wrapper with a sibling
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Monitor wrapper with a sibling",
@@ -2916,6 +3239,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Existing hooks and MCP with settings
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2940,6 +3265,8 @@ paths from the base. The Rust integration tests and the
 
 ### Existing hooks and MCP with an LSP file
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Existing hooks and MCP with an LSP file",
@@ -2962,6 +3289,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Existing hooks and MCP with a monitor file
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -2986,6 +3315,8 @@ paths from the base. The Rust integration tests and the
 
 ### Existing hooks and MCP with manifest LSP servers
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Existing hooks and MCP with manifest LSP servers",
@@ -3008,6 +3339,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Malformed documentation contributes raw frontmatter
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -3032,6 +3365,8 @@ paths from the base. The Rust integration tests and the
 
 ### Malformed loose skill frontmatter
 
+The fixture is:
+
 ```executable-parts-vector
 {
   "name": "Malformed loose skill frontmatter",
@@ -3043,6 +3378,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Empty frontmatter hook values
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -3061,6 +3398,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Bare skill support Markdown
+
+The fixture is:
 
 ```executable-parts-vector
 {
@@ -3087,6 +3426,8 @@ paths from the base. The Rust integration tests and the
 ```
 
 ### Settings metadata contributes a loader remainder
+
+The fixture is:
 
 ```executable-parts-vector
 {
