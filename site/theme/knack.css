@@ -67,6 +67,111 @@ body {
     margin-block-start: 0.5em;
 }
 
+.article-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    gap: 6px 12px;
+}
+
+.article-title h1 {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+.page-updated {
+    margin-block: 6px 12px;
+    color: var(--fg-muted);
+    font-size: 1.4rem;
+}
+
+.page-actions {
+    position: relative;
+    margin-inline-start: auto;
+    align-self: center;
+    font-size: 1.4rem;
+}
+
+.page-copy-split {
+    display: flex;
+    border: 1px solid var(--border);
+    border-radius: var(--content-radius);
+    background: var(--nav-surface);
+}
+
+.page-copy-split button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-block-size: 34px;
+    padding-inline: 9px;
+    border: 0;
+    border-radius: inherit;
+    color: var(--fg);
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+}
+
+.page-copy-split .page-actions-toggle {
+    border-inline-start: 1px solid var(--border);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+}
+
+.page-copy-split button:hover,
+.page-copy-split .page-actions-toggle[aria-expanded="true"] {
+    color: var(--links);
+}
+
+.page-actions-menu {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: calc(100% + 4px);
+    inset-inline-end: 0;
+    min-inline-size: max-content;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--popover-radius);
+    background: var(--nav-surface);
+    box-shadow: var(--popover-shadow);
+}
+
+.page-actions-menu :is(a, button) {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: var(--content-radius);
+    background: transparent;
+    font: inherit;
+    text-align: start;
+}
+
+.page-actions-menu button {
+    color: var(--fg);
+    cursor: pointer;
+}
+
+.page-actions-menu :is(a, button):hover {
+    background: var(--selection-bg);
+    color: var(--selection-fg);
+}
+
+.page-copy-status:not(:empty) {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: calc(100% + 4px);
+    inset-inline-end: 0;
+    white-space: nowrap;
+    padding: 2px 8px;
+    border-radius: var(--content-radius);
+    color: var(--fg);
+    background: var(--nav-surface);
+}
+
 .content h2 {
     font-size: 2.4rem;
     padding-block-end: 0.2em;
@@ -959,7 +1064,7 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
         max-width: none;
     }
 
-    .has-page-contents > h1 {
+    .has-page-contents > .article-heading {
         grid-column: 1;
     }
 

@@ -169,7 +169,7 @@ if (currentPage) {
 }
 
 function addPageContents(main) {
-    const title = main.querySelector('h1');
+    const title = main.querySelector('.article-heading');
     const headings = [...main.querySelectorAll('h2[id], h3[id]')];
     if (!title || !headings.length) return;
 
@@ -363,6 +363,85 @@ function formatConsole(code) {
 }
 
 const copyIcon = document.getElementById('docs-copy-icon');
+function copyWithStatus(status, copy) {
+    let copyAttempt = 0;
+    let statusTimer;
+    return async () => {
+        const attempt = ++copyAttempt;
+        clearTimeout(statusTimer);
+        status.textContent = '';
+        let message;
+        try {
+            await copy();
+            message = 'Copied';
+        } catch {
+            message = 'Could not copy';
+        }
+        if (attempt !== copyAttempt) return;
+        status.textContent = message;
+        statusTimer = setTimeout(() => { status.textContent = ''; }, 2000);
+    };
+}
+
+function addPageCopy() {
+    const actions = article.querySelector('.page-actions');
+    const markdown = actions?.querySelector('.view-markdown');
+    if (!markdown || !navigator.clipboard) return;
+
+    actions.append(document.getElementById('page-copy-controls').content.cloneNode(true));
+    const menu = actions.querySelector('.page-actions-menu');
+    const toggle = actions.querySelector('.page-actions-toggle');
+    const menuCopy = menu.querySelector('.copy-page-option');
+    menuCopy.after(markdown);
+    function setOpen(open) {
+        menu.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+    }
+    toggle.addEventListener('click', () => setOpen(menu.hidden));
+    actions.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !menu.hidden) {
+            event.stopPropagation();
+            setOpen(false);
+            toggle.focus();
+        }
+    });
+    actions.addEventListener('focusout', event => {
+        if (event.relatedTarget && !actions.contains(event.relatedTarget)) setOpen(false);
+    });
+    document.addEventListener('click', event => {
+        if (!actions.contains(event.target)) setOpen(false);
+    });
+
+    const copyPage = copyWithStatus(actions.querySelector('.page-copy-status'), async () => {
+        const text = fetch(markdown.href).then(response => {
+            if (!response.ok) throw new Error('Unable to load Markdown');
+            return response.text();
+        });
+        if (navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+            // Keep the clipboard call in the click gesture while the Markdown loads.
+            const blob = text.then(value => new Blob([value], { type: 'text/plain' }));
+            // A browser may reject the clipboard call before consuming the promise.
+            blob.catch(() => {});
+            try {
+                await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+                return;
+            } catch {
+                // The same download can also supply writeText.
+            }
+        }
+        await navigator.clipboard.writeText(await text);
+    });
+    for (const button of [actions.querySelector('.copy-page'), menuCopy]) {
+        button.addEventListener('click', () => {
+            setOpen(false);
+            if (button === menuCopy) toggle.focus();
+            copyPage();
+        });
+    }
+}
+
+addPageCopy();
+
 for (const code of article.querySelectorAll('pre > code')) {
     if (code.matches('.language-bash, .language-sh')) decorateShell(code);
     const consoleCommands = code.classList.contains('language-console') ? formatConsole(code) : null;
@@ -380,21 +459,7 @@ for (const code of article.querySelectorAll('pre > code')) {
     frame.className = 'code-frame';
     pre.before(frame);
     frame.append(pre, button, status);
-    let copyAttempt = 0;
-    let statusTimer;
-    button.addEventListener('click', async () => {
-        const attempt = ++copyAttempt;
-        clearTimeout(statusTimer);
-        status.textContent = '';
-        let message;
-        try {
-            await navigator.clipboard.writeText(consoleCommands ?? code.textContent);
-            message = 'Copied';
-        } catch {
-            message = 'Could not copy';
-        }
-        if (attempt !== copyAttempt) return;
-        status.textContent = message;
-        statusTimer = setTimeout(() => { status.textContent = ''; }, 2000);
-    });
+    button.addEventListener('click', copyWithStatus(status, () => {
+        return navigator.clipboard.writeText(consoleCommands ?? code.textContent);
+    }));
 }
