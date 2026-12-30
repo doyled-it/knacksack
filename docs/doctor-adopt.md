@@ -4,7 +4,7 @@
 
 ## `ks doctor`
 
-Check managed installs, native inventory and locked registry packages:
+Check managed installs, native inventory, and locked registry packages:
 
 ```console
 $ ks doctor [--fix] [--offline] [--yes]
@@ -26,8 +26,8 @@ $ ks doctor [--fix] [--offline] [--yes]
 - Check for duplicate or stale agent state.
 - Group findings under `This project` or `Global scope`, and `Machine-wide checks`, as applicable.
 - **Absent agent.** Report a problem if a locked package explicitly targets it.
-- Start agents for installed inventory, marketplace details and managed package verification.
-- Codex's app-server reads skills, hooks and MCP status.
+- Start agents for installed inventory, marketplace details, and managed package verification.
+- Codex's app-server reads skills, hooks, and MCP status.
 - **Codex project plugins.** Skip MCP verification because Codex does not start their servers.
 - Verification has a 60-second deadline.
 - List detected agent versions and exact tested versions in one note.
@@ -74,7 +74,7 @@ Codex 0.170.0 substitutes the installed plugin folder for both braced root varia
 - Print repair actions unless quiet.
 - Rebuild from cached or fetched trees.
 - Report results by agent, then recheck.
-- Preserve enablement choices, previous generations, native installs and unowned settings.
+- Preserve enablement choices, previous generations, native installs, and unowned settings.
 - **Concurrent cache clean.** Doctor prints the scoped repair command to rerun.
 - Name missing generated folders by plugin.
 - Report other missing files relative to state. Use `-v` for filesystem errors.
@@ -130,7 +130,7 @@ Use scoped `ks sync` or `ks doctor --fix` to repair missing launchers and wrappe
 | `status` | `ok` or `problems`. |
 | `findings` | Array of findings. |
 | `findings[].id` | Finding ID. |
-| `findings[].severity` | `problem`, `warning` or `note`. |
+| `findings[].severity` | `problem`, `warning`, or `note`. |
 | `findings[].agent` | Agent, or null when unspecified. |
 | `findings[].scope` | Scope, or null when unspecified. |
 | `findings[].headline` | Finding summary. |
@@ -151,7 +151,7 @@ $ ks adopt [<plugin>...] [options]
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-g` | Claude Code project and local installs | Select user-scope installs, including Codex. |
-| `--dry-run` | Apply after confirmation | Preview keys, agents, scopes, sources, dependencies and version or revision changes. History checks may use the network. |
+| `--dry-run` | Apply after confirmation | Preview keys, agents, scopes, sources, dependencies, and version or revision changes. History checks may use the network. |
 | `--yes` | Ask for adoption consent | Confirm adoption and version changes, including unattended runs. |
 | `--trust` | Review executable parts | Approve executable parts separately from adoption. |
 | `--agent claude\|codex` | Eligible agents in scope | Limit to one agent. |
@@ -162,9 +162,9 @@ $ ks adopt [<plugin>...] [options]
 
 - Filter by plugin name or `name@marketplace`.
 - Inventory excludes built-in and managed copies.
-- **Inventory fails.** Leave manifests, locks and installations untouched.
+- **Inventory fails.** Leave manifests, locks, and installations untouched.
 - A dry run with failed inventory marks proposals unwritten and omits agent targets.
-- Retry help preserves scope, agent and names.
+- Retry help preserves scope, agent, and names.
 - **One of two user-scope inventories fails.** Retry help also offers an `--agent` command for the other.
 - Use the nearest Git ancestor below home, or the current folder.
 - Use `ks adopt -g` from home for user scope.
@@ -199,7 +199,7 @@ $ ks adopt [<plugin>...] [options]
 
 ### Preview and approval
 
-- Preview re-exports with the upstream repository, directory and originating marketplace.
+- Preview re-exports with the upstream repository, directory, and originating marketplace.
 - Show proposed marketplace entries after plugin blocks.
 - Mark excluded copies `not adopted` with reasons. Count skips once.
 - At a terminal, the first prompt groups enabled copies with matching executable parts.
@@ -216,7 +216,7 @@ $ ks adopt [<plugin>...] [options]
   - Unknown or differing revisions with executable parts.
   - Unreadable files.
   - A timeout selecting the tip.
-- Reviews show the source, target agents and marketplace when applicable.
+- Reviews show the source, target agents, and marketplace when applicable.
 - Abbreviated revisions need at least seven matching hex digits.
 - Include reviewable missing grants in the executable prompt.
 - See `target_reviews` in `--dry-run --json` output.
@@ -240,7 +240,7 @@ $ ks adopt [<plugin>...] [options]
 - These checks cannot tell what the agent loaded.
 - **Claude Code validator reports only the exact name is reserved.** Note it and permit removal.
 - **Other validation errors.** Keep the native copy.
-- **Concurrent cache clean.** Retry help preserves scope, agent and names.
+- **Concurrent cache clean.** Retry help preserves scope, agent, and names.
 - **Interrupted adoption.** Rerun to finish sync before removal.
 - **Managed install and eligible grants ready.** Reruns go directly to removal checks.
 - Keep copies with untrusted Codex hooks. Suggest sync for reviewable missing grants.
@@ -262,7 +262,7 @@ $ ks adopt [<plugin>...] [options]
 - **Codex.** Remove the cache. Codex has no equivalent flag.
 - Keep marketplace registrations.
 - Restart the named agent to stop removed plugins.
-- **Removal fails.** Keep both copies, journal `"event":"removal_failed"` and print recovery help.
+- **Removal fails.** Keep both copies, journal `"event":"removal_failed"`, and print recovery help.
 
 ### Adopt results
 
@@ -271,7 +271,7 @@ The result counts adopted packages, including existing declarations, and native 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Success, nothing to adopt, or declined with no named blocker. Unnamed copies with unavailable source and deferred shared removal are informational. |
-| 1 | Named blocker, inventory, source, resolution, verification or removal failure. Unattended adoption requires `--yes` unless previewing. |
+| 1 | Named blocker, inventory, source, resolution, verification, or removal failure. Unattended adoption requires `--yes` unless previewing. |
 | 2 | Invalid usage. |
 | 4 | `--locked` prevented a lock change. |
 

@@ -1,6 +1,6 @@
 <!-- diataxis: reference -->
 
-# Environment variables, folders and exit codes
+# Environment variables, folders, and exit codes
 
 ## Folders
 
@@ -8,9 +8,9 @@ Set folder overrides to absolute paths for tests or isolated setups.
 
 | Folder | Override | Contents |
 | --- | --- | --- |
-| <a id="config"></a>Config | `KNACKSACK_CONFIG_DIR` | Global `ks.toml`, `ks.lock` and `registry.toml`. |
-| <a id="cache"></a>Cache | `KNACKSACK_CACHE_DIR` | Package trees, repositories, marketplace downloads and registry downloads. |
-| <a id="state"></a>State | `KNACKSACK_STATE_DIR` | Generated marketplaces, ownership markers, command locks and `version-warnings/`. |
+| <a id="config"></a>Config | `KNACKSACK_CONFIG_DIR` | Global `ks.toml`, `ks.lock`, and `registry.toml`. |
+| <a id="cache"></a>Cache | `KNACKSACK_CACHE_DIR` | Package trees, repositories, marketplace downloads, and registry downloads. |
+| <a id="state"></a>State | `KNACKSACK_STATE_DIR` | Generated marketplaces, ownership markers, command locks, and `version-warnings/`. |
 
 ### Default paths
 
@@ -62,19 +62,19 @@ The first matching case controls colour.
 
 ### Full-screen reviews
 
-Full-screen reviews need terminal stdin, terminal stderr and at least 10 rows.
+Full-screen reviews need terminal stdin, terminal stderr, and at least 10 rows.
 
 - A nonempty `CI` selects plain mode.
 - `--quiet` selects plain mode.
 - `--json` selects plain mode.
-- An unset, empty or `dumb` `TERM` selects plain mode.
+- An unset, empty, or `dumb` `TERM` selects plain mode.
 - A non-UTF-8 locale selects plain mode.
 
 ## Registry settings
 
 Registry commands read `registry.toml` from the [config folder](#config).
 
-- These settings apply to `search`, `info`, `publish`, `yank` and `unyank`.
+- These settings apply to `search`, `info`, `publish`, `yank`, and `unyank`.
 - The file can be up to 64 KiB.
 - Unknown keys fail validation.
 
@@ -111,7 +111,7 @@ $ chmod g-w ./config
 
 Settings resolve from environment, file, then built-ins.
 
-- A file with only `cooling_days` inherits the built-in URL, roots and sign-in settings.
+- A file with only `cooling_days` inherits the built-in URL, roots, and sign-in settings.
 - Registry writes require roots for the selected URL.
 
 | Root case | Result |

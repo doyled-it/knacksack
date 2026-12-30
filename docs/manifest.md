@@ -7,7 +7,7 @@ Projects keep `ks.toml` beside `ks.lock`.
 - Global scope uses the [config folder](environment.md#config).
 - [`ks init`](commands.md#ks-init) creates an empty manifest.
 - Unknown keys fail validation.
-- Add and remove preserve comments, order and line endings.
+- Add and remove preserve comments, order, and line endings.
 
 ## Top-level tables
 
@@ -30,11 +30,11 @@ Projects keep `ks.toml` beside `ks.lock`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `name` | string | Required | 1 to 64 lowercase ASCII letters, digits, periods, underscores or hyphens. Starts with a letter or digit. |
+| `name` | string | Required | 1 to 64 lowercase ASCII letters, digits, periods, underscores, or hyphens. Starts with a letter or digit. |
 | `version` | string | Required | A [SemVer](https://semver.org/) version. |
 | `description` | string | Omitted | One line describing the package. |
 | `license` | string | Omitted | The package's license. |
-| `agents` | array of strings | Both agents | The package supports `claude`, `codex` or both. |
+| `agents` | array of strings | Both agents | The package supports `claude`, `codex`, or both. |
 
 ## [dependencies]
 
@@ -58,7 +58,7 @@ path = "skills/example-skill"
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `version` | string | `*` | SemVer requirement such as `^1.2`, `>=1, <3` or `*`. |
+| `version` | string | `*` | SemVer requirement such as `^1.2`, `>=1, <3`, or `*`. |
 | `git` | string | Omitted | Git repository to read. |
 | `subdir` | string | Repository root | Folder within the Git repository. Requires `git`. |
 | `marketplace` | string | Omitted | Marketplace to read. |
@@ -72,8 +72,8 @@ path = "skills/example-skill"
 
 - Dependency keys follow the [package naming rule](#package).
 - **Bare name or version-only entry.** Use [root-only short-name lookup](resolution.md#package-sources-and-names).
-- Choose at most one source among `git`, `marketplace`, `registry` and `path`.
-- Choose at most one pin among `rev`, `branch` and `tag`.
+- Choose at most one source among `git`, `marketplace`, `registry`, and `path`.
+- Choose at most one pin among `rev`, `branch`, and `tag`.
 - Pins require `git` or `marketplace`.
 - Pins allow only `version = "*"` when a version is specified.
 
@@ -99,7 +99,7 @@ work = { path = "../skills" }
 - **Project manifest.** Use an absolute path or a manifest-relative `./` or `../` path.
 - **Global manifest.** Use an absolute path.
 - The folder path rejects tilde and environment variables.
-- UNC, device and drive-relative folder paths are unsupported.
+- UNC, device, and drive-relative folder paths are unsupported.
 - The folder needs `.claude-plugin/marketplace.json` (preferred) or `.agents/plugins/marketplace.json`.
 - Local sources must stay inside the folder.
 - Symlinks are forbidden in plugin trees and on the path to manifests.
@@ -160,10 +160,10 @@ Both catalogs contain this `source` field for the [pinned subdirectory example](
 
 | Entry change | Catalog result |
 | --- | --- |
-| Existing local or remote entry with the same name | Retains handwritten keys, their positions and nested values, including `author` and `dependencies`. |
+| Existing local or remote entry with the same name | Retains handwritten keys, their positions, and nested values, including `author` and `dependencies`. |
 | New entry | Contains only generated keys. |
 | Entry removed from manifest | Disappears from both catalogs. |
-| Plugin switches between local and remote or changes remote repository or subdirectory | Drops entry-level `version`, `sha` and `ref`. |
+| Plugin switches between local and remote or changes remote repository or subdirectory | Drops entry-level `version`, `sha`, and `ref`. |
 
 - Catalogs follow manifest entry order.
 - New generated catalog keys append in sorted order.
@@ -223,7 +223,7 @@ Declare powers for each runnable command part.
 | `fs.read` | Empty | Rooted paths without `..`. |
 | `fs.write` | Empty | Rooted paths without `..`. |
 | `net` | Empty | No spaces. |
-| `env` | Empty | ASCII letter or underscore first. Remaining characters can be ASCII letters, digits, underscores or parentheses. Example `ProgramFiles(x86)`. |
+| `env` | Empty | ASCII letter or underscore first. Remaining characters can be ASCII letters, digits, underscores, or parentheses. Example `ProgramFiles(x86)`. |
 | `exec` | Empty | Program name without spaces, or rooted path. Use single ordinary spaces between words, none at either end. No tabs or look-alike spaces. |
 
 `exec` path roots:
@@ -235,7 +235,7 @@ Declare powers for each runnable command part.
 - Drive prefix followed by `:\` or `:/`
 - `\\`
 
-- Slashes, backslashes and spaces delimit `..` components.
+- Slashes, backslashes, and spaces delimit `..` components.
 - Avoid words that start with `-`.
 - After the first space, avoid a slash plus one ASCII letter such as `/K`.
 - Supply the program without arguments.
