@@ -1339,11 +1339,12 @@ impl Engine<'_> {
             report.lock = prospective;
             changed |= new_approvals;
             claude_installing.retain(|name| {
-                !report
-                    .needed
-                    .iter()
-                    .chain(accepted.iter().flatten())
-                    .any(|part| part.package == *name)
+                (request.trust && !request.dry_run)
+                    || !report
+                        .needed
+                        .iter()
+                        .chain(accepted.iter().flatten())
+                        .any(|part| part.package == *name)
             });
             report.markdown_shell = notices::markdown_shell(&prepared, &claude_installing);
             report.warnings.extend(notices::ignored_marketplace_files(

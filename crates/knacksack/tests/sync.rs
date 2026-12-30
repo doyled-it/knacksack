@@ -4752,6 +4752,32 @@ fn body_shell_edit_preserves_an_existing_hook_approval() {
 
 #[cfg(unix)]
 #[test]
+fn body_shell_note_for_trusted_install_with_a_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[4..5]);
+    let (skill, text, ..) = REVIEW_FIXTURES[4];
+    fs::write(
+        root.join("plugin").join(skill),
+        format!("{text}\n!`echo body`\n"),
+    )
+    .unwrap();
+
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(contains("1 shell command line in 1 file").count(1))
+        .stderr(contains("shell command line").not());
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust"])
+        .assert()
+        .success()
+        .stderr(contains("note: demo: 1 shell command line in 1 file").count(1));
+}
+
+#[cfg(unix)]
+#[test]
 fn body_shell_note_for_add_of_commands_without_approvals() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
