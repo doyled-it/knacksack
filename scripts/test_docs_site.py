@@ -1,5 +1,6 @@
 """Tests for scripts/docs_site.py. Run: python3 -I -m unittest scripts/test_docs_site.py"""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -235,11 +236,57 @@ class HtmlCheckTests(unittest.TestCase):
     def page(self, name, body, title="T"):
         write(self.build, name, PAGE.format(title=title, body=body))
 
+    def test_local_styles_and_scripts_need_fingerprints_on_every_page(self):
+        write(self.build, "assets/palette.css", "")
+        write(self.build, "docs/toc.js", "")
+        write(self.build, "docs/book-1234abcd.min.js", "")
+        self.page("index.html", '<h1>Home</h1><link rel="stylesheet" href="/assets/palette.css">')
+        self.page(
+            "docs/toc.html",
+            '<script src="toc.js"></script><script src="book-1234abcd.min.js"></script>'
+            '<script src="https://example.org/library.js"></script>',
+        )
+        problems = docs_site.html_problems(self.build)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("index.html: asset /assets/palette.css needs a fingerprint", problems)
+        self.assertIn("docs/toc.html: asset toc.js needs a fingerprint", problems)
+
     def test_a_good_site_has_no_problems(self):
         self.page("index.html", '<h1 id="home">Home</h1><h2>Part</h2><a href="a.html#x">A</a>')
-        write(self.build, "i.png", "x")
-        self.page("a.html", '<h1>A</h1><h2 id="x">X</h2><img src="i.png" alt="logo">')
+        write(self.build, "i-0123abcd.png", "x")
+        self.page("a.html", '<h1>A</h1><h2 id="x">X</h2><img src="i-0123abcd.png" alt="logo">')
         self.assertEqual(docs_site.html_problems(self.build), [])
+
+    def test_images_and_fonts_in_html_and_css_need_fingerprints(self):
+        self.page(
+            "docs/index.html",
+            '<h1>Home</h1><img src="/assets/logo.svg?v=1" alt="Logo">'
+            '<link rel="preload" as="font" href="/assets/reading.woff2">'
+            '<link rel="icon" href="/favicon.ico"><link rel="apple-touch-icon" href="/apple-touch-icon.png">'
+            '<a href="/assets/favicon.ico">Icon</a>',
+        )
+        for name in ("assets/logo.svg", "assets/reading.woff2", "assets/favicon.ico",
+                     "favicon.ico", "apple-touch-icon.png"):
+            write(self.build, name, "")
+        write(
+            self.build,
+            "docs/site-0123abcd.css",
+            '''@font-face { src: url("../assets/reading.woff2?#font"); }
+            a { background: url(../assets/mark.webp), URL( '/assets/grain.png' ); }
+            b { background: url(mark-0123abcd.svg), url(/favicon.ico), url(/apple-touch-icon.png); }
+            c { background: url(https://example.org/hi.png), url(data:image/png;base64,AA==), url(#mask); }''',
+        )
+        self.assertCountEqual(
+            docs_site.html_problems(self.build),
+            [
+                "docs/index.html: asset /assets/logo.svg?v=1 needs a fingerprint",
+                "docs/index.html: asset /assets/reading.woff2 needs a fingerprint",
+                "docs/index.html: link /assets/favicon.ico needs a fingerprint",
+                "docs/site-0123abcd.css: asset ../assets/reading.woff2?#font needs a fingerprint",
+                "docs/site-0123abcd.css: asset ../assets/mark.webp needs a fingerprint",
+                "docs/site-0123abcd.css: asset /assets/grain.png needs a fingerprint",
+            ],
+        )
 
     def test_broken_internal_link_and_anchor_are_reported(self):
         self.page("index.html", '<h1>Home</h1><a href="gone.html">G</a><a href="a.html#nope">N</a>')
@@ -284,8 +331,8 @@ class HtmlCheckTests(unittest.TestCase):
     def test_links_and_assets_can_cross_between_the_landing_page_and_book(self):
         self.page("index.html", '<h1>H</h1><a href="/docs/#topic">Docs</a>')
         self.page("docs/index.html", '<h1 id="topic">Topic</h1><a href="/">Home</a>')
-        self.page("docs/404.html", '<h1>Missing</h1><script src="book.js"></script>')
-        write(self.build, "docs/book.js", "")
+        self.page("docs/404.html", '<h1>Missing</h1><script src="book-1234abcd.js"></script>')
+        write(self.build, "docs/book-1234abcd.js", "")
         self.assertEqual(docs_site.html_problems(self.build), [])
 
     def test_links_and_assets_cannot_escape_the_site(self):
@@ -318,10 +365,27 @@ class ContrastTests(unittest.TestCase):
         problems = docs_site.contrast_problems(css, [("--fg", "--bg", 4.5)], ["light"])
         self.assertIn("--fg", problems[0])
 
-    def test_the_pairs_the_theme_uses_include_blockquote_and_sidebar_tokens(self):
-        names = {pair[0] for pair in docs_site.CONTRAST_PAIRS}
-        for token in ("--blockquote-warning-color", "--blockquote-caution-color", "--sidebar-non-existant"):
-            self.assertIn(token, names)
+    def test_admonition_titles_are_checked_on_the_page_background(self):
+        pairs = [pair for pair in docs_site.CONTRAST_PAIRS if pair[0].startswith("--blockquote-")]
+        self.assertEqual(
+            set(pairs),
+            {
+                (f"--blockquote-{kind}-color", "--bg", 4.5)
+                for kind in ("note", "tip", "important", "warning", "caution")
+            },
+        )
+
+    def test_code_and_navigation_pairs_cover_their_surfaces(self):
+        self.assertTrue(
+            {
+                ("--code-muted", "--code-bg", 4.5),
+                ("--code-focus", "--code-bg", 3.0),
+                ("--button-fg", "--action", 4.5),
+                ("--sidebar-non-existant", "--sidebar-bg", 4.5),
+                ("--sidebar-active", "--selection-bg", 4.5),
+                ("--links", "--quote-bg", 4.5),
+            }.issubset(docs_site.CONTRAST_PAIRS)
+        )
 
     def test_token_may_reference_another_token(self):
         css = ".light { --a: #000; --fg: var(--a); --bg: #fff; }\n"
@@ -369,8 +433,9 @@ class MdbookDownloadTests(unittest.TestCase):
 
 
 GOOD_TABLE_CSS = """
-.content table code { white-space: normal; overflow-wrap: break-word; }
-@media (max-width: 600px) {
+#main table code:not(pre code) { white-space: nowrap; }
+#main table .table-code-break { white-space: normal; overflow-wrap: anywhere; }
+@container table-frame (max-width: 600px) {
     .content table, .content tr, .content td { display: block; }
 }
 """
@@ -384,16 +449,37 @@ class TableCssTests(unittest.TestCase):
     def test_wrapping_code_and_stacked_rows_pass(self):
         self.assertEqual(docs_site.css_table_problems(GOOD_TABLE_CSS), [])
 
-    def test_code_that_cannot_wrap_is_reported(self):
-        css = GOOD_TABLE_CSS.replace("white-space: normal", "white-space: nowrap")
-        self.assertIn("white-space: normal", "\n".join(docs_site.css_table_problems(css)))
+    def test_code_that_breaks_short_tokens_is_reported(self):
+        css = GOOD_TABLE_CSS.replace("white-space: nowrap", "white-space: pre-wrap")
+        self.assertIn("white-space: nowrap", "\n".join(docs_site.css_table_problems(css)))
 
-    def test_a_missing_rule_is_reported(self):
-        self.assertIn("cannot wrap", "\n".join(docs_site.css_table_problems("body { color: red; }")))
+    def test_missing_emergency_wrap_is_reported(self):
+        css = GOOD_TABLE_CSS.replace("overflow-wrap: anywhere", "overflow-wrap: normal")
+        self.assertIn("overflow-wrap: anywhere", "\n".join(docs_site.css_table_problems(css)))
 
-    def test_missing_phone_stacking_is_reported(self):
-        css = ".content table code { white-space: normal; overflow-wrap: anywhere; }"
+    def test_missing_narrow_table_stacking_is_reported(self):
+        css = GOOD_TABLE_CSS.split("@container")[0]
         self.assertIn("stack table rows", "\n".join(docs_site.css_table_problems(css)))
+
+
+class TableCodeTests(unittest.TestCase):
+    def test_marks_only_table_inline_code_and_preserves_escaped_text(self):
+        long_token = "https://example.org/packages/source?name=example"
+        short_token = "x" * (40 - len("<tag>")) + "&lt;tag&gt;"
+        single = f"<code>{long_token}</code>"
+        words = f"<code>--branch &lt;branch&gt;  {long_token}</code>"
+        escape = f'<span class="table-code-break">{long_token}</span>'
+        source = f"<p>{single}</p><table><tr><td>{single}{words}<code>{short_token}</code><pre>{single}</pre></td></tr></table>"
+        expected_words = (
+            '<span class="table-code-words"><span class="table-code-token">--branch</span> '
+            '<span class="table-code-token">&lt;branch&gt;</span>  ' + escape + '</span>'
+        )
+        expected = (
+            f"<p>{single}</p><table><tr><td><code>{escape}</code><code>{expected_words}</code>"
+            f'<code><span class="table-code-narrow-break">{short_token}</span></code>'
+            f"<pre>{single}</pre></td></tr></table>"
+        )
+        self.assertEqual(docs_site.mark_table_code(source), expected)
 
 
 class LayoutCheckTests(unittest.TestCase):
@@ -448,7 +534,7 @@ class LayoutCheckTests(unittest.TestCase):
             docs_site.layout_problems(tmp, "chrome", run_browser=browser)
         harness = captured["harness"]
         self.assertIn('["docs/index.html", "docs/wide.html", "index.html"]', harness)
-        self.assertIn("[320, 390, 820, 1440]", harness)
+        self.assertIn("[320, 390, 820, 1080, 1440, 1920]", harness)
 
     def test_a_browser_that_prints_no_result_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -487,7 +573,12 @@ class OutputTests(unittest.TestCase):
 
             def mdbook(command, **kwargs):
                 self.assertEqual(command, ["mdbook", "build", str(docs_site.SITE)])
-                write(build, "docs/index.html", "book entry point")
+                write(
+                    build,
+                    "docs/index.html",
+                    '<link href="/assets/chrome.css" rel="stylesheet"><img src="/assets/logo.svg" alt="">',
+                )
+                write(build, "docs/book-1234abcd.js", "mdBook resource")
                 return subprocess.CompletedProcess(command, 0)
 
             with (
@@ -499,14 +590,29 @@ class OutputTests(unittest.TestCase):
             ):
                 self.assertTrue(docs_site.cmd_build())
                 check.assert_called_once_with()
-            self.assertEqual((build / "docs/index.html").read_text(), "book entry point")
             self.assertFalse((build / "stale.html").exists())
-            assets = (docs_site.SITE / "assets").rglob("*")
-            root_files = ["index.html", "404.html", "_redirects"]
-            root_files.extend(path.relative_to(docs_site.SITE) for path in assets if path.is_file())
-            for name in root_files:
-                with self.subTest(file=name):
-                    self.assertEqual((build / name).read_bytes(), (docs_site.SITE / name).read_bytes())
+            chrome, = (build / "assets").glob("chrome-*.css")
+            font, = (build / "assets/fonts").glob("atkinson-next-*.woff2")
+            logo, = (build / "assets").glob("logo-*.svg")
+            favicon, = (build / "assets").glob("favicon-32-*.png")
+            touch_icon, = (build / "assets").glob("apple-touch-icon-*.png")
+            self.assertIn(f'url("/assets/fonts/{font.name}")', chrome.read_text())
+            for name in ("index.html", "404.html"):
+                self.assertIn(f'href="/assets/{favicon.name}"', (build / name).read_text())
+            page = (build / "docs/index.html").read_text()
+            self.assertIn(f'href="/assets/{chrome.name}"', page)
+            self.assertIn(f'src="/assets/{logo.name}"', page)
+            for path in (chrome, font, logo, favicon, touch_icon):
+                self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest()[:8], path.name)
+            self.assertFalse((build / "assets/chrome.css").exists())
+            self.assertEqual((build / "apple-touch-icon.png").read_bytes(), touch_icon.read_bytes())
+            self.assertEqual((build / "favicon.ico").read_bytes()[:6], b"\x00\x00\x01\x00\x02\x00")
+            headers = (build / "_headers").read_text()
+            self.assertIn("/*\n  Cache-Control: no-cache\n", headers)
+            self.assertIn(f"/assets/{chrome.name}\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable", headers)
+            self.assertIn("/docs/book-1234abcd.js\n  ! Cache-Control\n", headers)
+            self.assertNotIn("/apple-touch-icon.png\n", headers)
+            self.assertEqual((build / "_redirects").read_bytes(), (docs_site.SITE / "_redirects").read_bytes())
 
     def test_legacy_redirects_need_a_built_book_and_valid_targets(self):
         with tempfile.TemporaryDirectory() as tmp:

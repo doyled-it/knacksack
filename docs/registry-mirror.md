@@ -2,7 +2,7 @@
 
 # Set up the public registry mirror
 
-The mirror keeps the registry's signed metadata, key list, and snapshot in Git history outside the hosting account. A scheduled Action pulls them over HTTPS and verifies the signatures against pinned public roots before committing them. Keep the mirror's `main` history intact so each run can compare against the last recorded serial.
+Mirror signed metadata, the key list and snapshot in Git outside the hosting account. A scheduled Action fetches them over HTTPS and verifies signatures against pinned roots. Keep `main` history so the workflow can compare serials.
 
 ## Configure the mirror
 

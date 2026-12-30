@@ -2,17 +2,25 @@
 
 # knacksack
 
-knacksack is a package manager for agent skills and plugins. Its command is `ks`. It installs, updates and removes skills and plugins for Claude Code and Codex, resolves what they depend on, and records exactly what is installed in a lock file. If you write skills, the same tool scaffolds, checks, versions and releases them.
+Manage skills and plugins for Claude Code and Codex with `ks`.
 
-knacksack is in early development and has not had a release. The pages say where something is not available yet.
+- Install, update or remove a package.
+- Resolve dependencies and lock the exact installation.
+- Scaffold or check a package you write.
+- Set the version, then release it.
+
+> [!NOTE]
+> knacksack is in early development and has yet to release. See [installation options](install.md).
 
 ## Start here
 
-- [Tutorial: install a skill from a folder](getting-started.md) takes ten minutes.
-- [Install knacksack](install.md) says what works today.
-- Using `claude plugin` or `codex plugin` already? [Migrate](migrate.md).
+- [Install knacksack](install.md) from source.
+- [Install your first skill](getting-started.md) in about ten minutes.
+- [Move from `claude plugin` or `codex plugin`](migrate.md).
 
 ## Guides
+
+Choose a task:
 
 - [Add, update and remove packages](manage-packages.md)
 - [Author a skill, plugin or marketplace](authoring.md)
@@ -20,12 +28,20 @@ knacksack is in early development and has not had a release. The pages say where
 
 ## Reference
 
-- [Commands](commands.md), [ks.toml](manifest.md), [environment and exit codes](environment.md) and [planned work](planned.md)
-- Formats: [ks.lock](lock.md), [tree checksum](checksum.md), [executable parts](executable-parts.md) and [registry index](registry-index.md)
+Look up commands, settings or file formats:
+
+- [Commands](commands.md)
+- [Manifest](manifest.md)
+- [Environment and exit codes](environment.md)
+- [Planned work](planned.md)
+- [Lock format](lock.md)
+- [Tree checksum](checksum.md)
+- [Executable parts](executable-parts.md)
+- [Registry index](registry-index.md)
 
 ## Background
 
 - [How knacksack works](concepts.md)
-- [Dependency resolution](resolution.md)
+- [How dependency resolution works](resolution.md)
 
-knacksack is licensed under the GNU Affero General Public License v3.0 or later. The source is at [github.com/doyled-it/knacksack](https://github.com/doyled-it/knacksack).
+knacksack is licensed under the GNU Affero General Public License v3.0 or later. [Source code](https://github.com/doyled-it/knacksack).

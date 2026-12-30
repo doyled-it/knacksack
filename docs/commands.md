@@ -2,357 +2,454 @@
 
 # Commands
 
-Every command is available as `ks` and as `knacksack`. Work that is planned and not built yet is on the [planned work](planned.md) page.
+Use `ks` or `knacksack`. Run `ks <command> --help` for your installed version. See [planned commands](planned.md) and [environment variables and exit codes](environment.md).
 
-Run `ks <command> --help` for the options your installed version accepts. Use the [environment page](environment.md) for variables and exit codes.
+<a id="global-options"></a>
 
-## Global options
+**Global options**
 
-These options are available across the command tree. The table lists the commands that apply `--no-sandbox`.
+`-g`, `--global`
+: Use the global manifest, lock and installation instead of the project's.
 
-| Option | Effect |
-| --- | --- |
-| `-g`, `--global` | Use the global manifest, lock and installation instead of the project's. |
-| `-q`, `--quiet` | Hide status messages. Warnings, notes and errors are still shown. Cannot be combined with `--verbose`. |
-| `-v`, `--verbose` | Show more detail. Repeat the flag for more. |
-| `--json` | Print one JSON document on stdout and no status lines. A failure prints `{"status":"error","error":{...}}` on stdout and the readable message on stderr. |
-| `--locked` | Fail with exit code 4 if the command would change `ks.lock`. |
-| `--no-sandbox` | Build without wrappers on `add`, `adopt`, `remove`, `sync`, `update`, or `doctor --fix`. |
-| `--color <auto\|always\|never>` | Choose when to use colour. The default is `auto`. |
-| `-h`, `--help` | Print help. |
-| `-V`, `--version` | Print the version. |
+`-q`, `--quiet`
+: Hide status messages. Warnings, notes and errors are still shown. Cannot be combined with `--verbose`.
+
+`-v`, `--verbose`
+: Show more detail. Repeat the flag for more.
+
+`--json`
+: Print one JSON document on stdout and no status lines. A failure prints `{"status":"error","error":{...}}` on stdout and the readable message on stderr.
+
+`--locked`
+: Fail with exit code 4 if the command would change `ks.lock`.
+
+`--no-sandbox`
+: Build without wrappers on `add`, `adopt`, `remove`, `sync`, `update`, or `doctor --fix`.
+
+`--color <auto|always|never>`
+: Choose when to use colour. The default is `auto`.
+
+`-h`, `--help`
+: Print help.
+
+`-V`, `--version`
+: Print the version.
 
 See [sandbox enforcement and troubleshooting](sandbox.md) for the effects of
 `--no-sandbox` and how to restore wrapping.
 
-A project is a folder whose `ks.toml` has a `[dependencies]` table, or that has a `ks.lock` beside the manifest. `ks` looks in the current folder and its parents, and stops at the first Git repository root or at your home folder. If neither is an ancestor, only the current folder is checked. A folder whose `ks.toml` describes a package you author (a `[package]` table and no dependencies) is not a project: `ks add` refuses to run there. The global scope keeps its files in the knacksack config folder ([`KNACKSACK_CONFIG_DIR`](environment.md) overrides it).
+**Scope and streams**
 
-Data goes to stdout and messages to stderr.
+- A project has a `ks.toml` with `[dependencies]`, or a `ks.lock` beside its manifest. `ks` searches from the current folder up to the first Git repository root or your home folder. With neither ancestor, it checks only the current folder.
+- `ks add` refuses a package-authoring folder whose `ks.toml` has `[package]` and no dependencies.
+- The global scope uses the knacksack config folder. Override it with [`KNACKSACK_CONFIG_DIR`](environment.md).
+- Data goes to stdout and messages to stderr.
 
-### Progress
+<a id="progress"></a>
 
-While `ks lock`, `ks update`, `ks remove`, `ks add` or `ks sync` runs, the terminal shows one progress line with the phase, current agent or package, count and elapsed time as available. For example, `Applying claude (1 of 2)  1.1s` shows the first of two agents. Use `-v` for subprocess details. The line fits the terminal and clears before a prompt or command output. Ctrl-C leaves the last progress line on screen. If the terminal cannot rewrite the line or colour is disabled, the command prints a line at each phase change and every five seconds while work continues.
+**Progress**
 
-Progress appears only on terminal stderr. Use `--quiet` or `--json` to turn it off. Redirecting stderr to a file or pipe also turns it off.
-
-The progress counter and final status duration both exclude time spent waiting for an answer at a prompt.
-
-The final summary shows the resolution and command result, then lists packages that changed. A `+` marks an addition, `~` an update and `-` a removal. Installation rows name the affected agents. The same summary is available on redirected stderr. See [warnings after a change](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#warnings-after-a-change) for restart instructions and incomplete checks.
+- `lock`, `update`, `remove`, `add` and `sync` show progress on terminal stderr. `--quiet`, `--json` and redirecting stderr turn it off.
+- The line fits the terminal and shows the phase, agent or package, count and elapsed time when available, as in `Applying claude (1 of 2)  1.1s`. Use `-v` for subprocess details.
+- The line clears before prompts and command output. Ctrl-C leaves the last line visible. Without colour or line rewriting, progress prints at each phase change and every five seconds.
+- The progress and final durations exclude time spent waiting for a prompt.
+- The final summary shows resolution and results, then additions (`+`), updates (`~`) and removals (`-`). Installation rows name the agents. Redirecting stderr keeps the summary. See [restart warnings and incomplete checks](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#warnings-after-a-change).
 
 ## ks init
 
 Create an empty `ks.toml`.
 
-```sh
-ks init
-ks init -g
+```console
+$ ks init [options]
 ```
 
-`ks init` writes a manifest with an empty `[dependencies]` table in the current folder. It does not resolve, lock or install anything, and it writes no `ks.lock`. Use it to commit a manifest first, or to write dependencies by hand and then run [`ks lock`](#ks-lock). With `-g` it writes the global manifest in the knacksack config folder and creates the folder when it is missing.
+- Writes an empty `[dependencies]` table in the current folder. It does not resolve, write a lock, install or create a `[package]` table.
+- With `-g`, writes the global manifest and creates the config folder if needed.
+- Creates the file atomically. If two runs race, only one can succeed. Text output reports the path and suggests `ks add <package>`.
+- With `--json`, returns `path`, `scope` (`project` or `global`) and `created`.
 
-```toml
-# Packages this project installs. Add one with `ks add <name>`.
-[dependencies]
-```
+Exits 1 when:
 
-[`ks add`](#ks-add) also creates a `ks.toml` when a project has none, but only as part of adding a package. [`ks new`](#ks-new) creates a manifest for a skill, plugin or marketplace you publish, with a `[package]` table. `ks init` never writes `[package]`.
+- `ks.toml` already exists, including an empty or broken file, directory or symlink. A package manifest gets a specific message.
+- A parent project manifest is within the search boundary. A second manifest would hide it.
+- A `ks.lock` sits beside the missing manifest. Restore `ks.toml` or delete the lock to start again.
+- The current folder is your home, the global config folder or a folder inside the global config folder, without `-g`.
 
-`ks init` never changes an existing file. It stops with exit code 1 when any of these is true:
+**Example**
 
-- `ks.toml` already exists, whatever it holds. This includes an empty file, a broken file, a directory and a symbolic link. A manifest that describes a package you author gets a message that says so.
-- The folder is inside a project whose `ks.toml` is in a parent folder, within the same Git repository or home folder boundary that `ks add` uses. A second manifest would hide the parent one for every command run there.
-- A `ks.lock` sits beside the missing manifest. Restore `ks.toml`, or delete the lock to start again.
-- The folder is your home folder, or the global config folder or a folder inside it, without `-g`.
-
-The file appears whole or not at all, and two runs at the same moment cannot both succeed.
-
-```text
+```console
 $ ks init
 Created ks.toml in /home/example/project
   next: run `ks add <package>` to install one
 ```
 
-With `--json` the document has `path`, `scope` (`project` or `global`) and `created`.
+See [starting with an empty manifest](manage-packages.md#start-with-an-empty-manifest), [`ks add`](#ks-add) to create one while adding a package or [`ks new`](#ks-new) to scaffold a package you publish.
 
 ## ks add
 
-Add packages to the manifest, resolve them, write the lock and install them for your agents.
+Add packages and install them.
 
-```sh
-ks add <spec>... [options]
+```console
+$ ks add <spec>... [options]
 ```
 
-Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https://semver.org/) requirement. A bare name looks up the registry and records the selected `owner/name`. If the name is ambiguous, give a source.
+`<spec>`
+: A name or `name@<requirement>` with a [SemVer](https://semver.org/) requirement. For a bare registry name, records `owner/name`. Give a source if the name is ambiguous.
 
-| Option | Effect |
+**Source and pin**
+
+`--git <url>`
+: Read the package from this Git repository.
+
+`--subdir <directory>`
+: Read it from this folder inside the repository.
+
+`--marketplace <alias>[=<url>]`
+: Use a declared or built-in marketplace for every package. With `alias=url`, declare its HTTPS or SSH Git repository and add all packages in one manifest edit.
+
+`--registry <owner/name>`
+: Select an exact registry package.
+
+`--path <directory>`
+: Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts.
+
+`--rev <commit>`, `--branch <branch>`, `--tag <tag>`
+: Pin a Git source.
+
+**Install**
+
+`--without <part>`
+: Leave out a part. Repeatable. See [exclusion selectors](#excluding-parts).
+
+`--agent <agent>[,<agent>]`
+: Install for `claude`, `codex` or both. Defaults to all present agents.
+
+`--trust`
+: Accept the executable parts listed for confirmation, without a prompt.
+
+`--skip-registry-check`
+: Skip the online registry check and print one warning naming the unchecked packages.
+
+- `--marketplace` lets several packages share a marketplace. `--without` and `--agent` apply to all of them.
+- Other source or pin options take one package, even with `--marketplace`. The error shows the command for the first package with your options.
+- If any package fails to resolve, `ks.toml` and `ks.lock` stay as they were.
+- Adding a package already declared keeps unspecified options. New `--without` and `--agent` values extend the existing lists.
+- Writes `ks.toml`, then `ks.lock`, then installs. If the manifest is missing, creates it in the current folder and reports the path. It never creates one in your home folder.
+
+> [!IMPORTANT]
+> A failed install keeps the new dependency in both files. Run [`ks sync`](#ks-sync) to retry.
+> If no agent is available, `ks` reports whether it wrote the manifest or lock. After an agent is available, run `ks sync` (or `ks sync -g` for the global scope).
+
+See [adding packages from a marketplace](manage-packages.md#add-a-package) for examples.
+
+<a id="excluding-parts"></a>
+
+**Exclusion selectors**
+
+| Selector | Removes |
 | --- | --- |
-| `--git <url>` | Read the package from this Git repository. |
-| `--subdir <directory>` | Read it from this folder inside the repository. |
-| `--marketplace <alias>[=<url>]` | Use a declared or built-in marketplace for every package. With `alias=url`, declare its Git repository and add the dependencies in the same manifest edit. |
-| `--registry <owner/name>` | Select an exact registry package. |
-| `--path <directory>` | Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts. |
-| `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Pin a Git source. |
-| `--without <part>` | Leave out part of a package. Repeat the option to exclude several parts. |
-| `--agent <agent>[,<agent>]` | Install for these agents only: `claude`, `codex`. |
-| `--trust` | Accept the executable parts listed for confirmation, without a prompt. |
-| `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
-
-With `--marketplace`, you can add several packages from the same marketplace in one command. The `--without` and `--agent` options apply to every package. If any package fails to resolve, `ks.toml` and `ks.lock` stay as they were.
-
-Every other source or pin option requires exactly one package, including when used with `--marketplace`. If you supply several packages with one of those options, the error shows how to run the command for the first package with your options. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
-
-For example, `ks add --marketplace team-skills=https://example.org/team/skills roadmap helper` declares `team-skills` in `[marketplaces]` and uses it for both packages. The repository URL must use HTTPS or SSH. To use an unpublished branch, push it first and use the repository's HTTPS URL.
-
-Pass `--without` with `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`,
-`module:<path>`, or `setting:<name>` to exclude an executable part. Use the
-resolved plugin-root-relative path for a module, such as
-`module:hooks/live/register.js`. Write hook events in snake_case,
-such as `hook:session_start`. The event selector removes hooks only from plugin
-hook files and manifests. To exclude a frontmatter hook, use `skills/<name>`,
-`commands/<name>`, or `agents/<name>` to remove its container. The bulk selectors
-are `hooks`, `commands`, and `agents`.
-
-If there is no `ks.toml`, `ks add` creates one in the current folder and reports the path. It never creates one in your home folder.
-
-`ks add` writes `ks.toml`, then `ks.lock`, then installs. If the install step fails, both files keep the new dependency. Run [`ks sync`](#ks-sync) to retry. If no agent is available, the command reports whether it wrote the manifest or lock. Run `ks sync` once an agent is available, or `ks sync -g` for the global scope.
+| `hook:<event>` | Hooks in plugin hook files and manifests. Use snake_case, such as `hook:session_start`. |
+| `mcp:<name>`, `lsp:<name>` | An MCP or language server. |
+| `monitor:<name>`, `setting:<name>` | A monitor or command setting. |
+| `module:<path>` | A module by resolved path relative to the plugin root, such as `module:hooks/live/register.js`. |
+| `skills/<name>`, `commands/<name>`, `agents/<name>` | A container and its frontmatter hooks. Use these selectors for frontmatter hooks. |
+| `hooks`, `commands`, `agents` | All parts of that kind. |
 
 ## ks remove
 
-Remove direct dependencies, then lock and uninstall what nothing else needs.
+Remove direct dependencies and uninstall unused packages.
 
-```sh
-ks remove <package>... [options]
+```console
+$ ks remove <package>... [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--agent <agent>[,<agent>]` | Limit this run to these agents. |
-| `--trust` | Accept the listed executable parts of the packages that remain, without a prompt. |
-| `--skip-registry-check` | Skip the online registry check. |
+`<package>`
+: One or more direct dependencies.
 
-A name that is not a direct dependency is reported together with the packages that need it. A package that another dependency still needs stays installed. Removing the last dependency writes an empty lock and removes the installations knacksack made in that scope. If no agent is available, the command reports the files it wrote and how to sync later.
+`--agent <agent>[,<agent>]`
+: Limit this run to `claude`, `codex` or both.
 
-If a package that stays cannot be fetched, the pruned manifest and lock are saved, the command exits 1, and `ks sync` finishes the job once the source is reachable.
+`--trust`
+: Accept the listed executable parts of the packages that remain, without a prompt.
+
+`--skip-registry-check`
+: Skip the online registry check.
+
+- Reports indirect dependencies with the packages that need them. A package another dependency needs stays installed.
+- Removing the last dependency writes an empty lock and removes knacksack's installations in that scope.
+- If no agent is available, reports which files it wrote and how to sync later.
+
+> [!IMPORTANT]
+> If a retained package cannot be fetched, `ks` saves the pruned manifest and lock and exits 1. Run `ks sync` when the source is reachable.
 
 ## ks sync
 
 Make the installed set match the lock.
 
-```sh
-ks sync [options]
+```console
+$ ks sync [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--agent <agent>[,<agent>]` | Limit this run to these agents. The lock keeps each package's requested targets. |
-| `--dry-run` | Resolve in memory and show the planned steps by agent and scope. It may use the network and changes nothing. |
-| `--trust` | Accept the listed executable parts without a prompt. |
-| `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
+`--agent <agent>[,<agent>]`
+: Limit this run to `claude`, `codex` or both. The lock keeps each package's requested targets.
 
-`ks sync` resolves the manifest first if the lock is missing or out of date. With `--locked` it fails with exit code 4 instead of writing the lock, so it is the command to run in CI. When nothing has changed it prints `Audited <n> packages` and neither starts an agent nor opens a network connection.
+`--dry-run`
+: Resolve in memory and show planned steps by agent and scope. May use the network, without writing changes.
 
-An agent counts as present when its program is on `PATH`, its config folder exists, or knacksack already installed something for it in this scope. Naming an agent that is not present with `--agent` is an error.
+`--trust`
+: Accept the listed executable parts without a prompt.
 
-Before installing executable parts that need confirmation, `ks sync` shows the source, what can run on each agent, and the powers the publisher declares. Press `y` to install, or `n` or Enter to decline. When the review offers `c`, use the arrow keys or `j` and `k` to move, Space to select or clear a group, and Enter to return to confirmation. Esc or Ctrl-C returns to confirmation with your previous choices. Set `TERM=dumb` to answer one line per group instead. See [the sync reference](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals).
+`--skip-registry-check`
+: Skip the online registry check and print one warning naming the unchecked packages.
 
-With `--json`, each object in `packages` includes `approvals`, an array of
-objects with `kind`, `id`, `digest` and `powers` from the lock.
-The `executables` array reports the [sandbox status](sandbox.md#reading-json)
-per package, agent and part.
-Each entry in `needed` has a `command` for review. It contains the command
-or URL where supplied by the part, or describes what loads for a module or
-why a command cannot be shown. The default review leaves out the plain "loads ... into Claude Code"
-line for a module, because its capability line already says it runs inside
-the agent; `-v` shows it.
+- Resolves a missing or stale lock first. Use `ks sync --locked` in CI to prevent lock changes.
+- When nothing changed, prints `Audited <n> packages` without starting an agent or using the network.
+- An agent is present if its program is on `PATH`, its config folder exists, or `ks` installed something for it in this scope. Naming an absent agent with `--agent` is an error.
+- For parts that need confirmation, shows the source, what can run per agent and the powers the publisher declares. Use `-v` to see the module line that describes what loads into Claude Code. The default view shows the capability that says the module runs inside the agent.
+- Reviews and local queries show unknown hook types with any commands and arguments supplied by their definitions.
 
-For an unknown hook type, the review and local queries display the hook type
-and any command and arguments supplied by the definition.
+- Local `ks why` and `ks info` use the same declaration wording.
+
+See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining and leaving out parts.
+
+**JSON output**
+
+`packages[].approvals`
+: `kind`, `id`, `digest` and `powers` from the lock.
+
+`executables`
+: [Sandbox status](sandbox.md#reading-json) per package, agent and part.
+
+`needed[].command`
+: The command or URL supplied for review. For a module, describes what loads. Otherwise, explains why a command cannot be shown.
 
 ## ks lock
 
-Resolve the dependencies in `ks.toml` and write `ks.lock`.
+Resolve dependencies and write `ks.lock`.
 
-```sh
-ks lock [options]
+```console
+$ ks lock [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--restore-cache` | Refetch missing remote package trees from the existing lock. |
-| `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
+`--restore-cache`
+: Fetch only missing remote package trees at the commits and checksums in the existing lock.
 
-An existing lock that already satisfies the manifest is kept, and `ks lock` only replaces the file when the result changes. With `--locked` it reports a stale lock with exit code 4 and leaves the file alone. See [dependency resolution](resolution.md).
+`--skip-registry-check`
+: Skip the online registry check and print one warning naming the unchecked packages.
 
-If the package cache changes while the lock is being resolved, wait for the other command to finish and run `ks lock` again.
+- Keeps a lock that satisfies the manifest. Replaces the file only when the result changes. See [dependency resolution](resolution.md).
+- With `--locked`, a stale lock is reported and left in place.
+- `--restore-cache` leaves the manifest, lock and installations unchanged. It checks registry safety before fetching registry packages unless you pass `--skip-registry-check`.
+- Use `--restore-cache -g` for the global lock. With `--restore-cache --json`, the result includes the `restored` count and `warnings` array.
 
-Use `ks lock --restore-cache` to download missing remote package trees
-at the commits and checksums in the current lock. This leaves the manifest,
-lockfile and agent installations untouched. Use `-g` for the global scope.
+> [!TIP]
+> If the cache changes during resolution, wait for the other command to finish and run `ks lock` again.
 
 ## ks update
 
-Refresh package versions in the lock and install the result.
+Update locked versions and install the result.
 
-```sh
-ks update [<package>] [options]
+```console
+$ ks update [<package>] [options]
 ```
 
-| Option | Effect |
+`<package>`
+: Update this package only. Omit it to update every package that can move.
+
+`--dry-run`
+: Show the changes and the confirmations they need, without writing files or starting agents.
+
+`--trust`
+: Accept the listed executable parts without a prompt.
+
+`--agent <agent>[,<agent>]`
+: Limit this run to `claude`, `codex` or both.
+
+`--skip-registry-check`
+: Skip the online registry check.
+
+- Reports versions or short commits, packages added or removed, marketplace changes and executable part changes.
+- A part whose definition or shared code changed needs a new confirmation.
+- If resolution or fetching fails, keeps the existing lock.
+
+<a id="when-approvals-carry-over"></a>
+
+**When updates need approval**
+
+| Change | Approval |
 | --- | --- |
-| `--dry-run` | Show the changes and the confirmations they need, without writing files or starting agents. |
-| `--trust` | Accept the listed executable parts without a prompt. |
-| `--agent <agent>[,<agent>]` | Limit this run to these agents. |
-| `--skip-registry-check` | Skip the online registry check. |
+| Markdown body with frontmatter-only hashing | None. |
+| Version bump without code changes | None. |
+| One loader hook definition | That hook only. |
+| Hashed frontmatter, script or other shared package file | All executable parts. Look for “code shipped with this package changed”. |
+| Declared powers | That part. The preview shows powers gained or lost. |
 
-With no name, every package that can move does. With a name, only that package's version changes. The command prints what changed: versions or short commits, packages added or removed, marketplace changes and executable part changes. A part whose definition or shared code changed needs a new confirmation.
-
-If resolution or a fetch fails, the existing lock stays in place.
+See [digest inputs](executable-parts.md).
 
 ## ks outdated
 
 Show newer versions of your direct dependencies.
 
-```sh
-ks outdated
+```console
+$ ks outdated [options]
 ```
 
-For each direct dependency the table shows the locked version, the newest version your requirement allows, the latest version, and the registry status. A package held back by another package shows `held by <package>`. A source that cannot be reached is reported on its row, the other rows are still checked and the command exits 0. For a newer compatible registry release, notes name added or changed executable records and flag kinds with undeclared parts. `--json` returns the rows and notes. The command changes nothing.
-
-If another command clears the Git cache during the check, wait for it to
-finish and rerun `ks outdated` in the same scope.
+- Shows the locked version, newest compatible and latest versions, and registry status for each direct dependency. A package held back by another shows `held by <package>`.
+- An unreachable source is reported on its row. The other checks continue and the command exits 0.
+- For a newer compatible registry release, notes added or changed executable records and kinds with undeclared parts.
+- With `--json`, returns the rows and notes. This command changes nothing.
+- If a concurrent clean clears the Git cache during the check, wait for it to finish and rerun `ks outdated` in the same scope.
 
 ## ks tree
 
-Show the locked dependency tree, starting from the direct dependencies in `ks.toml`. A package that appears more than once is marked `(*)` after its first appearance. It works offline.
+Show the locked dependency tree.
 
-```sh
-ks tree
+```console
+$ ks tree [options]
 ```
+
+- Starts from the direct dependencies in `ks.toml`.
+- Marks repeated packages with `(*)` after the first appearance.
+- Works offline.
 
 ## ks why
 
-Show every dependency chain that leads to a locked package. If two packages share a name, give the full source to pick one. It works offline.
+Show the dependency chains to a locked package.
 
-When the package tree verifies, `ks why` shows findings below the executable
-parts and their declared powers. Parts with matching findings share a block.
-Use `-v` to see every finding and each location the reader could not follow.
-With `--json`, `executables` lists `{kind, id, path, code}` entries for the
-parts a targeted agent loads in the queried package. `code` uses the
-[local info format](#ks-info). JSON omits `executables` when only the lock
-is available or a loader cannot be read. Text output warns when a loader
-cannot be read.
-
-For a missing cached remote tree, run `ks lock --restore-cache` in the
-same scope, then repeat the query shown by `ks why`.
-
-For a folder marketplace outside the project, the `marketplace folder:` line shows the declared path and its resolved absolute path. With `--json`, the `marketplace_folder` object contains `declared` and `resolved`.
-
-```sh
-ks why <package>
+```console
+$ ks why <package> [options]
 ```
+
+`<package>`
+: A locked package. Use the full source to distinguish packages with the same name.
+
+- Works offline. When the package tree verifies, shows findings below the executable parts and declared powers. Parts with matching findings share a block. Use `-v` for every finding and unfollowed location.
+- If the loader cannot be read, text output warns. JSON omits `executables` for an unreadable loader or when only the lock is available.
+- With `--json`, `executables` lists `{kind, id, path, code}` for parts a targeted agent loads in the queried package. The `code` field uses the [local info format](#ks-info).
+- An external folder marketplace shows the declared and absolute paths on the `marketplace folder:` line. JSON gives those paths as `marketplace_folder.declared` and `marketplace_folder.resolved`.
+
+> [!TIP]
+> For a missing cached remote tree, run [`ks lock --restore-cache`](#ks-lock) in the same scope, then repeat the query shown by `ks why`.
 
 ## ks list
 
-List the locked packages and the status for each agent that is present: `installed`, `missing`, `failed`, or `-` for an agent the package does not target. The status comes from what knacksack recorded, so `ks list` starts no agent and works offline. It prints `No packages` when there is no lock.
+List locked packages and their installation status.
 
-```sh
-ks list
+```console
+$ ks list [options]
 ```
 
-`ks list -v` adds indented part labels below each package row, including
-the raw hook IDs. If the tree is unavailable, it lists the lock approvals.
+- Shows recorded status for each present agent: `installed`, `missing`, `failed` or `-` for an untargeted agent.
+- Works offline and starts no agents. Prints `No packages` if there is no lock.
+- With `-v`, lists indented part labels and raw hook IDs. If the tree is unavailable, lists the lock approvals.
 
 ## ks doctor
 
-Check managed installations, find duplicate or stale agent state, and check locked registry packages for yanks and malware takedowns. Doctor starts agent processes for inventory and verification.
+Check installations, agent state and locked registry packages.
 
-Doctor groups unsupported Codex hook events and unsupported hook substitutions into notes by package. These notes leave the exit status at zero when the installation is healthy. Use `-v` or `--json` to see the hook IDs and any unsupported expressions.
-
-```sh
-ks doctor [options]
+```console
+$ ks doctor [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--fix` | Repair managed installations and offer to remove state for missing projects. |
-| `--offline` | Skip registry checks and use only cached trees for repairs. |
-| `--yes` | Confirm stale project cleanup with `--fix`, including without a terminal. |
+`--fix`
+: Repair managed installations and offer to remove state for missing projects.
 
-See [doctor and adopt](doctor-adopt.md) for scope, repair behavior, and JSON output.
+`--offline`
+: Skip registry checks and use only cached trees for repairs.
+
+`--yes`
+: Confirm stale project cleanup with `--fix`, including without a terminal.
+
+- Checks for duplicate or stale agent state and for yanks or malware takedowns of locked registry packages.
+- Starts agent processes for inventory and verification.
+- Groups unsupported Codex hook events and substitutions into notes by package. These notes leave a healthy installation at exit 0. Use `-v` or `--json` for hook IDs and expressions.
+
+See [doctor and adopt](doctor-adopt.md) for scope, repairs and JSON output.
 
 ## ks adopt
 
-Bring native agent plugins under knacksack management. At a terminal, adopt names the packages that match enabled native copies and lets you press `c` to leave packages out. Disabled native copies, Codex native copies with hooks, and packages with changed or uncertain code get individual reviews that default to No. Use `ks adopt --dry-run -v` to inspect installed sources, manifest edits, and version or revision changes. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy. New declarations allow updates, and `ks.lock` records the selected revision.
+Bring native agent plugins under knacksack management.
 
-Adopt keeps native copies that the agent cannot load and leaves them out of the confirmation count. If a package has no eligible copies, adopt adds no declaration or lock entry for that adoption. When a new declaration loses its Codex copy and keeps its Claude Code copy, adopt writes `agents = ["claude"]`. An unnamed scan reports the skipped copy as a note. A named request for it exits 1.
-
-```sh
-ks adopt [options] [<plugin>...]
+```console
+$ ks adopt [<plugin>...] [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--dry-run` | Preview candidates, manifest entries, and blockers. |
-| `--yes` | Confirm adoption and the displayed version changes. |
-| `--trust` | Confirm executable parts that need approval. |
-| `--agent claude\|codex` | Select one agent. |
-| `--remove-project-scope` | Allow removal from shared Claude Code project settings. |
+`<plugin>`
+: Native plugin names or `name@marketplace` keys. Omit to scan the scope.
 
-Use `-g` for user-scope plugins, including all Codex native installs. See [doctor and adopt](doctor-adopt.md#ks-adopt) for verification, recovery, and exit codes.
+`--dry-run`
+: Preview candidates, manifest entries and blockers. Add `-v` for installed sources, manifest edits and version or revision changes.
+
+`--yes`
+: Confirm adoption and the displayed version changes.
+
+`--trust`
+: Confirm executable parts that need approval.
+
+`--agent claude|codex`
+: Select one agent.
+
+`--remove-project-scope`
+: Allow removal from shared Claude Code project settings.
+
+- At a terminal, names packages that match enabled native copies. Press `c` to leave packages out.
+- Reviews disabled native copies, Codex native copies with hooks, and changed or uncertain code individually. These reviews default to No.
+- After confirmation, syncs and verifies the managed copy before trying to remove the native one. New declarations allow updates and `ks.lock` records the selected revision.
+- Keeps copies an agent cannot load and excludes them from the confirmation count. With no eligible copies, writes no declaration or lock entry for that package.
+- A new declaration that loses its Codex copy and keeps its Claude Code copy gets `agents = ["claude"]`. An unnamed scan notes a skipped copy. A named request for it exits 1.
+- Use `-g` for user-scope plugins, including all Codex native installs.
+
+See [previewing adoption](migrate.md) and [adopt verification, recovery and exit codes](doctor-adopt.md#ks-adopt).
 
 ## ks search
 
 Search the registry by package name.
 
-```sh
-ks search <query>
+```console
+$ ks search <query> [options]
 ```
 
-The search reads the signed registry snapshot and fetches at most 20 matching package files. It filters out delisted packages after fetching, so it can show fewer than 20 results even when more names match. The result marks executable parts with `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]` when a resolvable version has a declared record or an undeclared flag for that kind. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
+`<query>`
+: The package name to search for.
 
-With `--json`, each result has the boolean keys `hooks`, `mcp`, `lsp`, `monitor`, `module` and `setting`. Each key is true when the corresponding mark would appear in the text result.
+- Reads a signed snapshot and fetches up to 20 matching package files. Filtering delisted packages after fetching can leave fewer than 20 results.
+- Needs a [configured registry](environment.md#registry-settings). Otherwise exits 1 with `no registry is configured`.
+- Marks a resolvable version when it has a declared record or undeclared flag of that kind: `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]`.
+- With `--json`, returns corresponding booleans `hooks`, `mcp`, `lsp`, `monitor`, `module` and `setting` per result.
 
 ## ks info
 
-Show verified registry package details or read a locked package locally.
+Show verified registry details or inspect a locked package.
 
-```sh
-ks info <package>
-ks info --local <package>
+```console
+$ ks info <package> [options]
 ```
 
-Use a short name or the full `owner/name` for a registry lookup. Registry
-output shows the commit as seven characters and describes registered executable
-parts with the powers their publisher declared. By default, flags for
-undeclared powers name the kind of part. `-v` and `--json` add the full commit,
-numeric IDs, raw part IDs and digests, including the IDs in undeclared flags.
-Look up a delisted package by its full `owner/name` to see the `[delisted]` marker.
-Registry lookups need a configured registry, like `ks search`.
+`<package>`
+: A short name or full `owner/name` for registry lookup, or a locked package with `--local`.
 
-| Option | Effect |
-| --- | --- |
-| `--local` | Look up the package in the current lock and read its verified tree. |
+`--local`
+: Look up the package in the current lock and read its verified tree.
 
-With `--local`, the **Source** section identifies the package and says it
-matches `ks.lock`. **What it can do** describes the capabilities of the
-parts the targeted agents load. **What the code does** explains what the
-publisher declared and shows what `ks` found in the code of those parts.
-Add `-v` for every finding and every location the reader could not follow,
-along with expanded capabilities, raw part IDs, commands and arguments,
-part digests, and powers digests. The local lookup works offline and leaves
-the package and cache untouched.
+**Registry lookup**
 
-The review prints to standard output without prompting. Parts ignored by
-all targeted agents are listed below it with the reason. For a bare skill,
-the review follows the generated skill wrapper and includes its frontmatter
-hooks. A loose hook is marked as unable to be skipped on its own.
+- Requires a configured registry, like [`ks search`](#ks-search).
+- Shows seven commit characters, registered executable parts and their publisher-declared powers. By default, undeclared flags show the part kind.
+- With `-v` or `--json`, includes the full commit, numeric IDs, raw part IDs and digests, including the IDs in undeclared flags.
+- Look up a delisted package by full `owner/name` to see `[delisted]`.
 
-If the command cannot verify the tree, it lists any recorded approvals and
-suggests running `ks sync` to refresh the tree. If there are no recorded
-approvals to show, the note says that no executable parts can be listed.
+**Local lookup**
 
-`ks info --local --json` returns `package.executables`, with these fields
-for each part.
+- Works offline without changing the package or cache. Prints the review to stdout without prompting.
+- **Source** identifies the package and its match to `ks.lock`. **What it can do** lists capabilities of parts the targeted agents load. **What the code does** shows the publisher's declaration and code findings.
+- With `-v`, expands capabilities and shows every finding and unfollowed location, raw part IDs, commands, arguments, part digests and powers digests.
+- Lists parts ignored by all targeted agents below the review, with reasons.
+- For a bare skill, follows the generated skill wrapper and includes frontmatter hooks. Marks loose hooks that cannot be skipped on their own.
+- If tree verification fails, lists recorded approvals and suggests `ks sync` to refresh the tree. With no approvals, reports that no executable parts can be listed.
+
+**Local JSON output**
+
+`package.executables` contains one object per part.
 
 | Field | Meaning |
 | --- | --- |
@@ -365,104 +462,201 @@ for each part.
 | `ignored_reason` | Reason the targeted agents do not run the part, or null. |
 | `code` | Full code findings for a runnable part. Null for a lock-only entry or when no targeted agent loads the part, including a hook event that Codex does not load when Codex is the only target. |
 
-The `code` object has `hosts`, `programs`, `writes`, `env`, and `reads`
-lists of `{name, file, line}` observations, and `unfollowed` entries of
-`{reason, file, line}`. `download` gives `{spec, source, exact, every_start}`
-for a recognized package download, or null. `every_start` indicates whether
-the launch command requests a download on every start. `files` gives `read` paths,
-`skipped` pairs of `[path, reason]`, and `package_limit_reached`.
-`reader_version` identifies the reader's findings format. JSON lists
-include every observation regardless of `-v`.
+- `code.hosts`, `programs`, `writes`, `env` and `reads` contain `{name, file, line}` observations. `code.unfollowed` contains `{reason, file, line}` entries.
+- `code.download` is null or `{spec, source, exact, every_start}` for a recognized package download. `every_start` means the launcher requests a download on every start.
+- `code.files` gives `read` paths, `skipped` pairs of `[path, reason]` and `package_limit_reached`. `code.reader_version` identifies the findings format.
+- JSON includes every observation regardless of `-v`.
 
-Lock-only labels can name the definition file only when the part ID carries
-the path. For example, a language server approval records `pyright-lsp`
-without the path to its loader. This also applies to approval comparisons
-in `ks check --against` and to lock-only labels in `ks why` and `ks list`.
+Lock-only labels in local info, `ks why`, `ks list` and `ks check --against` show the definition file only when the ID carries its path. For example, `pyright-lsp` identifies a server without its loader path.
 
 ## ks new
 
 Create a skill, plugin or marketplace folder.
 
-```sh
-ks new --skill <name>
-ks new --plugin <name>
-ks new --marketplace <name>
+```console
+$ ks new <--skill|--plugin|--marketplace> [<name>] [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--skill` | Create a skill. |
-| `--plugin` | Create a plugin with a starter skill. |
-| `--marketplace` | Create a marketplace. |
-| `--standalone` | With `--skill`, create a separate skill package even when run inside a plugin or marketplace. |
+`<name>`
+: The new folder name. Omit it to scaffold in the current folder, which must be empty.
 
-Leave the name out to scaffold in the current folder, which must be empty. The command refuses to overwrite files. See [author a skill, plugin or marketplace](authoring.md).
+`--skill`
+: Create a skill.
+
+`--plugin`
+: Create a plugin with a starter skill.
+
+`--marketplace`
+: Create a marketplace.
+
+`--standalone`
+: With `--skill`, create a separate skill package even when run inside a plugin or marketplace.
+
+- Refuses to overwrite files. See [authoring](authoring.md).
 
 ## ks check
 
-Validate the skill, plugin or marketplace in the current folder. The check warns about executable parts with undeclared powers and fails on powers tables that name missing or ignored parts.
+Validate the skill, plugin or marketplace in the current folder.
 
-```sh
-ks check [options]
+```console
+$ ks check [options]
 ```
 
-| Option | Effect |
+`--remote`
+: Also check that each listed Git repository advertises the marketplace's tags and commit pins. Each probe has a 30-second limit.
+
+`--against <ref>`
+: Also compare `ks.lock` with the lock at a Git ref. Run from the folder holding `ks.lock`.
+
+- The status line counts warnings only.
+- A project check warns about machine-specific absolute marketplace paths.
+
+> [!IMPORTANT]
+> `ks check`, `ks lock` and `ks sync` reject a symlink at a bare skill or plugin's root `SKILL.md`. Installation copies the whole tree, so this includes a root file outside the declared components. Replace the symlink with a regular file.
+
+**Code findings**
+
+- Text shows one advisory note per package folder with executable parts its targeted agents load. It uses the trust-review layout, ordered by file, line and name within each topic.
+- The default view shows one definition-site location per name in each group. Use `-v` for all distinct findings and unfollowed locations. `--quiet` suppresses these notes.
+- JSON puts notes in `warnings` with `"level": "note"`. Findings appear only in the top-level `code` array, as `{plugin, plugin_path, kind, id, path, code, sandbox}`.
+- `plugin` is the manifest name or the package folder name if omitted. `plugin_path` is relative to the checked folder, or null for that folder itself. `path` is relative to the package folder. `code` uses the [local info format](#ks-info).
+
+**What check validates**
+
+- Manifests.
+- Skill frontmatter.
+- Plugin metadata.
+- Declared powers.
+
+**Marketplace checks**
+
+- Local checks cover the individual components.
+- The checker also detects generated-file drift.
+- Findings show marketplace-relative paths.
+- The summary counts local and remote entries separately.
+- Credentialed Git URLs fail the check.
+- Tag-only and default-branch pins produce warnings.
+- The default check works offline.
+- With `--remote`, check warns about unadvertised commit pins and tags that point somewhere other than the pinned commit.
+- An unadvertised pin may still exist.
+- Remote checks leave contents and plugin names unverified.
+- Remote probes disable Git prompts and ignore `core.sshCommand`.
+- Use [SSH environment overrides](environment.md#variables) for remote probes.
+- Check warns when a local catalog entry and its `plugin.json` list different dependencies.
+- The comparison ignores duplicate dependencies and list order.
+- The build preserves both dependency lists as written.
+- Check warns about the folder-only `git` catalog source kind. Use `url` in a published catalog.
+- Check and release inspect generated catalogs and manifests for local paths.
+- Check warns about local marketplace dependencies and paths outside a package.
+- Release refuses local marketplace dependencies and paths outside a package.
+
+**Part checks**
+
+- Missing declarations for runnable parts warn.
+- A powers table naming a missing or universally ignored part fails validation.
+- The registry rejects those tables with `unknown_executable`.
+- Codex ignores a plugin’s `agents/` directory.
+- For Codex, check notes agent definitions in plugins with other components.
+- Check warns when Codex skips an agent-only plugin and suggests `agents = ["claude"]` in `[package]`.
+- With `without`, check inspects local paths and cached trees for the working lock.
+- Check warns about unmatched selectors.
+- Check warns when remaining skills, commands or agents refer to removed parts.
+
+**Lock comparisons**
+
+| Case | Result |
 | --- | --- |
-| `--remote` | Also contact each Git repository a marketplace lists, to check that it advertises the tags it names. A pinned commit that Git does not advertise, or a tag that points at a different commit than the pin, gives a warning. Each probe stops after 30 seconds. |
-| `--against <ref>` | Also compare `ks.lock` with the one at a Git ref and warn once for each executable approval that was added or changed. Run it from the folder that holds `ks.lock`. It names the parts and says whether their code or definition, their declared powers, or both changed. Use it on a pull request to see what trust the change adds. |
+| Compared ref has no historical lock | Every approval is new. |
+| Approval set is unchanged | No approval warning. |
+| Ref cannot be resolved | Check fails. |
 
-Errors give exit code 1. Warnings alone give exit code 0. A marketplace check warns when a local plugin's catalog entry and `plugin.json` declare different dependencies. It also warns when a catalog uses the folder-only `git` source kind. Use `url` for a Git repository in a published catalog.
+Accepted Git refs:
 
-A project check warns about absolute marketplace paths because they are machine specific. An authoring check warns about dependencies that would block release, including dependencies that use a local marketplace alias or a path outside the package. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
+- Branch.
+- Tag.
+- Commit.
+- Relative ref.
 
-A plugin that contains agent definitions alongside other components gets a note when it targets Codex. A plugin with only agent definitions and packaging files gets a warning because Codex skips the plugin. In JSON, notes appear in the `warnings` array with `"level": "note"`. The status line counts warnings only.
+- Lock comparison runs normal checks.
+- It covers all executable kinds.
+- Check warns once per added or changed approval.
+- The warning names the part and identifies changes to code or definition, declared powers, or both.
 
-In text mode, each package folder with executable parts that its targeted
-agents load gets one advisory note in the same layout as the trust review.
-Within each topic, findings appear in file, line, and name order. The
-default view shows one definition-site location per name in each group.
-Use `-v` to list every distinct finding and each location the reader could
-not follow. `--quiet` suppresses these notes.
+**Check results**
 
-With `--json`, findings appear only in the top-level `code` array, which
-contains `{plugin, plugin_path, kind, id, path, code, sandbox}` entries. `plugin` is
-the manifest package name, or the package folder name if the manifest gives
-none. `plugin_path` is relative to the checked folder, or null for the checked
-folder itself. `path` is relative to the package folder. `code` uses the
-[local info format](#ks-info).
+| Output | Contents |
+| --- | --- |
+| Exit 1 | Errors. |
+| Exit 0 | Success or warnings only. |
+| JSON | One stdout document with `problems` and `warnings`. |
+| Marketplace JSON | Includes `remote_plugins` and relative `plugin` paths on listed-plugin findings. |
 
-If the root `SKILL.md` of a bare skill or plugin is a symlink, `ks check`, `ks lock`, and `ks sync` report that plugin components cannot be symlinks. Installation copies the entire source tree, so this also applies to a root file outside the plugin's declared components. Replace the symlink with a regular file.
+See [checking your work](authoring.md#check-your-work).
 
 ## ks version
 
 Bump or set the package version.
 
-```sh
-ks version <major|minor|patch|version> [options]
+```console
+$ ks version <major|minor|patch|version> [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--plugin <name>` | In a marketplace, select one of its listed plugins. |
-| `--dry-run` | Show the change without writing files. |
+`<major|minor|patch|version>`
+: A version component to bump, or an exact version greater than the current one.
 
-An exact version must be greater than the current one. See [authoring](authoring.md#set-the-package-version).
+`--plugin <name>`
+: In a marketplace, select one of its listed plugins.
+
+`--dry-run`
+: Show the change without writing files.
+
+- A component bump resets lower components and clears prerelease and build metadata.
+- The new version must increase SemVer precedence.
+- Build metadata alone cannot increase precedence.
+- The command updates `ks.toml` and both plugin manifests.
+- Rewritten plugin manifests use LF line endings instead of CRLF.
+- `--json` reports old and new versions and files in one document.
+
+See [authoring](authoring.md#set-the-package-version).
 
 ## ks release
 
 Tag the committed version and create the hosted release.
 
-```sh
-ks release [options]
+```console
+$ ks release [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--plugin <name>` | In a marketplace, select one of its listed plugins. |
-| `--notes <text>` | Set the release notes. |
-| `--host <github\|gitlab>` | Choose the hosting service when the remote's host name does not say. |
-| `--no-push` | Create only the local annotated tag. |
-| `--dry-run` | Check the prerequisites and print the commands that would run. |
+`--plugin <name>`
+: In a marketplace, select one of its listed plugins.
+
+`--notes <text>`
+: Set the release notes.
+
+`--host <github|gitlab>`
+: Choose the hosting service when the remote's host name does not say.
+
+`--no-push`
+: Create only the local annotated tag.
+
+`--dry-run`
+: Check the prerequisites and print the commands that would run.
+
+- Uses an annotated `v<version>` tag.
+- **Plugin listed by a marketplace in the same repository.** Uses `<plugin>--v<version>`.
+- Names the upstream remote, defaulting to `origin`.
+- Checks that HEAD appears in the tracking refs from the last fetch or push.
+- Pushes the tag and creates the hosted release.
+- Accepts HTTPS, SSH and SCP-style remotes.
+
+| Host | Automatic detection | Default notes |
+| --- | --- | --- |
+| GitHub | `github.com` | Generates notes and marks SemVer prereleases. |
+| GitLab | Hostnames starting with `gitlab.` | Uses the tag as the description. |
+
+- **Other hosts.** Pass `--host github` or `--host gitlab`.
+- **Notes start with a dash.** Use `--notes=<text>`.
+- `--json` emits one result.
 
 See [authoring](authoring.md#release-the-committed-version).
 
@@ -470,48 +664,59 @@ See [authoring](authoring.md#release-the-committed-version).
 
 Register a tagged package with the registry.
 
-```sh
-ks publish [options]
+```console
+$ ks publish [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--tag <tag>` | Use this existing local tag for the package version. |
-| `--dry-run` | Print the request and contact nothing. With `--json` the request is printed as JSON. |
+`--tag <tag>`
+: Select the existing local tag for this package version.
 
-The request is built from the local tag and the package's GitHub origin. Before the command asks for or sends a token it fetches and verifies the registry's keys against the roots you pinned. It needs a configured registry.
+`--dry-run`
+: Print the request and contact nothing. With `--json` the request is printed as JSON.
+
+- Builds the request from the local tag and the package's GitHub origin.
+- Requires a configured registry. Before asking for or sending a token, verifies the registry's keys against your pinned roots.
 
 ## ks yank
 
-Mark a published version as yanked. New resolutions skip it, and a project that already locked it can still install it, with a warning. A yank that is marked as malware blocks installation instead.
+Yank a published version.
 
-```sh
-ks yank <package> <version> [--reason <text>]
+```console
+$ ks yank <package> <version> [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--reason <text>` | Say why the version is being yanked. |
+`<package>`, `<version>`
+: The published package and version to yank.
+
+`--reason <text>`
+: Say why the version is being yanked.
+
+- New resolutions skip the version. Projects that already locked it can install it with a warning.
+- A malware yank blocks installation.
 
 ## ks unyank
 
 Restore a version after an ordinary yank.
 
-```sh
-ks unyank <package> <version>
+```console
+$ ks unyank <package> <version> [options]
 ```
+
+`<package>`, `<version>`
+: The published package and version to restore.
 
 ## ks marketplace build
 
-Write a marketplace's catalogs from its `ks.toml`, preserving hand-written entry fields for plugins with the same name.
+Generate marketplace catalogs from `ks.toml`.
 
-```sh
-ks marketplace build [options]
+```console
+$ ks marketplace build [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--check` | Compare the generated files with what the build would write, without writing. Use it in CI. |
+`--check`
+: Compare the generated files with what the build would write, without writing. Use it in CI.
+
+- Preserves hand-written entry fields for plugins with the same name.
 
 See [authoring](authoring.md#build-the-marketplace-catalogs).
 
@@ -519,74 +724,71 @@ See [authoring](authoring.md#build-the-marketplace-catalogs).
 
 Update knacksack itself.
 
-```sh
-ks self update [options]
+```console
+$ ks self update [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--check` | Report whether an update is available, without downloading or installing. |
+`--check`
+: Report whether an update is available, without downloading or installing.
 
-Installs made with Cargo or Homebrew report the upgrade command of that package manager instead of replacing the binary.
+- For a Cargo or Homebrew install, prints the package manager’s upgrade command and leaves the binary in place.
 
 ## ks cache clean
 
 Delete cached package data and report the space freed.
 
-```sh
-ks cache clean [--dry-run]
+```console
+$ ks cache clean [options]
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--dry-run` | Report what would be removed and how much space it would free. Remove nothing. |
+`--dry-run`
+: Report what would be removed and how much space it would free. Remove nothing.
 
-The cache folder holds package trees, Git repositories, HTTPS marketplace manifests and registry downloads. [The environment page](environment.md#cache) gives its location. `ks` fetches what it needs again from the package sources, so the next command that needs a package is slower and needs the network. If an upstream repository has been deleted or rewritten, or a marketplace manifest has changed, the cache held the only copy of what you locked. Run `--dry-run` first when that matters.
+- Cleans recognized package trees, Git repositories, HTTPS marketplace manifests and registry downloads in the [cache folder](environment.md#cache).
+- Keeps the cache folder, its lock files and unrecognized entries. Prints a count of entries left and names them with `-v`. Skips symlinks.
+- Installed plugins keep working from the [state folder](environment.md#state) and agent folders. The clean command leaves those folders, the config folder, the manifest and lock unread and untouched.
+- A no-op sync stays offline. A command that needs missing data fetches it from the source, requiring the network and taking longer.
+- Resolves symlinks before checking the cache path. Refuses the filesystem root, your home or its ancestors, state, config, either agent folder, or paths that contain or sit inside those folders. If refused, unset `KNACKSACK_CACHE_DIR` or set it to a folder used only for the cache.
+- Skips repositories and marketplaces held by another command and staging folders an install is writing. Waits up to ten seconds for the package store, then keeps it. A warning counts what it kept.
+- A concurrent reader may fail with a Git or missing-file error as data is removed. Retry the reader to fetch the missing data, or retry the clean after the other command finishes.
+- If removal fails for an entry, for example due to permissions, removes the rest and exits 1.
 
-Installed plugins keep working. Claude Code and Codex load copies that `ks` made in the [state folder](environment.md#state) and in the agents' own folders. `ks cache clean` never reads or changes the state folder, the config folder or the agents' folders, and it does not read your manifest or lock. A `ks sync` that has nothing to change stays a no-op. A command that must change something fetches what it needs again.
+> [!WARNING]
+> The cache can hold the only copy of a locked package if its upstream repository was deleted or rewritten, or its marketplace manifest changed. Run `ks cache clean --dry-run` first.
 
-```text
+**Example**
+
+```console
 $ ks cache clean
 Freed 48.2 MiB from the cache in 214ms
 ```
 
-With `-v` a second line says what was removed and from where. The figure is the size of the files removed, not the disk blocks they used.
+The size counts file bytes, excluding filesystem block overhead. With `-v`, a second line shows what was removed and from where.
 
-What it removes is limited to the entries `ks` writes, in the shapes `ks` writes them. It keeps the cache folder itself, the lock files inside it, and anything else it finds there. It prints a note that counts what it left, and `-v` names the entries. It does not follow symbolic links.
+**Refused cache path**
 
-It refuses to run when the cache folder could hold more than cached data: the filesystem root, your home folder or a folder above it, the state folder, the config folder, the Claude Code or Codex folder, or any folder that contains or sits inside one of those. Links are resolved first. This guards against a wrong `KNACKSACK_CACHE_DIR`.
-
-```text
+```console
 $ KNACKSACK_CACHE_DIR=$HOME ks cache clean
 error: refusing to clean `/home/example` as the cache folder
   cause: it is your home folder, which holds more than knacksack data
   help: set KNACKSACK_CACHE_DIR to a folder only knacksack uses, or unset it
 ```
 
-Another `ks` can run at the same time. `ks cache clean` skips repositories and marketplaces that the other command holds, and package staging folders that an install is writing. It waits up to ten seconds for the package store, then keeps it. A warning counts what it kept. Run the clean again when that command finishes. A `ks` command that is reading a package at the moment it is removed can fail, and the message may name a Git repository or a missing file and read as if the package were broken. Run the command again and it fetches what it needs.
-
-If an entry cannot be removed, for example because of its permissions, the rest is still removed and the command exits with code 1.
-
-`--json` prints `path`, `dry_run`, `freed_bytes`, `removed` (counts of `trees`, `repositories`, `marketplaces` and `registries`), `kept_in_use`, `left_unrecognised` and `skipped_links`.
+`--json` reports `path`, `dry_run`, `freed_bytes`, `removed` (counts of `trees`, `repositories`, `marketplaces` and `registries`), `kept_in_use`, `left_unrecognised` and `skipped_links`.
 
 ## ks completions
 
 Print a completion script for a shell.
 
-```sh
-ks completions <shell>
+```console
+$ ks completions <shell> [options]
 ```
 
-`<shell>` is `bash`, `elvish`, `fish`, `powershell` or `zsh`. The script goes to stdout and nothing else is printed. One script completes both `ks` and `knacksack`, and either binary prints the same text. `--json`, `--quiet` and `--verbose` do not change it. Hidden commands are not included. A missing or unknown shell is a usage error with exit code 2.
+`<shell>`
+: One of `bash`, `elvish`, `fish`, `powershell` or `zsh`.
 
-Add the install line for your shell to its startup file. Each line runs `ks` when the shell starts.
+- Prints only the script to stdout. Both binaries produce the same script, which completes both names.
+- `--json`, `--quiet` and `--verbose` have no effect. Hidden commands are excluded.
+- A missing or unknown shell is a usage error (exit 2).
 
-| Shell | File | Line |
-| --- | --- | --- |
-| bash | `~/.bashrc` | `eval "$(ks completions bash)"` |
-| zsh | `~/.zshrc`, after `autoload -Uz compinit && compinit` | `eval "$(ks completions zsh)"` |
-| fish | `~/.config/fish/config.fish`, inside `if status is-interactive` | `ks completions fish \| source` |
-| PowerShell | the file named by `$PROFILE` | `ks completions powershell \| Out-String \| Invoke-Expression` |
-| Elvish | `~/.config/elvish/rc.elv` | `eval (ks completions elvish \| slurp)` |
-
-The bash line uses `eval` because the macOS system bash, version 3.2, cannot read `source <(...)`. In zsh, the line must come after `compinit`. Open a new shell, type `ks ` and press Tab to check it.
+See [installing shell completions](install.md#shell-completions).

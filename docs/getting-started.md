@@ -2,38 +2,39 @@
 
 # Tutorial: install a skill from a folder
 
-In this tutorial you create a small skill, install it into Claude Code and Codex with `ks`, look at what `ks` wrote, and remove it again. It takes about ten minutes and needs no account and no network. You will not publish anything.
+Install and remove a local path package in about ten minutes. You can work offline without an account or publishing.
 
-Before you start you need `ks` ([install it](install.md)), Git, and Claude Code or Codex. The output below was recorded from the real `ks` driving the real agents, with paths shortened to `~/demo`. Your timings will differ.
+You need:
 
-A skill folder used this way is a path package. It is the quickest source to learn with. A package from a Git repository or the registry goes through the same commands, as the [how-to guide](manage-packages.md) shows.
+- [`ks`](install.md)
+- Git
+- Claude Code or Codex
+
+The examples show real agent output. Paths are shortened to `~/demo` and timings vary.
 
 ## 1. Make a project
 
-`ks` stops looking for a project at the nearest Git repository root (or your home folder), so give the demo its own repository.
+Create a Git root so [project discovery](commands.md#global-options) stops there:
 
-```sh
-mkdir demo
-cd demo
-git init
+```console
+$ mkdir demo
+$ cd demo
+$ git init
 ```
 
 ## 2. Create a skill
 
-```sh
-ks new --skill hello-skill
-```
+Scaffold `hello-skill` with its manifest and skill file:
 
-```text
+```console
+$ ks new --skill hello-skill
 Created skill `hello-skill` in 2 files
   next: cd hello-skill and run ks check
 ```
 
-`ks new` made a folder `hello-skill` with two files: `ks.toml`, which describes the package, and `SKILL.md`, which holds the skill.
-
 ## 3. Write the skill
 
-Replace the contents of `hello-skill/SKILL.md` with this.
+Replace `hello-skill/SKILL.md`:
 
 ```markdown
 ---
@@ -44,7 +45,7 @@ description: Greets the user and says which project the session is in.
 Greet the user by saying hello, then name the current project folder.
 ```
 
-Replace the contents of `hello-skill/ks.toml` with this.
+Replace the package manifest at `hello-skill/ks.toml`:
 
 ```toml
 [package]
@@ -55,30 +56,24 @@ description = "Greets the user and names the current project."
 
 ## 4. Check it
 
-Run the checker from inside the skill folder.
+Validate the manifest and frontmatter from the skill folder:
 
-```sh
-cd hello-skill
-ks check
-cd ..
-```
-
-```text
+```console
+$ cd hello-skill
+$ ks check
 Checked 1 skill in 1ms
+$ cd ..
 ```
 
-`ks check` read the manifest and the skill's front matter and found nothing wrong. It exits 0, so a script can rely on it.
+Success exits 0.
 
 ## 5. Install it
 
-Back in `demo`, add the skill by its folder. Run this from `demo` and not from inside `hello-skill`: `ks add` refuses to run in a package folder.
+Install from `demo`, because `ks add` refuses package folders:
 
-```sh
-ks add hello-skill --path hello-skill
-```
-
-```text
-Installed 1 package in 2.37s
+```console
+$ ks add hello-skill --path hello-skill
+Installed 1 package in 1.06s
 warning: restart Claude Code to load the changes
 warning: the agent has yet to trust this project
   cause: ~/demo
@@ -87,38 +82,42 @@ warning: restart Codex to load the changes
 note: created ~/demo/ks.toml
 ```
 
-`ks add` created the project manifest `ks.toml`, resolved the skill, wrote the lock `ks.lock`, and installed the skill for both agents. The warnings are things only you can do. Restart each agent so it loads the skill. The trust warning means an agent has not yet been told to trust this project. Open the project in the agent and review the prompt it shows. You can skip that for this tutorial if you do not plan to open the project in an agent.
+- `ks` creates the project manifest.
+- It resolves the skill and writes the lock.
+- It installs for each available agent.
+- Restart those agents to load the skill.
+- **Agent asks whether to trust the project.** Review its trust prompt when opening the project.
 
-If only one of the agents is on your machine, `ks` installs for that one.
+<a id="6-look-at-what-ks-wrote"></a>
 
-## 6. Look at what ks wrote
+## 6. Inspect the installation
 
-```sh
-ks list
-```
+Show the installed package and its dependency tree:
 
-```text
+```console
+$ ks list
 hello-skill  untagged  path+hello-skill  claude: installed  codex: installed
-```
-
-The columns are the package, its version (`untagged` for a folder), its source, and its status in each agent.
-
-```sh
-ks tree
-```
-
-```text
+$ ks tree
 hello-skill untagged
 ```
 
-Open `ks.toml`. `ks add` wrote one entry for you.
+Read the `ks list` columns in order:
+
+| Column | Example |
+| --- | --- |
+| Package | `hello-skill` |
+| Version | `untagged` for folders |
+| Source | `path+hello-skill` |
+| Status per agent | `installed` for Claude Code and Codex |
+
+Inspect the folder dependency in the project's `ks.toml`:
 
 ```toml
 [dependencies]
 hello-skill = { path = "hello-skill" }
 ```
 
-Open `ks.lock`. It records exactly what was installed. Do not edit it.
+Inspect the exact install in `ks.lock`:
 
 ```toml
 # This file is generated by ks. Do not edit by hand.
@@ -132,59 +131,56 @@ source = "path+hello-skill"
 checksum = "sha256:cce0e5e449c8cde0e19ccf5cabb045a114b30485ddc473bd419592b29157a4ea"
 ```
 
-The checksum is a fingerprint of the skill's files. With the two files written exactly as above, yours matches this one; if you changed a file, it will not. If you commit `ks.toml` and `ks.lock`, a colleague can run `ks sync` and get the same installation. The [lock format](lock.md) describes each field.
+- Leave `ks.lock` unedited.
+- **Your two skill files match the examples.** Your checksum matches too.
+- Commit the manifest and lock so others can reproduce the install with `ks sync`.
+- See the [lock format](lock.md) for field details.
 
-`ks` also told each agent about the project. In `.claude/settings.local.json`:
+Find the Claude Code enablement in `.claude/settings.local.json`:
 
 ```json
-{"enabledPlugins": {"hello-skill@ks-p-c4bcc16e": true}}
+{"enabledPlugins": {"hello-skill@ks-p-443b98e2": true}}
 ```
 
-and in `.codex/config.toml`:
+Find the Codex enablement in `.codex/config.toml`:
 
 ```toml
-[plugins."hello-skill@ks-p-c4bcc16e"]
+[plugins."hello-skill@ks-p-443b98e2"]
 enabled = true
 ```
 
-The part after the `@` is generated from your project's location, so it will differ on your machine.
+The suffix after `@` depends on the project location.
 
 ## 7. Run sync
 
-```sh
-ks sync
+Audit the unchanged lock and installed skill:
+
+```console
+$ ks sync
+Audited 1 package in 2ms
 ```
 
-```text
-Audited 1 package in 5ms
-```
-
-Nothing had changed, so `ks sync` checked the lock against the installation without starting an agent or using the network.
+**No changes.** The audit runs offline and starts no agents.
 
 ## 8. Remove it
 
-```sh
-ks remove hello-skill
-ks list
-```
+Remove the skill and verify the package list:
 
-```text
-Removed 1 dependency in 1.57s
+```console
+$ ks remove hello-skill
+Removed 1 dependency in 798ms
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
-```
-
-```text
+$ ks list
 No packages
 ```
 
-The skill is uninstalled from both agents and `ks.toml` has an empty `[dependencies]` table.
+- The skill is gone from both agents.
+- The manifest's `[dependencies]` table is empty.
 
 ## What you can do now
 
-You made a package, installed it into two agents with one command, and read the manifest and lock that describe the installation. Next:
-
-- Install packages from Git, a marketplace or the registry: [add, update and remove packages](manage-packages.md).
-- Turn the skill into a plugin or publish it: [author a skill, plugin or marketplace](authoring.md).
-- Already use `claude plugin` or `codex plugin`: [migrate from the agents' own commands](migrate.md).
-- Test a plugin from your own marketplace checkout in both agents. [Try your changes before you publish](try-local-changes.md).
+- [Use the same commands with Git, marketplace and registry packages](manage-packages.md).
+- [Package or publish your skill](authoring.md).
+- [Migrate native installs](migrate.md).
+- [Test from a marketplace checkout](try-local-changes.md).

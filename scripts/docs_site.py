@@ -27,15 +27,17 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 DOCS = REPO / "docs"
@@ -52,37 +54,75 @@ MDBOOK_SHA256 = {
 }
 
 DIATAXIS_TYPES = ("tutorial", "how-to", "reference", "explanation", "landing")
+FINGERPRINT = re.compile(r"-[0-9a-f]{8}(?:\.min)?\.[^.]+$")
+FINGERPRINT_SUFFIXES = {
+    ".css", ".js", ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
+    ".webp", ".eot", ".otf", ".ttf", ".woff", ".woff2",
+}
+ROOT_ICON_ALIASES = ("/favicon.ico", "/apple-touch-icon.png")
+HTML_ASSET_URL = re.compile(r"""(?P<prefix>\b(?:href|src)\s*=\s*)(?P<quote>["'])(?P<url>[^"']+)(?P=quote)""")
+CSS_ASSET_URL = re.compile(
+    r"""(?P<prefix>\burl\(\s*|@import\s+)(?P<quote>["'])?"""
+    r"""(?P<url>(?(quote)(?:\\.|(?!(?P=quote))[^\\])+|[^"')\s]+))(?(quote)(?P=quote))""",
+    re.IGNORECASE,
+)
+TABLE_HTML = re.compile(r"(<table\b[^>]*>)(.*?)(</table>)", re.DOTALL)
+TABLE_CODE_HTML = re.compile(r"<pre\b[^>]*>.*?</pre>|(<code\b[^>]*>)([^<]*)(</code>)", re.DOTALL)
+TABLE_CODE_TOKEN_LIMIT = 40
+NARROW_TABLE_CODE_TOKEN_LIMIT = 28
 
 # Colour pairs (foreground token, background token, minimum ratio) checked in every theme.
 CONTRAST_PAIRS = [
     ("--fg", "--bg", 4.5),
     ("--fg-muted", "--bg", 4.5),
     ("--links", "--bg", 4.5),
+    ("--fg", "--quote-bg", 4.5),
+    ("--links", "--quote-bg", 4.5),
     ("--sidebar-fg", "--sidebar-bg", 4.5),
     ("--sidebar-active", "--sidebar-bg", 4.5),
+    ("--sidebar-active", "--selection-bg", 4.5),
     ("--inline-code-color", "--inline-code-bg", 4.5),
     ("--header-fg", "--header-bg", 4.5),
-    ("--action", "--header-bg", 4.5),
+    ("--button-fg", "--action", 4.5),
     ("--selection-fg", "--selection-bg", 4.5),
+    ("--fg", "--search-mark-bg", 4.5),
+    ("--links", "--search-mark-bg", 4.5),
+    ("--links", "--searchresults-li-bg", 4.5),
+    ("--searchbar-fg", "--searchbar-bg", 4.5),
+    ("--action", "--searchbar-bg", 3.0),
+    ("--searchbar-border-color", "--searchbar-bg", 3.0),
+    ("--searchbar-border-color", "--header-bg", 3.0),
+    ("--searchresults-header-fg", "--bg", 4.5),
+    ("--fg", "--theme-popup-bg", 4.5),
+    ("--icons", "--theme-popup-bg", 4.5),
+    ("--fg", "--theme-hover", 4.5),
+    ("--focus", "--theme-hover", 3.0),
+    ("--focus", "--theme-popup-bg", 3.0),
+    ("--theme-popup-border", "--theme-popup-bg", 3.0),
     ("--focus", "--sidebar-bg", 3.0),
     ("--focus", "--header-bg", 3.0),
+    ("--focus", "--selection-bg", 3.0),
     ("--code-fg", "--code-bg", 4.5),
-    ("--code-comment", "--code-bg", 4.5),
+    ("--code-muted", "--code-bg", 4.5),
     ("--code-keyword", "--code-bg", 4.5),
     ("--code-string", "--code-bg", 4.5),
     ("--code-number", "--code-bg", 4.5),
-    ("--blockquote-warning-color", "--quote-bg", 4.5),
-    ("--blockquote-caution-color", "--quote-bg", 4.5),
-    ("--blockquote-note-color", "--quote-bg", 4.5),
-    ("--blockquote-tip-color", "--quote-bg", 4.5),
-    ("--blockquote-important-color", "--quote-bg", 4.5),
+    ("--code-focus", "--code-bg", 3.0),
+    ("--blockquote-warning-color", "--bg", 4.5),
+    ("--blockquote-caution-color", "--bg", 4.5),
+    ("--blockquote-note-color", "--bg", 4.5),
+    ("--blockquote-tip-color", "--bg", 4.5),
+    ("--blockquote-important-color", "--bg", 4.5),
     ("--sidebar-non-existant", "--sidebar-bg", 4.5),
     ("--fg", "--table-header-bg", 4.5),
+    ("--links", "--table-header-bg", 4.5),
+    ("--fg-muted", "--table-header-bg", 4.5),
     ("--fg", "--table-alternate-bg", 4.5),
     ("--links", "--table-alternate-bg", 4.5),
     ("--fg-muted", "--table-alternate-bg", 4.5),
     ("--focus", "--bg", 3.0),
     ("--border", "--bg", 3.0),
+    ("--border", "--quote-bg", 3.0),
 ]
 THEMES = ["light", "coal"]
 
@@ -93,38 +133,139 @@ class DocsError(Exception):
 
 # ---------------------------------------------------------------- layout
 
-LAYOUT_WIDTHS = (320, 390, 820, 1440)
+LAYOUT_WIDTHS = (320, 390, 820, 1080, 1440, 1920)
 NOT_BOOK_PAGES = {"print.html", "toc.html", "404.html"}
 BROWSER_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
-LAYOUT_HARNESS = """<!DOCTYPE html>
+LAYOUT_HARNESS = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>layout</title></head><body><script>
 const widths = %(widths)s, pages = %(pages)s, out = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function checkCodeBreaks(d, w, page) {
+  const measure = d.createElement('canvas').getContext('2d');
+  const range = d.createRange();
+  for (const code of d.querySelectorAll('#main code:not(pre code)')) {
+    const walker = d.createTreeWalker(code, d.defaultView.NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      range.selectNodeContents(node);
+      if (range.getClientRects().length < 2) continue;
+      for (const boundary of node.data.matchAll(/(?:-|[\p{L}\p{N}])(?=([\p{L}\p{N}-]))/gu)) {
+        range.setStart(node, boundary.index);
+        range.setEnd(node, boundary.index + boundary[0].length + boundary[1].length);
+        const rects = [...range.getClientRects()];
+        if (rects.some(rect => rect.top !== rects[0].top)) {
+          const cell = code.closest('td, th');
+          // Test short table tokens at any cell size. An emergency break is
+          // valid only when an eligible token cannot fit on a line by itself.
+          const emergency = node.parentElement.matches('.table-code-break, .table-code-narrow-break')
+            && d.defaultView.getComputedStyle(node.parentElement).overflowWrap === 'anywhere';
+          if (!cell || emergency) {
+            const container = cell || code.closest('p, li, dt, dd, h1, h2, h3, h4, h5, h6') || d.getElementById('main');
+            const box = d.defaultView.getComputedStyle(container);
+            const style = d.defaultView.getComputedStyle(code);
+            const available = container.clientWidth - parseFloat(box.paddingLeft)
+              - parseFloat(box.paddingRight) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            measure.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+            if (measure.measureText(node.data.trim()).width > available) continue;
+          }
+          out.push({w, page, what: 'inline code breaks inside a word in ' + JSON.stringify(code.textContent)});
+          return;
+        }
+      }
+    }
+  }
+}
+
+function checkTableWidths(d, w, page) {
+  d.querySelectorAll('#main .table-wrapper').forEach((el, i) => {
+    if (el.scrollWidth > el.clientWidth + 1) out.push({w, page, what: 'table ' + (i + 1), scroll: el.scrollWidth, client: el.clientWidth});
+  });
+}
+
 async function run() {
   for (const w of widths) {
     for (const page of pages) {
       const f = document.createElement('iframe');
       f.style.cssText = 'position:fixed;left:0;top:0;border:0;visibility:hidden;height:800px;width:' + w + 'px';
+      const testTheme = w === 320 && page === 'docs/index.html';
       f.src = '/' + page;
+      const loaded = new Promise((r) => { f.onload = r; });
       document.body.appendChild(f);
-      await new Promise((r) => { f.onload = r; });
+      await loaded;
+      if (testTheme) {
+        // Seed storage in the frame that will read it on the next navigation.
+        f.contentWindow.localStorage.setItem('mdbook-theme', 'navy');
+        await new Promise((r) => {
+          f.onload = r;
+          f.contentWindow.location.reload();
+        });
+      }
       await sleep(300);
       const d = f.contentDocument;
-      d.querySelectorAll('#main .table-wrapper').forEach((el, i) => {
-        if (el.scrollWidth > el.clientWidth + 1) out.push({w, page, what: 'table ' + (i + 1), scroll: el.scrollWidth, client: el.clientWidth});
-      });
+      checkTableWidths(d, w, page);
       const root = d.documentElement;
+      if (testTheme) {
+        const autoTheme = f.contentWindow.matchMedia('(prefers-color-scheme: dark)').matches ? 'coal' : 'light';
+        const themeStorage = f.contentWindow.localStorage;
+        if (themeStorage.getItem('mdbook-theme') !== null || !root.classList.contains(autoTheme) || root.classList.contains('navy')) {
+          out.push({w, page, what: 'saved navy theme did not fall back to Auto'});
+        }
+        themeStorage.removeItem('mdbook-theme');
+      }
+      if ([390, 820, 1080, 1440].includes(w)) checkCodeBreaks(d, w, page);
       if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
       const header = d.querySelector('.site-header');
       const sidebar = d.getElementById('mdbook-sidebar-toggle-anchor');
+      if (page === 'docs/commands.html' && [1080, 1440, 1920].includes(w)) {
+        const showSidebar = w !== 1080;
+        if (sidebar.checked !== showSidebar) sidebar.click();
+        await sleep(350);
+        const prose = d.querySelector('.article-body > p')?.getBoundingClientRect();
+        const code = d.querySelector('.article-body .code-frame pre')?.getBoundingClientRect();
+        const rail = d.querySelector('.page-contents')?.getBoundingClientRect();
+        if (!prose || !code || Math.abs(prose.right - code.right) > 2) {
+          out.push({w, page, what: 'prose and code right edges differ by more than 2px'});
+        }
+        if (!code || !rail || rail.left < code.right || rail.left - code.right > 28) {
+          out.push({w, page, what: 'desktop contents rail is not beside the reading column'});
+        }
+      }
+      const brand = header?.querySelector('.site-brand');
+      if (brand && brand.scrollWidth > brand.clientWidth + 1) {
+        out.push({w, page, what: 'wordmark', scroll: brand.scrollWidth, client: brand.clientWidth});
+      }
+      if (brand && testTheme) {
+        // Exercise a wider fallback even on hosts where the bundled font fits.
+        brand.style.fontFamily = 'monospace';
+        brand.style.fontSize = '2rem';
+        if (brand.scrollWidth > brand.clientWidth + 1) {
+          out.push({w, page, what: 'wordmark with a wider fallback font',
+            scroll: brand.scrollWidth, client: brand.clientWidth});
+        }
+        brand.style.removeProperty('font-family');
+        brand.style.removeProperty('font-size');
+      }
       if (header && sidebar) {
         const initiallyVisible = sidebar.checked;
         for (const visible of [!initiallyVisible, initiallyVisible]) {
           if (sidebar.checked !== visible) sidebar.click();
           const top = header.getBoundingClientRect().top;
           if (top !== 0) out.push({w, page, top, what: 'header with sidebar ' + (visible ? 'visible' : 'hidden')});
+          if (w === 1080 && visible) {
+            await sleep(350);
+            checkTableWidths(d, w, page + ' with the sidebar open');
+            checkCodeBreaks(d, w, page + ' with the sidebar open');
+          }
+        }
+      }
+      if (w === 1440 && page === 'docs/commands.html') {
+        f.contentWindow.location.hash = 'ks-completions';
+        await sleep(300);
+        const headerBottom = header?.getBoundingClientRect().bottom ?? 0;
+        const rail = d.querySelector('.page-contents')?.getBoundingClientRect();
+        if (!rail || rail.top < headerBottom || rail.bottom > f.clientHeight || rail.height === 0) {
+          out.push({w, page, what: 'contents rail does not fit below the header at ks completions'});
         }
       }
       f.remove();
@@ -157,17 +298,15 @@ def find_browser(env=None):
 def css_table_problems(css):
     """Static guard for the table rules, for runs where no browser is available."""
     problems = []
-    rule = re.search(r"\.content table code\s*\{([^}]*)\}", css)
-    if not rule:
-        return ["knack.css: no rule for `.content table code`, so inline code in table cells cannot wrap"]
-    body = rule.group(1)
-    if not re.search(r"white-space:\s*normal", body):
-        problems.append("knack.css: `.content table code` must set `white-space: normal`")
-    if not re.search(r"overflow-wrap:\s*(anywhere|break-word)", body):
-        problems.append("knack.css: `.content table code` must set `overflow-wrap: break-word` or `anywhere`")
-    phone = re.search(r"@media \(max-width: 600px\)\s*\{(.*)", css, re.S)
-    if not phone or not re.search(r"\.content tr\s*,?[^{]*\{[^}]*", phone.group(1)) or "display: block" not in phone.group(1):
-        problems.append("knack.css: the phone rules must stack table rows with `display: block`")
+    table_code = re.search(r"#main table code:not\(pre code\)[^{]*\{([^}]*)\}", css)
+    if not table_code or not re.search(r"white-space:\s*nowrap\b", table_code[1]):
+        problems.append("knack.css: table code must set `white-space: nowrap` to keep short tokens together")
+    long_token = re.search(r"#main table \.table-code-break[^\{]*\{([^}]*)\}", css)
+    if not long_token or not re.search(r"overflow-wrap:\s*anywhere\b", long_token[1]):
+        problems.append("knack.css: marked long table tokens must set `overflow-wrap: anywhere`")
+    narrow = re.search(r"@container table-frame \(max-width: 600px\)\s*\{(.*)", css, re.DOTALL)
+    if not narrow or not re.search(r"\.content tr\s*,?[^{]*\{[^}]*", narrow[1]) or "display: block" not in narrow[1]:
+        problems.append("knack.css: the narrow table rules must stack table rows with `display: block`")
     return problems
 
 
@@ -191,7 +330,171 @@ def _run_browser(browser, url, profile):
     return result.stdout
 
 
-def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_browser):
+def _check_browser_controls(browser, url, profile):
+    """Exercise real pointer and keyboard input through Chrome's DevTools pipe."""
+    # Chrome uses descriptors 3 and 4 for null-delimited JSON. Map both to
+    # the child end of a full-duplex socket before replacing the helper with Chrome.
+    launch = """import os, sys
+fd = int(sys.argv[1])
+os.dup2(fd, 3)
+os.dup2(fd, 4)
+if fd not in (3, 4):
+    os.close(fd)
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
+    parent, child = socket.socketpair()
+    with parent, child, subprocess.Popen(
+        [
+            sys.executable, "-I", "-c", launch, str(child.fileno()), browser,
+            "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
+            f"--user-data-dir={profile}", "--remote-debugging-pipe",
+        ],
+        pass_fds=(child.fileno(),),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        child.close()
+        parent.settimeout(15)
+        pending = b""
+        request_id = 0
+        session = None
+
+        def call(method, **params):
+            nonlocal pending, request_id
+            request_id += 1
+            request = {"id": request_id, "method": method, "params": params}
+            if session:
+                request["sessionId"] = session
+            parent.sendall(json.dumps(request).encode() + b"\0")
+            while True:
+                while b"\0" not in pending:
+                    chunk = parent.recv(65536)
+                    if not chunk:
+                        raise DocsError(f"the browser closed its DevTools pipe during {method}")
+                    pending += chunk
+                message, pending = pending.split(b"\0", 1)
+                response = json.loads(message)
+                if response.get("id") == request_id:
+                    if "error" in response:
+                        raise DocsError(f"{method}: {response['error']['message']}")
+                    return response["result"]
+
+        def evaluate(expression):
+            result = call("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
+            if "exceptionDetails" in result:
+                raise DocsError(f"browser controls: {result['result'].get('description', expression)}")
+            return result["result"].get("value")
+
+        def click(selector, hold=0):
+            x, y = evaluate(f"""(() => {{
+                const button = document.querySelector({json.dumps(selector)});
+                const r = button.getBoundingClientRect();
+                return [r.x + r.width / 2, r.y + r.height / 2];
+            }})()""")
+            call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+            if hold:
+                time.sleep(hold)
+            call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+
+        try:
+            target = call("Target.createTarget", url="about:blank")
+            session = call("Target.attachToTarget", targetId=target["targetId"], flatten=True)["sessionId"]
+            call("Emulation.setDeviceMetricsOverride", width=390, height=800, deviceScaleFactor=1, mobile=False)
+            call("Page.navigate", url=url)
+            deadline = time.monotonic() + 10
+            while not evaluate("Boolean(document.querySelector('.copy-code') && document.readyState === 'complete')"):
+                if time.monotonic() >= deadline:
+                    raise DocsError("the book page did not load for the browser controls check")
+                time.sleep(0.05)
+            return _check_book_controls(call, evaluate, click)
+        except OSError as error:
+            raise DocsError(f"browser controls: {error}") from error
+        finally:
+            # Close the pipe so Chrome can stop without a shutdown command.
+            parent.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def _check_book_controls(call, evaluate, click):
+    toggle = "#mdbook-theme-toggle"
+    state = """(() => {
+        const toggle = document.querySelector('#mdbook-theme-toggle');
+        const menu = document.querySelector('#mdbook-theme-list');
+        return [toggle.getAttribute('aria-expanded') === 'true',
+            getComputedStyle(menu).display !== 'none', document.activeElement === toggle];
+    })()"""
+    problems = []
+
+    def expect_open(expected, failure):
+        if evaluate(state)[:2] != [expected, expected]:
+            problems.append(failure)
+
+    def open_menu():
+        if not evaluate(state)[0]:
+            click(toggle)
+        expect_open(True, "theme menu does not open")
+
+    def press(key, virtual_key, modifiers=0):
+        for event_type in ("keyDown", "keyUp"):
+            call(
+                "Input.dispatchKeyEvent", type=event_type, key=key, code=key,
+                windowsVirtualKeyCode=virtual_key, modifiers=modifiers,
+            )
+
+    open_menu()
+    click(toggle)
+    expect_open(False, "theme menu stays open after a second toggle click")
+    open_menu()
+    evaluate("""document.querySelector('#mdbook-theme-toggle').addEventListener('pointerdown', event => {
+        event.preventDefault();
+        document.activeElement.blur();
+    }, {once: true})""")
+    click(toggle, hold=0.05)
+    expect_open(False, "theme menu stays open when a toggle press blurs without focusing the button")
+    open_menu()
+    click("main h1")
+    expect_open(False, "theme menu stays open after an outside click")
+    open_menu()
+    press("Tab", 9, modifiers=8)
+    if evaluate(state) != [True, True, True]:
+        problems.append("Shift+Tab does not move focus from the open theme menu to the toggle")
+    press("Tab", 9)
+    if evaluate(state) != [False, False, False]:
+        problems.append("the theme menu stays open when Tab moves focus beyond the toggle")
+    open_menu()
+    press("Escape", 27)
+    if evaluate(state) != [False, False, True]:
+        problems.append("Escape does not close the theme menu and return focus")
+
+    button = ".copy-code"
+    status = "document.querySelector('.copy-status').textContent"
+    evaluate("""(() => {
+        // Control when the write resolves without touching the system clipboard.
+        Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: () => new Promise(resolve => { window.finishCopy = resolve; })}
+        });
+        document.querySelector('.copy-code').scrollIntoView({block: 'center'});
+    })()""")
+    click(button)
+    evaluate("window.finishCopy()")
+    if evaluate(status) != "Copied":
+        problems.append("copy does not display confirmation")
+    click(button)
+    if evaluate(status) != "":
+        problems.append("a second copy does not clear the previous confirmation")
+    evaluate("window.finishCopy()")
+    if evaluate(status) != "Copied":
+        problems.append("a second copy does not display confirmation")
+    if evaluate(f"new Promise(resolve => setTimeout(() => resolve({status}), 2300))"):
+        problems.append("copy confirmation stays visible")
+
+    return problems
+
+
+def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_browser, check_controls=None):
     """Check every page's layout at each width in a headless browser."""
     root = Path(build_dir)
     pages = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.html") if p.name not in NOT_BOOK_PAGES)
@@ -218,8 +521,14 @@ def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_b
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
         with tempfile.TemporaryDirectory() as profile:
-            dom = run_browser(browser, f"http://127.0.0.1:{server.server_address[1]}/__layout.html", profile)
+            dom = run_browser(browser, f"{origin}/__layout.html", profile)
+        problems = []
+        if check_controls is not None:
+            with tempfile.TemporaryDirectory() as profile:
+                failures = check_controls(browser, f"{origin}/docs/commands.html", profile)
+            problems.extend(f"docs/commands.html at 390px: {failure}" for failure in failures)
     finally:
         server.shutdown()
         server.server_close()
@@ -227,15 +536,14 @@ def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_b
     if not match:
         raise DocsError("the browser layout check produced no result")
     found = json.loads(html.unescape(match.group(1)))
-    return [
-        f"{item['page']} at {item['w']}px: {item['what']} "
-        + (
-            f"starts at {item['top']}px instead of 0px"
-            if "top" in item
-            else f"scrolls sideways ({item['scroll']}px of content in {item['client']}px)"
-        )
-        for item in found
-    ]
+    for item in found:
+        message = f"{item['page']} at {item['w']}px: {item['what']}"
+        if "top" in item:
+            message += f" starts at {item['top']}px instead of 0px"
+        elif "scroll" in item:
+            message += f" scrolls sideways ({item['scroll']}px of content in {item['client']}px)"
+        problems.append(message)
+    return problems
 
 
 # ---------------------------------------------------------------- staging
@@ -455,8 +763,10 @@ class _Page(html.parser.HTMLParser):
         a = dict(attrs)
         if "id" in a:
             self.ids.add(a["id"])
-        if tag in ("script", "iframe") and a.get("src"):
+        if a.get("src"):
             self.assets.append(a["src"])
+        if tag not in ("a", "base") and a.get("href"):
+            self.assets.append(a["href"])
         if tag == "base":
             self.base = a.get("href")
         if tag == "html":
@@ -469,10 +779,6 @@ class _Page(html.parser.HTMLParser):
         elif tag == "img":
             if a.get("alt") is None:
                 self.images_without_alt += 1
-            if a.get("src"):
-                self.assets.append(a["src"])
-        elif tag == "link" and a.get("href"):
-            self.assets.append(a["href"])
         elif re.fullmatch(r"h[1-6]", tag):
             self.headings.append((int(tag[1]), self._main_depth > 0))
         elif tag == "a":
@@ -494,8 +800,19 @@ class _Page(html.parser.HTMLParser):
             self.title += data
 
 
+def needs_fingerprint(base, reference):
+    url = urlsplit(urljoin(base, reference))
+    path = Path(unquote(url.path))
+    return (
+        not (url.scheme or url.netloc)
+        and path.suffix.lower() in FINGERPRINT_SUFFIXES
+        and path.as_posix() not in ROOT_ICON_ALIASES
+        and not FINGERPRINT.search(path.name)
+    )
+
+
 def html_problems(build_dir):
-    """Structural accessibility and link problems in a built site."""
+    """Structural accessibility, link and asset fingerprint problems in a built site."""
     build_dir = Path(build_dir).resolve()
     problems = []
     if any(build_dir.rglob("CNAME")):
@@ -506,6 +823,10 @@ def html_problems(build_dir):
         parser.feed(path.read_text(encoding="utf-8"))
         pages[path.relative_to(build_dir).as_posix()] = parser
     for rel, page in pages.items():
+        for kind, references in (("asset", page.assets), ("link", page.links)):
+            for reference in references:
+                if needs_fingerprint(page.base or "/" + rel, reference):
+                    problems.append(f"{rel}: {kind} {reference} needs a fingerprint")
         if rel == "docs/toc.html":
             continue
         if not page.lang:
@@ -554,6 +875,12 @@ def html_problems(build_dir):
                 fragment = unquote(url.fragment)
                 if kind == "link" and fragment and target_rel in pages and fragment not in pages[target_rel].ids:
                     problems.append(f"{rel}: link {reference} points at a missing anchor #{fragment}")
+    for path in sorted(build_dir.rglob("*.css")):
+        rel = path.relative_to(build_dir).as_posix()
+        for match in CSS_ASSET_URL.finditer(path.read_text(encoding="utf-8")):
+            reference = match["url"]
+            if needs_fingerprint("/" + rel, reference):
+                problems.append(f"{rel}: asset {reference} needs a fingerprint")
     return problems
 
 
@@ -725,7 +1052,7 @@ def cmd_stage():
 def _check_layout():
     browser = find_browser()
     if browser:
-        return _report("layout", layout_problems(BUILD, browser))
+        return _report("layout", layout_problems(BUILD, browser, check_controls=_check_browser_controls))
     if os.environ.get("DOCS_REQUIRE_BROWSER"):
         print("layout: no Chrome or Chromium found (set CHROME)", file=sys.stderr)
         return False
@@ -773,6 +1100,104 @@ def clean_environment(env):
     return {k: v for k, v in env.items() if not k.upper().startswith("MDBOOK_")}
 
 
+def bundle_site_assets(source, build_dir):
+    """Publish shared assets under names that include their final content hashes."""
+    files = {
+        "/assets/" + path.relative_to(source).as_posix(): path
+        for path in source.rglob("*")
+        if path.is_file()
+    }
+    published = {}
+    visiting = set()
+
+    def rewrite(pattern, text, base):
+        def replace(match):
+            url = urlsplit(urljoin(base, match["url"]))
+            path = unquote(url.path)
+            if url.scheme or url.netloc or path not in files:
+                return match[0]
+            target = url._replace(path=publish(path)).geturl()
+            quote = match["quote"] or ""
+            return match["prefix"] + quote + target + quote
+
+        return pattern.sub(replace, text)
+
+    def publish(path):
+        if path not in published:
+            if path in visiting:
+                raise DocsError(f"circular stylesheet reference to {path}")
+            visiting.add(path)
+            file = files[path]
+            if file.suffix == ".css":
+                data = rewrite(CSS_ASSET_URL, file.read_text(encoding="utf-8"), path).encode()
+            else:
+                data = file.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()[:8]
+            target = Path(path).with_name(f"{file.stem}-{digest}{file.suffix}").as_posix()
+            output = build_dir / target.lstrip("/")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(data)
+            published[path] = target
+            visiting.remove(path)
+        return published[path]
+
+    for page in build_dir.rglob("*.html"):
+        base = "/" + page.relative_to(build_dir).as_posix()
+        before = page.read_text(encoding="utf-8")
+        after = rewrite(HTML_ASSET_URL, before, base)
+        if before != after:
+            page.write_text(after, encoding="utf-8")
+    for path, file in files.items():
+        if file.suffix == ".txt":
+            output = build_dir / path.lstrip("/")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, output)
+    for name in ROOT_ICON_ALIASES:
+        name = name.lstrip("/")
+        shutil.copyfile(source / name, build_dir / name)
+
+
+def write_cache_headers(build_dir):
+    # Cloudflare joins matching assignments unless the more specific rule detaches first.
+    rules = ["/*\n  Cache-Control: no-cache\n"]
+    for path in sorted(build_dir.rglob("*")):
+        if path.is_file() and FINGERPRINT.search(path.name):
+            url = "/" + path.relative_to(build_dir).as_posix()
+            rules.append(f"{url}\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n")
+    if len(rules) > 100:
+        raise DocsError("the generated _headers exceeds Cloudflare's 100-rule limit")
+    (build_dir / "_headers").write_text("\n".join(rules), encoding="utf-8")
+
+
+def mark_table_code(text):
+    """Give table code break points between words and inside exceptionally long tokens."""
+    def token_markup(token, preserve_short):
+        length = len(html.unescape(token))
+        if length > TABLE_CODE_TOKEN_LIMIT:
+            return f'<span class="table-code-break">{token}</span>'
+        if length > NARROW_TABLE_CODE_TOKEN_LIMIT:
+            return f'<span class="table-code-narrow-break">{token}</span>'
+        if preserve_short:
+            return f'<span class="table-code-token">{token}</span>'
+        return token
+
+    def mark_code(match):
+        opening, code, closing = match.groups()
+        if opening is None:
+            return match[0]  # An entire preformatted block.
+        multiple_words = len(code.split()) > 1
+        marked = re.sub(r"\S+", lambda token: token_markup(token[0], multiple_words), code)
+        if multiple_words:
+            marked = f'<span class="table-code-words">{marked}</span>'
+        return opening + marked + closing
+
+    def mark_table(match):
+        opening, body, closing = match.groups()
+        return opening + TABLE_CODE_HTML.sub(mark_code, body) + closing
+
+    return TABLE_HTML.sub(mark_table, text)
+
+
 def cmd_build():
     if not cmd_stage():
         return False
@@ -783,9 +1208,15 @@ def cmd_build():
     result = subprocess.run([str(mdbook), "build", str(SITE)], env=env, check=False)
     if result.returncode != 0:
         return False
-    shutil.copytree(SITE / "assets", BUILD / "assets")
+    for page in (BUILD / "docs").rglob("*.html"):
+        original = page.read_text(encoding="utf-8")
+        marked = mark_table_code(original)
+        if marked != original:
+            page.write_text(marked, encoding="utf-8")
     for name in ("index.html", "404.html", "_redirects"):
         shutil.copyfile(SITE / name, BUILD / name)
+    bundle_site_assets(SITE / "assets", BUILD)
+    write_cache_headers(BUILD)
     return cmd_check()
 
 

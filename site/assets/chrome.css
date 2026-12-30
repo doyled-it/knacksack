@@ -37,7 +37,16 @@
 }
 
 .site-links .site-brand {
+    gap: 0.3em;
     font-size: 2rem;
     font-weight: 800;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.01em;
+}
+
+.site-links .site-brand:hover {
+    text-decoration-color: var(--accent);
+}
+
+.site-brand img {
+    flex: none;
 }
