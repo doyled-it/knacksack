@@ -126,6 +126,11 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-28, #26 dogfood (root): Michael's Mac runs ks from main 249bfe4 (PRs 151 and 154). nonfiction-superpowers' session hook runs under Seatbelt on both agents with valid output; ks doctor -g finds no problems. Waiting on Michael's use and the U gate.
 - 2026-12-28, proofs (root): five older transcripts regenerated with real agents under a scratch HOME (PR 153); powers.md re-recorded outside Codex's own sandbox.
 
+- 2026-12-29, #18 review wording (root): the review said "Nothing enforces this yet." under changed powers while the same screen said "ks holds it to this on this computer." PR 158: only the sandbox status line speaks about enforcement; where nothing applies limits it says "Nothing enforces this on this computer."; registry ks info for an uninstalled package says "This is the publisher's claim." The old sentence is dropped from --json too, since nothing has been released. docs/proof/powers.md still shows the old line until it is re-recorded (needs a person's approval: real agents).
+- 2026-12-29, staging prep (root, under the staging go): created the empty public repos doyled-it/knacksack-registry-mirror and -sample, set REGISTRY_URL and REGISTRY_AUDIENCE, protected mirror main; local registry smoke passed with worker-build 0.8.7 and wrangler 4.177.0 installed under docs/superpowers/registry-live/tools.
+
+- 2026-12-29, root: trust review gap found during the PR 164 review. Claude Code runs inline `!` lines and ```! blocks in skill and command bodies when it loads them. ks discovers only frontmatter hooks, so the trust review never shows these body commands and the sandbox never wraps them. `knacksack-index::code::gaps::markdown_shell` (PR 128) already counts them, but nothing in the CLI calls the gap reports. A root `plugin.json` is also not read for parts. PR 164 documents both limits; wiring the gap reports into the review is a decision for Michael.
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -173,6 +178,24 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-28, #26: update ks on his Mac from main and finish moving superpowers on Codex (hooks and MCP servers then run under ks exec).
 - 2026-12-28: approved regenerating the five older proof transcripts with real Claude Code and Codex under a scratch HOME.
 - 2026-12-28, #18 here-documents (Michael): on macOS the sandbox allows read and write only for bash 3.2 here-document files /private/tmp/sh-thd-<digits>; nothing else in /tmp. zsh gets TMPPREFIX under the part's own temp folder. Documented as a gap.
+- 2026-12-29: fix the accepted nits from #9, #77 and #86 before 0.1.0, as part of the release issue.
+- 2026-12-29: approved re-recording docs/proof/powers.md with real Claude Code and Codex under a scratch HOME after PR 158.
+- 2026-12-29, site (v1-release): approved the site design in docs/superpowers/staging-steps/site-design.html: hand-built landing page at / with a real terminal replay of ks add superpowers, mdBook docs moved to /docs/ with a nested sidebar, an On this page rail, accessible toggles, narrower text and a shared header; stay on mdBook; Atkinson Hyperlegible Next and Mono; Lock blue as the only action colour.
+- 2026-12-29: approved capturing ks add superpowers with real Claude Code and Codex under a scratch HOME for the landing page animation.
+- 2026-12-29: Michael rejected the restructured docs' prose as too long and asked for a redesign (uv-style command pages, callouts, brand, diagrams, highlighted code, copy page for agents). Root ran three sourced research passes and showed a proposal page (docs/superpowers/staging-steps/site-redesign.html).
+- 2026-12-29: Michael chose the Waxed Canvas palette (olive, saddle leather, brass, teal success), the Buckled Pack logo, and the plan: merge PR 161 as the base, then five PRs (Brand, Commands, Agents, Diagrams, Landing), each with a review and his preview before merge.
+- 2026-12-29: Michael on docs prose: stricter rules (paragraphs at most 2 sentences and 30 words, sentences at most 20 words, reference pages bullets and tables only), rewrite in small chunks with a review per page; diagrams plus a skills, plugins and marketplaces explainer; JSON with 2-space indents. PR 162: merge when review and CI pass.
+
+- 2026-12-29: Michael on the skill body shell gap: show these commands in the trust review, ks info, ks why and ks check as an advisory note before 0.1.0 (issue body-shell-notes). No approval or lock change.
+- 2026-12-30: Michael previewed the rewritten first 10 pages and the diagrams on the new brand and chose to merge both (PRs 163 and 164); the reference page rewrite continues in the same style.
+- 2026-12-30: Michael asked how to split skills, plugins and marketplaces (superpowers as the model) and chose to add a short 'How to split your work' section to the Skills, plugins and marketplaces page: skill = one job, plugin = what installs together, marketplace = one catalog per team, a split table, two shapes to avoid, and plugin dependencies.
+- 2026-12-30: Michael on the package diagram: focus it on the logical separation (marketplace lists plugins, a plugin holds a sequence of skills, dependencies) rather than config file names.
+- 2026-12-30: Michael on the doyled-it-skills audit: fix in themed PRs (scaffolding, chains, skill-craft split rules and ks steps, small fixes), and also pin all outside plugins with rev, drop the nonfiction SessionStart hook and its superpowers dependency, retire workspace-skills (list the seven Anthropic plugins in agentic-dev-setup), and tidy the open PRs (close #12, split #39, rebase #20 and #21). Each doyled-it-skills and agentic-dev-setup PR merges only with his OK.
+- 2026-12-30: Michael previewed PR 166 (reference pages rewrite) and approved it ("so much better"); merge when green.
+- 2026-12-30: Michael chose the noreply address doyled-it@users.noreply.github.com for all doyled-it commits; the skills repo AGENTS.md rule changes to match. Root added a global git includeIf so doyled-it GitHub repos use it automatically (backup ~/.gitconfig.bak-*). Past history is not rewritten.
+- 2026-12-30: printable-parts print guard reads stay limited to the project folder.
+- 2026-12-30: Michael approved PR 168 (split guidance and diagram) to merge when green.
+- 2026-12-30: Michael approved the doyled-it-skills merge sequence: #46, #45, #47, #20, then #44 with agentic-dev-setup #18 once #18 passes review, then #48.
 
 ## Waiting for Michael's go (outward steps)
 

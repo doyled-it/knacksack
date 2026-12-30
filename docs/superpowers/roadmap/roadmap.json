@@ -1,7 +1,7 @@
 {
   "title": "knacksack v1",
-  "version": "Version 11",
-  "date": "2026-12-29",
+  "version": "Version 13",
+  "date": "2026-12-30",
   "agreed": true,
   "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
   "rule": "We work only from this roadmap. Any change needs Michael's approval, or a genuinely good reason stated in the next update. Nothing that depends on approach C starts before the agent proof reports. The registry may slip to v1.1 behind a fixed index format.",
@@ -1291,7 +1291,8 @@
         "small-commands",
         "rehearsal-fixes",
         "prompt-redesign",
-        "registry-live"
+        "registry-live",
+        "body-shell-notes"
       ],
       "gates": [
         {
@@ -1395,6 +1396,38 @@
       "estimate_days": 8,
       "ref": "doyled-it/knacksack#123",
       "url": "https://github.com/doyled-it/knacksack/issues/123"
+    },
+    {
+      "id": "body-shell-notes",
+      "title": "Show shell commands in skill and command text",
+      "detail": "Claude Code runs inline ! lines and ```! blocks in skill and command bodies when it loads them. ks reviews only frontmatter hooks, so these never appear in the trust review and are not sandboxed. Wire the existing code::gaps::markdown_shell report into the trust review, ks info --local, ks why and ks check as an advisory note per file with a count, saying ks does not review or sandbox them. No approval digest, lock or registry change.",
+      "epic": "trust",
+      "status": "done",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-29"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/165"
+        },
+        {
+          "gate": "S",
+          "passed": true
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/165"
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 2
     }
   ],
   "timeline": [
@@ -1837,6 +1870,24 @@
           "text": "Five older proof transcripts were regenerated with real agents under a scratch HOME (PR 153). PR 152 fixed a clippy failure from the new stable Rust that blocked every PR."
         }
       ]
+    },
+    {
+      "date": "2026-12-29",
+      "author": "root",
+      "title": "Trust review gap found; fix added before 0.1.0",
+      "text": "The PR 164 review found that Claude Code runs shell commands written in skill and command text at load, and ks never shows them in the trust review. Michael chose to show them as an advisory note before 0.1.0. New issue body-shell-notes; the 0.1.0 release now depends on it."
+    },
+    {
+      "date": "2026-12-30",
+      "title": "Markdown shell commands now shown in review",
+      "text": "PR 165 merged after three review rounds: sync, add, info, why and check report Claude Code skill shell lines, including with --trust. Root inspected the real ks check and sync --dry-run output from main in a scratch home (docs/superpowers/proofs/body-shell-notes-screens.txt), passing S. v1-release no longer waits on it.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-30",
+      "title": "Docs rewrite: reference, how-it-works and split guidance",
+      "text": "PRs 166 and 168 merged after Michael's preview; PR 167 merges on green. Groups 3 (formats) and 5 (registry) remain.",
+      "author": "root"
     }
   ],
   "agreed_by": "Michael Doyle",
