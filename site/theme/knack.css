@@ -12,7 +12,11 @@ body {
 }
 
 :root {
-    --content-max-width: 760px;
+    --contents-rail-width: 19rem;
+    --contents-gap: 2.4rem;
+    --content-radius: 4px;
+    --popover-radius: 6px;
+    --popover-shadow: 0 8px 24px #0002;
 }
 
 .content main {
@@ -44,11 +48,6 @@ body {
     font-size: 1.9rem;
 }
 
-.content p,
-.content li {
-    max-width: 53ch;
-}
-
 .content a {
     text-decoration: underline;
     text-underline-offset: 0.15em;
@@ -56,6 +55,10 @@ body {
 
 .content a:hover {
     text-decoration-thickness: 2px;
+}
+
+.content mark {
+    color: inherit;
 }
 
 /* Visible keyboard focus everywhere. */
@@ -90,16 +93,47 @@ body {
 }
 
 /* Code */
-code,
 pre {
-    font: 0.9em var(--font-mono);
+    font: inherit;
 }
 
 .content :not(pre) > code {
     background: var(--inline-code-bg);
     color: var(--inline-code-color);
-    padding: 0.1em 0.35em;
-    border-radius: 4px;
+    padding: 0.1em 0.3em;
+    border-radius: var(--content-radius);
+}
+
+.content a:is(:link, :visited) > code {
+    display: inline-block;
+    max-inline-size: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    color: inherit;
+    box-shadow: 0 1px currentColor;
+    text-decoration: none;
+}
+
+#main code:not(pre code, table code),
+#main :is(.prose-code-part, .prose-code-word) {
+    display: inline-block;
+    box-sizing: border-box;
+    inline-size: max-content;
+    max-inline-size: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#main code.prose-code-path:not(pre code) {
+    display: inline;
+    white-space: normal;
+    overflow-wrap: normal;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+}
+
+#main .prose-code-part {
+    max-inline-size: calc(100% - 0.6em);
 }
 
 .content :not(pre) > code span {
@@ -109,14 +143,16 @@ pre {
 pre {
     margin-block: 1rem;
     border: 1px solid var(--table-border-color);
-    border-radius: 6px;
+    border-radius: var(--content-radius);
     background: var(--code-bg);
 }
 
-pre > code,
-pre > .hljs {
+.content pre > code {
     background: var(--code-bg);
     color: var(--code-fg);
+    padding: 0.75rem 1rem;
+    line-height: 1.5;
+    border-radius: inherit;
 }
 
 /* One colour for every highlighted span, then the few we colour on purpose.
@@ -127,14 +163,20 @@ pre code.hljs span {
 
 pre code.hljs .hljs-comment,
 pre code.hljs .hljs-quote {
-    color: var(--code-comment);
-    font-style: italic;
+    color: var(--code-muted);
+    font-style: normal;
+}
+
+pre code.hljs :is(.console-prompt, .console-output) {
+    color: var(--code-muted);
+    user-select: none;
 }
 
 pre code.hljs .hljs-keyword,
 pre code.hljs .hljs-selector-tag,
 pre code.hljs .hljs-built_in,
-pre code.hljs .hljs-section {
+pre code.hljs .hljs-section,
+pre code.hljs .shell-command {
     color: var(--code-keyword);
 }
 
@@ -148,12 +190,14 @@ pre code.hljs .hljs-name {
 pre code.hljs .hljs-number,
 pre code.hljs .hljs-literal,
 pre code.hljs .hljs-symbol,
-pre code.hljs .hljs-bullet {
+pre code.hljs .hljs-bullet,
+pre code.hljs .shell-flag {
     color: var(--code-number);
 }
 
 /* Keep wide tables inside the article and stack rows on phones. */
 .table-wrapper {
+    container: table-frame / inline-size;
     max-width: 100%;
     overflow-x: auto;
 }
@@ -173,13 +217,25 @@ th {
     text-align: start;
 }
 
-/* Code in a cell wraps at its spaces, so a long command no longer widens the table.
-   break-word splits a single token only when it cannot fit; "anywhere" would let the
-   table shrink a short name such as "version" to a few letters. The last (prose) column
-   keeps a readable minimum width. */
-.content table code {
+/* Auto table layout reserves the width of each ordinary token. */
+#main table code:not(pre code) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+}
+
+#main table .table-code-words {
+    white-space: pre-wrap;
+}
+
+#main table :is(.table-code-token, .table-code-narrow-break) {
+    white-space: nowrap;
+}
+
+#main table .table-code-break {
+    display: inline-block;
+    max-inline-size: 100%;
     white-space: normal;
-    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
 }
 
 td:last-child,
@@ -187,16 +243,33 @@ th:last-child {
     min-width: 20ch;
 }
 
+/* Leave room for the code in the first two columns of a wider table. */
+:is(td, th):nth-child(n+3):last-child {
+    min-width: 15ch;
+}
+
 /* Muted text for secondary lines. */
 .muted {
     color: var(--fg-muted);
 }
 
-blockquote {
+blockquote:not(.blockquote-tag) {
     background: var(--quote-bg);
     border-inline-start: 4px solid var(--border);
+    border-radius: var(--content-radius);
     margin-inline: 0;
     padding: 0.8rem 1.6rem;
+}
+
+.blockquote-tag {
+    margin-inline: 0;
+    padding: 0.8rem 1.6rem;
+    background: var(--bg);
+    border-radius: var(--content-radius);
+}
+
+.blockquote-tag-title {
+    font-weight: 800;
 }
 
 /* Text that must not wrap mid-command stays on one line and scrolls. */
@@ -204,8 +277,8 @@ blockquote {
     overflow-x: auto;
 }
 
-@media (max-width: 600px) {
-    /* A phone has no room for columns. Each row becomes one block: the first cell is the
+@container table-frame (max-width: 600px) {
+    /* A narrow table has no room for columns. Each row becomes one block: the first cell is the
        term, the others follow on their own lines, labelled with their column heading when
        the table has more than two columns. The script in index.hbs restores the table
        roles that display:block removes. */
@@ -242,6 +315,13 @@ blockquote {
         max-width: 100%;
     }
 
+    #main table .table-code-narrow-break {
+        display: inline-block;
+        max-inline-size: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
     .content td:first-child {
         background: var(--table-header-bg);
         padding-block: 0.5rem;
@@ -252,7 +332,9 @@ blockquote {
         content: attr(data-label) ": ";
         font-weight: 600;
     }
+}
 
+@media (max-width: 600px) {
     body {
         font-size: 1.6rem;
     }
@@ -347,8 +429,65 @@ html {
 }
 
 #mdbook-theme-list {
+    inset-block-start: calc(var(--menu-bar-height) + 8px);
     inset-inline-end: 12px;
     inset-inline-start: auto;
+    min-inline-size: 16rem;
+    padding: 4px;
+    border-radius: var(--popover-radius);
+    box-shadow: var(--popover-shadow);
+    font-size: 1.5rem;
+}
+
+#mdbook-theme-list .theme {
+    display: grid;
+    grid-template-columns: 1em 1fr auto;
+    gap: 8px;
+    align-items: center;
+    min-block-size: 36px;
+    padding: 4px 8px;
+    border-radius: var(--content-radius);
+}
+
+#mdbook-theme-list .theme:focus-visible {
+    outline-offset: -3px;
+}
+
+#mdbook-theme-list .theme-selected {
+    color: var(--selection-fg);
+    background: var(--selection-bg);
+}
+
+#mdbook-theme-list .theme-selected::before {
+    content: none;
+}
+
+.theme-check {
+    visibility: hidden;
+}
+
+#mdbook-theme-list .theme-check .fa-svg {
+    display: block;
+    padding: 0;
+    line-height: 1;
+}
+
+.theme-check svg {
+    display: block;
+    margin: 0;
+}
+
+.theme-current {
+    display: none;
+    font-size: 0.85em;
+}
+
+.theme-selected .theme-check {
+    visibility: visible;
+}
+
+.theme-selected .theme-current {
+    display: inline;
 }
 
 .js #mdbook-search-wrapper.site-search {
@@ -388,6 +527,45 @@ html {
     opacity: 1;
 }
 
+#mdbook-searchbar::-webkit-search-cancel-button {
+    appearance: none;
+}
+
+#docs-search-clear {
+    position: absolute;
+    inset-block-start: 5px;
+    inset-inline-end: 5px;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--action);
+    cursor: pointer;
+}
+
+#docs-search-clear:hover {
+    background: var(--selection-bg);
+}
+
+#docs-search-clear:focus {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+}
+
+#docs-search-clear svg {
+    display: block;
+    margin: 0;
+}
+
+#mdbook-searchbar:placeholder-shown ~ #docs-search-clear,
+#mdbook-searchbar:not(:placeholder-shown) ~ kbd {
+    display: none;
+}
+
 .site-search kbd {
     position: absolute;
     pointer-events: none;
@@ -417,9 +595,9 @@ html {
     margin: 8px 0 0;
     padding: 16px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg);
-    box-shadow: 0 8px 24px #0002;
+    border-radius: var(--popover-radius);
+    background: var(--theme-popup-bg);
+    box-shadow: var(--popover-shadow);
 }
 
 #mdbook-search-wrapper.hidden #mdbook-searchresults-outer {
@@ -522,12 +700,13 @@ html {
 
 #mdbook-content {
     box-sizing: border-box;
-    max-width: 1080px;
+    max-width: var(--content-max-width);
+    margin-inline: auto;
     padding: 0;
 }
 
 #mdbook-content main {
-    max-width: 760px;
+    max-width: var(--content-max-width);
     margin: 0;
 }
 
@@ -629,7 +808,7 @@ html {
     display: flex;
     gap: 16px;
     justify-content: space-between;
-    max-width: 760px;
+    max-width: var(--content-max-width);
     margin-block-start: 40px;
     padding-block-start: 16px;
     border-block-start: 1px solid var(--table-border-color);
@@ -661,43 +840,58 @@ html {
     position: relative;
 }
 
-.code-frame pre {
-    padding-block-start: 32px;
+.content .code-frame pre > code {
+    padding-inline-end: 4rem;
 }
 
 .copy-code,
 .copy-status {
     position: absolute;
     inset-block-start: 4px;
-    padding: 0 8px;
-    border-radius: 4px;
-    color: var(--header-fg);
-    background: var(--header-bg);
+    border-radius: var(--content-radius);
+    color: var(--code-fg);
+    background: var(--code-bg);
     font: 1.4rem/24px var(--font-text);
 }
 
 .copy-code {
-    inset-inline-end: 5px;
-    border: 0;
+    inset-inline-end: 6px;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--code-muted);
     cursor: pointer;
 }
 
+.copy-code svg {
+    display: block;
+    margin: 0;
+}
+
 .copy-code:hover {
-    color: var(--selection-fg);
-    background: var(--selection-bg);
+    color: var(--code-keyword);
 }
 
 .copy-code:focus-visible {
     outline-offset: 1px;
-    outline-color: var(--paper);
+    outline-color: var(--code-focus);
 }
 
 .copy-status {
-    inset-inline-end: 62px;
+    inset-inline-end: 38px;
+    pointer-events: none;
 }
 
-.copy-status:empty {
-    display: none;
+.copy-status:not(:empty) {
+    padding-inline: 6px;
+}
+
+@media (hover: hover) {
+    .code-frame:not(:hover):not(:focus-within) .copy-code {
+        opacity: 0;
+    }
 }
 
 html:not(.js) .sidebar-iframe-inner {
@@ -723,16 +917,21 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
     }
 }
 
-@media (min-width: 1100px) {
+@media (min-width: 1040px) {
+    #mdbook-content {
+        overflow: visible;
+        max-width: calc(var(--content-max-width) + var(--contents-rail-width) + var(--contents-gap));
+    }
+
     #mdbook-content main.has-page-contents {
         display: grid;
-        grid-template-columns: minmax(0, 760px) minmax(160px, 220px);
-        column-gap: 32px;
-        max-width: 1012px;
+        grid-template-columns: minmax(0, 1fr) var(--contents-rail-width);
+        column-gap: var(--contents-gap);
+        max-width: none;
     }
 
     .has-page-contents > h1 {
-        grid-column: 1 / -1;
+        grid-column: 1;
     }
 
     .article-body {
@@ -749,7 +948,7 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
         align-self: start;
         min-width: 0;
         max-height: calc(100dvh - var(--menu-bar-height) - 40px);
-        overflow: auto;
+        overflow-y: auto;
         border: 0;
         border-inline-start: 1px solid var(--table-border-color);
         padding: 0 0 0 12px;
@@ -777,7 +976,7 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
         column-gap: 8px;
         row-gap: 0;
         align-content: center;
-        padding-inline: 12px;
+        padding-inline: 8px;
     }
 
     #mdbook-theme-toggle {
@@ -807,11 +1006,27 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
     .site-links {
         grid-column: 2;
         grid-row: 1;
-        gap: 12px;
+        gap: 8px;
+    }
+
+    .site-links .site-brand {
+        gap: 4px;
+        font-size: 1.8rem;
+    }
+
+    .site-brand img {
+        width: 20px;
+        height: 20px;
     }
 
     .site-header noscript {
         grid-column: 1 / -1;
         grid-row: 2;
+    }
+}
+
+@media (max-width: 360px) {
+    #mdbook-menu-bar .site-brand-name {
+        display: none;
     }
 }

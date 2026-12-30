@@ -148,7 +148,7 @@ NOWRAP="$SCRATCH/nowrap-site"
 rm -rf "$NOWRAP"
 cp -R target/docs-site "$NOWRAP"
 for css in "$NOWRAP"/theme/knack-*.css; do
-  printf '\n.content table code{white-space:nowrap !important;overflow-wrap:normal !important}\n' >> "$css"
+  printf '\n.content table code,.content table code span{white-space:nowrap !important;overflow-wrap:normal !important}\n' >> "$css"
 done
 python3 -I - "$NOWRAP" <<'PY'
 import sys

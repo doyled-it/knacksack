@@ -66,7 +66,7 @@ ks init -g
 
 The file appears whole or not at all, and two runs at the same moment cannot both succeed.
 
-```text
+```console
 $ ks init
 Created ks.toml in /home/example/project
   next: run `ks add <package>` to install one
@@ -545,7 +545,7 @@ The cache folder holds package trees, Git repositories, HTTPS marketplace manife
 
 Installed plugins keep working. Claude Code and Codex load copies that `ks` made in the [state folder](environment.md#state) and in the agents' own folders. `ks cache clean` never reads or changes the state folder, the config folder or the agents' folders, and it does not read your manifest or lock. A `ks sync` that has nothing to change stays a no-op. A command that must change something fetches what it needs again.
 
-```text
+```console
 $ ks cache clean
 Freed 48.2 MiB from the cache in 214ms
 ```
@@ -556,7 +556,7 @@ What it removes is limited to the entries `ks` writes, in the shapes `ks` writes
 
 It refuses to run when the cache folder could hold more than cached data: the filesystem root, your home folder or a folder above it, the state folder, the config folder, the Claude Code or Codex folder, or any folder that contains or sits inside one of those. Links are resolved first. This guards against a wrong `KNACKSACK_CACHE_DIR`.
 
-```text
+```console
 $ KNACKSACK_CACHE_DIR=$HOME ks cache clean
 error: refusing to clean `/home/example` as the cache folder
   cause: it is your home folder, which holds more than knacksack data
