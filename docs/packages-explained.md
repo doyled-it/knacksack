@@ -16,7 +16,7 @@
 
 knacksack does not read a root `plugin.json`. It still finds hook and MCP files in their default locations.
 
-Add a local skill, a Git plugin or a marketplace plugin.
+To add a local skill, a Git plugin or a marketplace plugin:
 
 ```console
 $ ks add review --path ./review
