@@ -78,7 +78,6 @@ Both authentication methods yield the lowercase owner login, numeric owner ID, n
 - The service claims the `jti` after verification, before spending quota or calling GitHub.
 - Replaying the token costs no quota.
 - **Request failed.** Mint a new token.
-
 - For an OIDC yank, the caller only needs to push a tag and run the pinned workflow.
 - An OIDC yank is weaker proof of ownership than a device-flow yank.
 

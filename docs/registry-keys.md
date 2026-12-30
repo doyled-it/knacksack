@@ -76,7 +76,9 @@ $ registry-tools gen-key --id <key-id> --out <dir>
 
 > [!WARNING]
 > The script prints a Wrangler upload command with stdin redirected from the online seed file.
+>
 > **To upload during initialization, only when the deployment context is ready,** add `--run-wrangler` to the initial command.
+>
 > **Upload fails.** Run the printed retry command manually because `init` refuses an already installed list.
 
 1. Start the ceremony:
@@ -164,6 +166,8 @@ $ registry-tools verify-keys \
 | Ceremony recovery | `rotate-online`, `resign-keys`, and `revoke-online` use this verification mode. |
 | No unexpired online keys remain | Run `rotate-online`. |
 | Local list missing | Recover the latest authenticated list from deployment records first. |
+
+These options control key signing and verification:
 
 | Option | Default and requirement |
 | --- | --- |

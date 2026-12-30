@@ -306,11 +306,11 @@ Complete staging first, then repeat for production.
 
 19. Confirm the mirror sends alerts before opening the registry to publishers.
 
-**Startup timing**
+### Startup timing
 
 - **Empty store.** The first hourly maintenance run can create signed metadata.
 
-**Updates and recovery**
+### Updates and recovery
 
 - **Production configuration changes the commit.** Deploy and smoke-test that commit on staging before proving it for production.
 - **Update.** Omit `--first`.
