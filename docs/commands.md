@@ -46,7 +46,7 @@ Both `ks` and `knacksack` run the same commands.
 - The global scope uses the knacksack config folder. Override it with [`KNACKSACK_CONFIG_DIR`](environment.md).
 - Data goes to stdout and messages go to stderr.
 
-### Lock-only labels
+**Lock-only labels**
 
 - In local info, `ks why`, `ks list`, and `ks check --against`, definition paths appear only when the IDs carry them.
 - For example, `pyright-lsp` identifies a server without its loader path.
@@ -94,7 +94,7 @@ $ ks init [options]
 | `ks.lock` beside the missing manifest | Restore `ks.toml` or delete the lock to start again. |
 | Home folder or global config folder without `-g` | Refuses project initialization, including inside the global config folder. |
 
-### Init JSON output
+**Init JSON output**
 
 With `--json`, the result has these fields.
 
@@ -130,7 +130,7 @@ $ ks add <spec>... [options]
 - A bare registry name records `owner/name`.
 - **Ambiguous name.** Give an explicit source.
 
-### Source and pin
+**Source and pin**
 
 `--git <url>`
 : Read from a Git repository.
@@ -156,7 +156,7 @@ $ ks add <spec>... [options]
 `--tag <tag>`
 : Pin a Git source to a tag. Unset by default.
 
-### Installation
+**Installation**
 
 `--without <part>`
 : Add a repeatable [exclusion selector](#excluding-parts). Omit to leave exclusions as they are.
@@ -189,7 +189,9 @@ $ ks add <spec>... [options]
 
 - See [adding packages from a marketplace](manage-packages.md#add-a-package).
 
-### Excluding parts
+<a id="excluding-parts"></a>
+
+**Excluding parts**
 
 | Selector | Removes |
 | --- | --- |
@@ -263,7 +265,7 @@ $ ks sync [options]
 - Local `ks why` and `ks info` use the same declaration wording.
 - See [review controls](manage-packages.md#confirm-executable-parts) for accepting, declining, and leaving out parts.
 
-### JSON output
+**JSON output**
 
 `packages[].approvals`
 : `kind`, `id`, `digest`, and `powers` from the lock.
@@ -272,7 +274,7 @@ $ ks sync [options]
 : [Sandbox status](sandbox.md#reading-json) per package, agent, and part.
 
 `needed[].command`
-: The command or URL supplied for review. For a module, describes what loads. Otherwise, explains why a command cannot be shown.
+: The command or URL supplied for review. For modules, it describes what loads, and otherwise it explains why none appears.
 
 ## ks lock
 
@@ -330,7 +332,7 @@ $ ks update [<package>] [options]
 
 <a id="when-approvals-carry-over"></a>
 
-### When updates need approval
+**When updates need approval**
 
 | Change | Approval |
 | --- | --- |
@@ -429,7 +431,7 @@ $ ks doctor [options]
 : [Repair managed installations and offer cleanup](doctor-adopt.md#repair). Read-only by default.
 
 `--offline`
-: [Check offline](doctor-adopt.md#ks-doctor). Online checks are enabled by default.
+: Skip registry checks and repair from cached trees only. See [offline doctor options](doctor-adopt.md#ks-doctor).
 
 `--yes`
 : [Confirm stale-project cleanup](doctor-adopt.md#ks-doctor). Cleanup requires confirmation by default.
@@ -445,16 +447,16 @@ $ ks adopt [<plugin>...] [options]
 ```
 
 `<plugin>`
-: See [how adoption selects plugins](doctor-adopt.md#selection-and-resolution). Omit names to scan the scope.
+: Native plugin names or `name@marketplace` keys. Omit to scan the scope (see [how adoption selects plugins](doctor-adopt.md#selection-and-resolution)).
 
 `--dry-run`
-: [Preview adoption](doctor-adopt.md#preview-and-approval). The default applies after confirmation.
+: Preview candidates, manifest entries, and blockers. The default applies after confirmation (see [adoption previews](doctor-adopt.md#preview-and-approval)).
 
 `--yes`
 : [Confirm adoption](doctor-adopt.md#ks-adopt). The default asks for confirmation.
 
 `--trust`
-: [Approve executable parts](doctor-adopt.md#preview-and-approval). The default reviews them.
+: Approve executable parts that need it. The default reviews them (see [adoption approvals](doctor-adopt.md#preview-and-approval)).
 
 `--agent claude|codex`
 : Limit [native inventory](doctor-adopt.md#selection-and-resolution) to one agent. The default scans all eligible agents in scope.
@@ -462,6 +464,7 @@ $ ks adopt [<plugin>...] [options]
 `--remove-project-scope`
 : [Permit shared Claude Code removal](doctor-adopt.md#verification-and-removal). The default asks first.
 
+- Use `-g` for user-scope plugins, including all Codex native installs.
 - See [previewing adoption](migrate.md) and [adopt results](doctor-adopt.md#adopt-results).
 
 ## ks search
@@ -503,7 +506,7 @@ $ ks info <package> [options]
 `--local`
 : Look up the package in the lock and read its verified tree. Defaults to registry lookup.
 
-### Registry lookup
+**Registry lookup**
 
 - Requires a configured registry, like [`ks search`](#ks-search).
 - Shows seven commit characters, registered executable parts, and their publisher-declared powers.
@@ -512,7 +515,7 @@ $ ks info <package> [options]
 - Those modes also show IDs from undeclared flags.
 - Look up a delisted package by full `owner/name` to see `[delisted]`.
 
-### Local lookup
+**Local lookup**
 
 - Works offline without changing the package or cache.
 - Prints the review to stdout without prompting.
@@ -527,7 +530,7 @@ $ ks info <package> [options]
 - **Tree verification fails.** Lists recorded approvals and suggests `ks sync` to refresh the tree.
 - **With no approvals.** Reports that no executable parts can be listed.
 
-### Local JSON output
+**Local JSON output**
 
 `package.executables` contains one object per part.
 
@@ -600,12 +603,11 @@ $ ks check [options]
 
 - The status line counts warnings only.
 - A project check warns about machine-specific absolute marketplace paths.
-
 - `ks check`, `ks lock`, and `ks sync` reject a symlink at a bare skill or plugin's root `SKILL.md`.
 - Installation copies the whole tree, so this includes a root file outside the declared components.
 - Replace the symlink with a regular file.
 
-### Code findings
+**Code findings**
 
 - Text shows one advisory note per package folder when its targeted agents load executable parts.
 - It uses the trust-review layout, ordered by file, line, and name within each topic.
@@ -625,14 +627,14 @@ $ ks check [options]
 | `code` | [Local info format](#ks-info). |
 | `sandbox` | [Sandbox status](sandbox.md#reading-json). |
 
-### What check validates
+**What check validates**
 
 - Manifests.
 - Skill frontmatter.
 - Plugin metadata.
 - Declared powers.
 
-### Marketplace checks
+**Marketplace checks**
 
 - Local checks cover the individual components.
 - The checker also detects generated-file drift.
@@ -655,7 +657,7 @@ $ ks check [options]
 - Check warns about local marketplace dependencies and paths outside a package.
 - Release refuses local marketplace dependencies and paths outside a package.
 
-### Part checks
+**Part checks**
 
 - Missing declarations for runnable parts warn.
 - A powers table naming a missing or universally ignored part fails validation.
@@ -667,7 +669,7 @@ $ ks check [options]
 - Check warns about unmatched selectors.
 - Check warns when remaining skills, commands, or agents refer to removed parts.
 
-### Lock comparisons
+**Lock comparisons**
 
 | Case | Result |
 | --- | --- |
@@ -676,13 +678,12 @@ $ ks check [options]
 | Ref cannot be resolved | Check fails. |
 
 - Accepted Git refs include branches, tags, commits, and relative refs.
-
 - Lock comparison runs normal checks.
 - It covers all executable kinds.
 - Check warns once per added or changed approval.
 - The warning names the part and identifies changes to code or definition, declared powers, or both.
 
-### Check results
+**Check results**
 
 | Output | Contents |
 | --- | --- |
@@ -716,7 +717,6 @@ $ ks version <major|minor|patch|version> [options]
 - The command updates `ks.toml` and both plugin manifests.
 - Rewritten plugin manifests use LF line endings instead of CRLF.
 - `--json` reports old and new versions and files in one document.
-
 - See [authoring](authoring.md#set-the-package-version).
 
 ## ks release
@@ -757,7 +757,6 @@ $ ks release [options]
 - **Other hosts.** Pass `--host github` or `--host gitlab`.
 - **Notes start with a dash.** Use `--notes=<text>`.
 - `--json` emits one result.
-
 - See [authoring](authoring.md#release-the-committed-version).
 
 ## ks publish
@@ -772,7 +771,7 @@ $ ks publish [options]
 : Select an existing local tag. The default derives the tag from the package and version.
 
 `--dry-run`
-: Print the request without contacting the registry. Add `--json` for JSON. The default submits the request.
+: Print the request without contacting the registry. Add `--json` for JSON.
 
 - Builds the request from the local tag and the package's GitHub origin.
 - Requires a configured registry.
@@ -898,7 +897,7 @@ error: refusing to clean `/home/example` as the cache folder
   help: set KNACKSACK_CACHE_DIR to a folder only knacksack uses, or unset it
 ```
 
-### JSON output
+**JSON output**
 
 | Field | Meaning |
 | --- | --- |
@@ -929,5 +928,4 @@ $ ks completions <shell> [options]
 - `--json`, `--quiet`, and `--verbose` have no effect.
 - Hidden commands are excluded.
 - A missing or unknown shell is a usage error (exit 2).
-
 - See [installing shell completions](install.md#shell-completions).
