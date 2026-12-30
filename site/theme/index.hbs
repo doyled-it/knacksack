@@ -220,6 +220,18 @@
 
         <!-- Custom JS scripts -->
         <template id="docs-copy-icon">{{fa "regular" "copy"}}</template>
+        <template id="page-copy-controls">
+            <div class="page-copy-split">
+                <button class="copy-page" type="button">{{fa "regular" "copy"}} Copy page</button>
+                <button class="page-actions-toggle" type="button" aria-label="Page options"
+                        aria-expanded="false" aria-controls="page-actions-menu">{{fa "solid" "chevron-down"}}</button>
+            </div>
+            <div class="page-actions-menu" id="page-actions-menu" hidden>
+                <button class="copy-page-option" type="button">Copy page</button>
+                <a href="/llms.txt">llms.txt</a>
+            </div>
+            <span class="page-copy-status" role="status" aria-live="polite"></span>
+        </template>
         {{#each additional_js}}
         <script src="{{ resource this}}"></script>
         {{/each}}

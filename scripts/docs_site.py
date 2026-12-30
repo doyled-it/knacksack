@@ -16,6 +16,7 @@ that is downloaded and checksum-verified on first use (or taken from PATH when
 its version matches). Nothing here touches the ks binary or Cargo.lock.
 """
 
+import base64
 import hashlib
 import html
 import html.parser
@@ -34,10 +35,11 @@ import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 DOCS = REPO / "docs"
@@ -46,6 +48,9 @@ TARGET = REPO / "target"
 STAGE = TARGET / "docs-stage"
 BUILD = TARGET / "docs-site"
 TOOLS = TARGET / "docs-tools"
+SITE_ORIGIN = "https://knacksack.doyled-it.com"
+BOOK_URL = SITE_ORIGIN + "/docs/"
+DOCS_INDEX = SITE_ORIGIN + "/llms.txt"
 
 MDBOOK_VERSION = "0.5.4"
 MDBOOK_SHA256 = {
@@ -330,7 +335,7 @@ def _run_browser(browser, url, profile):
     return result.stdout
 
 
-def _check_browser_controls(browser, url, profile):
+def _check_browser_controls(browser, url, profile, screenshots=None):
     """Exercise real pointer and keyboard input through Chrome's DevTools pipe."""
     # Chrome uses descriptors 3 and 4 for null-delimited JSON. Map both to
     # the child end of a full-duplex socket before replacing the helper with Chrome.
@@ -406,7 +411,11 @@ os.execvp(sys.argv[2], sys.argv[2:])
                 if time.monotonic() >= deadline:
                     raise DocsError("the book page did not load for the browser controls check")
                 time.sleep(0.05)
-            return _check_book_controls(call, evaluate, click)
+            problems = _check_book_controls(call, evaluate, click)
+            problems += _check_page_copy(call, evaluate, click, url, screenshots)
+            problems += _check_page_copy_fallback(evaluate, click)
+            long_title = urljoin(url, "registry-staging-checklist.html")
+            return problems + _check_page_copy(call, evaluate, click, long_title, screenshots, widths=(320,))
         except OSError as error:
             raise DocsError(f"browser controls: {error}") from error
         finally:
@@ -416,6 +425,123 @@ os.execvp(sys.argv[2], sys.argv[2:])
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
+
+
+def _press_key(call, key, virtual_key, modifiers=0):
+    for event_type in ("keyDown", "keyUp"):
+        text = {"text": "\r", "unmodifiedText": "\r"} if key == "Enter" and event_type == "keyDown" else {}
+        call(
+            "Input.dispatchKeyEvent", type=event_type, key=key, code=key,
+            windowsVirtualKeyCode=virtual_key, modifiers=modifiers, **text,
+        )
+
+
+def _check_page_copy(call, evaluate, click, url, screenshots, widths=(320, 390, 820, 1440)):
+    origin = urlsplit(url)
+    page = Path(origin.path).stem
+    call("Browser.grantPermissions", origin=f"{origin.scheme}://{origin.netloc}",
+         permissions=["clipboardReadWrite", "clipboardSanitizedWrite"])
+    problems = []
+    for theme in ("light", "dark"):
+        call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+        for width in widths:
+            prefix = f"{page} at {width}px {theme}"
+            call("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+            call("Page.navigate", url=url)
+            deadline = time.monotonic() + 10
+            while not evaluate("document.readyState === 'complete' && document.querySelector('main h1') !== null"):
+                if time.monotonic() >= deadline:
+                    raise DocsError("the book page did not load for the copy page check")
+                time.sleep(0.05)
+            evaluate("document.fonts.ready.then(() => true)")
+            if not evaluate("Boolean(document.querySelector('.copy-page'))"):
+                problems.append(f"{prefix}: no Copy page button")
+                continue
+            if not evaluate("""(() => {
+                const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
+                const overlaps = (a, b) => b && a.left < b.right && a.right > b.left &&
+                    a.top < b.bottom && a.bottom > b.top;
+                const controls = rect('.page-actions');
+                return controls.left >= 0 && controls.right <= innerWidth &&
+                    !overlaps(controls, rect('main h1')) &&
+                    !overlaps(controls, rect('.page-contents'));
+            })()"""):
+                problems.append(f"{prefix}: Copy page overlaps the heading, contents, or viewport edge")
+            toggle = ".page-actions-toggle"
+            expanded = "document.querySelector('.page-actions-toggle').getAttribute('aria-expanded') === 'true'"
+            focused = "document.activeElement.matches('.page-actions-toggle')"
+            click(toggle)
+            if not evaluate(expanded):
+                problems.append(f"{prefix}: pointer did not open the copy menu")
+            if screenshots is not None:
+                screenshot = call("Page.captureScreenshot", format="png")["data"]
+                (screenshots / f"{page}-{width}-{theme}.png").write_bytes(base64.b64decode(screenshot))
+            click("main h1")
+            if evaluate(expanded):
+                problems.append(f"{prefix}: outside click did not close the copy menu")
+            evaluate(f"document.querySelector('{toggle}').focus()")
+            _press_key(call, "Enter", 13)
+            if not evaluate(expanded):
+                problems.append(f"{prefix}: Enter did not open the copy menu")
+            _press_key(call, "Tab", 9)
+            if not evaluate("document.activeElement.matches('.page-actions-menu .copy-page-option')"):
+                problems.append(f"{prefix}: Tab did not focus the menu's Copy page option")
+            _press_key(call, "Tab", 9)
+            if not evaluate("document.activeElement.matches('.page-actions-menu .view-markdown')"):
+                problems.append(f"{prefix}: Tab did not focus View as Markdown")
+            _press_key(call, "Escape", 27)
+            if evaluate(expanded) or not evaluate(focused):
+                problems.append(f"{prefix}: Escape did not close the copy menu and return focus")
+            click(".copy-page")
+            status = "document.querySelector('.page-copy-status').textContent"
+            deadline = time.monotonic() + 1.5
+            while not evaluate(status) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if evaluate(status) != "Copied":
+                problems.append(f"{prefix}: page copy did not announce Copied")
+            if not evaluate("""Promise.all([
+                navigator.clipboard.readText(),
+                fetch(document.querySelector('.view-markdown').href).then(response => response.text())
+            ]).then(([clipboard, markdown]) => clipboard === markdown && markdown.startsWith('---\\n'))"""):
+                problems.append(f"{prefix}: clipboard does not contain the Markdown twin")
+            if width == 390 and theme == "light":
+                if evaluate(f"new Promise(resolve => setTimeout(() => resolve({status}), 2100))"):
+                    problems.append(f"{prefix}: page copy confirmation stays visible")
+    return problems
+
+
+def _check_page_copy_fallback(evaluate, click):
+    evaluate("""(async () => {
+        const clipboard = navigator.clipboard;
+        await clipboard.writeText('Clipboard fallback test');
+        const button = document.querySelector('.copy-page');
+        let clickHandlerReturned = false;
+        button.addEventListener('click', () => { clickHandlerReturned = true; }, {once: true});
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+                writeText(text) {
+                    window.fallbackWasSynchronous = !clickHandlerReturned;
+                    return clipboard.writeText(text);
+                },
+                readText: () => clipboard.readText()
+            }
+        });
+    })()""")
+    click(".copy-page")
+    deadline = time.monotonic() + 1.5
+    while not evaluate("typeof window.fallbackWasSynchronous === 'boolean'"):
+        if time.monotonic() >= deadline:
+            return ["the page copy fallback did not call writeText"]
+        time.sleep(0.05)
+    if not evaluate("window.fallbackWasSynchronous"):
+        return ["the page copy fallback called writeText after the click handler returned"]
+    if not evaluate("""Promise.all([
+        navigator.clipboard.readText(),
+        fetch(document.querySelector('.view-markdown').href).then(response => response.text())
+    ]).then(([clipboard, markdown]) => clipboard === markdown)"""):
+        return ["the page copy fallback did not copy the Markdown twin"]
+    return []
 
 
 def _check_book_controls(call, evaluate, click):
@@ -438,11 +564,7 @@ def _check_book_controls(call, evaluate, click):
         expect_open(True, "theme menu does not open")
 
     def press(key, virtual_key, modifiers=0):
-        for event_type in ("keyDown", "keyUp"):
-            call(
-                "Input.dispatchKeyEvent", type=event_type, key=key, code=key,
-                windowsVirtualKeyCode=virtual_key, modifiers=modifiers,
-            )
+        _press_key(call, key, virtual_key, modifiers)
 
     open_menu()
     click(toggle)
@@ -478,6 +600,7 @@ def _check_book_controls(call, evaluate, click):
         });
         document.querySelector('.copy-code').scrollIntoView({block: 'center'});
     })()""")
+    evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     click(button)
     evaluate("window.finishCopy()")
     if evaluate(status) != "Copied":
@@ -528,7 +651,7 @@ def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_b
         if check_controls is not None:
             with tempfile.TemporaryDirectory() as profile:
                 failures = check_controls(browser, f"{origin}/docs/commands.html", profile)
-            problems.extend(f"docs/commands.html at 390px: {failure}" for failure in failures)
+            problems.extend(f"docs/commands.html: {failure}" for failure in failures)
     finally:
         server.shutdown()
         server.server_close()
@@ -679,8 +802,10 @@ def stage(docs, site, out):
     return pages
 
 
-_FENCE = re.compile(r"^\s*(```|~~~)")
-_LINK = re.compile(r"(?<!!)\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_LINK = re.compile(
+    r"(?<!!)\[(?P<label>(?:`[^`]*`|[^\]`])*)\]\((?P<target><[^>]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)"
+)
 _REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(<[^>]+>|\S+)")
 _INLINE_CODE = re.compile(r"`[^`]*`")
 _MARKER = re.compile(r"<!--\s*diataxis:\s*([a-z-]+)\s*-->")
@@ -690,12 +815,16 @@ _EMOJI = re.compile(
 
 
 def _non_code_lines(text):
-    in_fence = False
+    fence = None
     for number, line in enumerate(text.splitlines(), 1):
-        if _FENCE.match(line):
-            in_fence = not in_fence
+        match = _FENCE.match(line)
+        if match and fence is None:
+            fence = match[1]
             continue
-        yield number, line, in_fence
+        if match and match[1].startswith(fence) and not match[2].strip():
+            fence = None
+            continue
+        yield number, line, fence is not None
 
 
 def source_problems(stage_dir, docs_dir):
@@ -717,7 +846,7 @@ def source_problems(stage_dir, docs_dir):
             if in_fence or rel == "SUMMARY.md":
                 continue
             plain = _INLINE_CODE.sub("", line)
-            targets = [m.group(1) for m in _LINK.finditer(plain)]
+            targets = [match["target"] for match in _LINK.finditer(plain)]
             definition = _REF_DEF.match(plain)
             if definition:
                 targets.append(definition.group(1))
@@ -1070,6 +1199,7 @@ def cmd_check():
     if BUILD.is_dir():
         ok &= _report("output", output_problems(BUILD, SITE / "_redirects"))
         ok &= _report("html", html_problems(BUILD))
+        ok &= _report("markdown", markdown_link_problems(BUILD))
         ok &= _check_layout()
     else:
         print(f"no build at {BUILD}; run build first", file=sys.stderr)
@@ -1157,6 +1287,236 @@ def bundle_site_assets(source, build_dir):
         shutil.copyfile(source / name, build_dir / name)
 
 
+# ---------------------------------------------------------------- Markdown and discovery
+
+
+def page_history(docs, pages):
+    """Read the last change to each source page when complete Git history is available."""
+    def git(*args, timeout=10):
+        return subprocess.run(
+            ["git", *args], cwd=docs, capture_output=True, encoding="utf-8",
+            errors="replace", timeout=timeout, check=False,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+
+    def shallow_status():
+        result = git("rev-parse", "--is-shallow-repository")
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    dates = {}
+    try:
+        status = shallow_status()
+        if status == "true":
+            if git("fetch", "--unshallow", timeout=30).returncode != 0:
+                return {}
+            status = shallow_status()
+        if status != "false":
+            return {}
+        for page in pages:
+            result = git("log", "-1", "--no-show-signature", "--format=%cs%x00%an", "--", page)
+            date, _, author = result.stdout.rstrip("\n").partition("\x00")
+            if result.returncode == 0 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                dates[page] = (date, author if "@" not in author else "")
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return dates
+
+
+def agent_sections(summary):
+    """Read part headings or the current book's top-level chapters as sections."""
+    sections = {}
+    section = "Overview"
+    part = None
+    for line in summary.splitlines():
+        heading = re.fullmatch(r"#\s+(.+)", line)
+        if heading and heading[1] != "Summary":
+            part = section = heading[1]
+        link = _LINK.search(line)
+        targets = summary_pages(line)
+        if not link or not targets:
+            continue
+        label = link["label"]
+        if part is None and line.startswith("- "):
+            section = label
+        sections.setdefault(section, []).append((label, targets[0]))
+    return sections
+
+
+_CODE_SPAN = r"(?P<code>(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`))"
+_AGENT_MARKUP = re.compile(_CODE_SPAN + "|" + _LINK.pattern)
+
+
+def markdown_link_problems(build_dir):
+    """Check every published twin for Markdown destinations without an absolute URL."""
+    problems = []
+    code_span = re.compile(_CODE_SPAN)
+    for path in sorted((build_dir / "docs").rglob("*.md")):
+        for number, line, in_fence in _non_code_lines(path.read_text(encoding="utf-8")):
+            if in_fence:
+                continue
+            plain = code_span.sub("", line)
+            targets = [match["target"] for match in _LINK.finditer(plain)]
+            definition = _REF_DEF.match(plain)
+            if definition:
+                targets.append(definition[1])
+            for target in targets:
+                url = urlsplit(target.strip("<>"))
+                if not (url.scheme or url.netloc) and unquote(url.path).endswith(".md"):
+                    problems.append(f"{path.relative_to(build_dir)}:{number}: relative Markdown link {target.strip('<>')}")
+    return problems
+
+
+def agent_markdown(text, page, pages, diagrams):
+    """Rewrite published destinations while retaining original code and diagram descriptions."""
+    lines = text.splitlines(keepends=True)
+    related = []
+
+    def replace_target(target):
+        original = target.strip("<>")
+        if not urlsplit(original).path:
+            return target
+        destination = urljoin(BOOK_URL + quote(page), original)
+        parsed = urlsplit(destination)
+        if not destination.startswith(BOOK_URL):
+            return target
+        relative = unquote(parsed.path.removeprefix("/docs/"))
+        if relative in pages:
+            if relative != page and relative not in related:
+                related.append(relative)
+        elif relative not in diagrams:
+            return target
+        return f"<{destination}>" if target.startswith("<") else destination
+
+    for number, line, in_fence in _non_code_lines(text):
+        if in_fence:
+            continue
+        original = lines[number - 1]
+        if _MARKER.fullmatch(line.strip()):
+            lines[number - 1] = ""
+            continue
+        diagram = _DIAGRAM_IMAGE.fullmatch(line)
+        definition = _REF_DEF.match(line)
+        if diagram:
+            target = "diagrams/" + diagram[2]
+            if target in diagrams:
+                lines[number - 1] = original.replace(f"({target})", f"({BOOK_URL + target})", 1)
+        elif definition:
+            start, end = definition.span(1)
+            lines[number - 1] = original[:start] + replace_target(definition[1]) + original[end:]
+        else:
+            def rewrite_link(match):
+                if match["code"]:
+                    return match[0]
+                start, end = match.span("target")
+                return original[match.start():start] + replace_target(match["target"]) + original[end:match.end()]
+
+            lines[number - 1] = _AGENT_MARKUP.sub(rewrite_link, original)
+    return "".join(lines).strip() + "\n", related
+
+
+def markdown_note(body):
+    """Use the first prose sentence as a short, single-line index description."""
+    prose = "\n".join("" if in_fence else line for _, line, in_fence in _non_code_lines(body))
+    for paragraph in re.split(r"\n\s*\n", prose):
+        if paragraph and not re.match(r"(?:[#<>|]|!\[|(?:[-+*]|\d+[.)])\s)", paragraph):
+            plain = _LINK.sub(r"\g<label>", paragraph)
+            plain = " ".join(plain.split()).replace("`", "")
+            sentence = re.split(r"(?<=[.!?])\s+", plain, maxsplit=1)[0]
+            return sentence if len(sentence) <= 160 else sentence[:157].rsplit(" ", 1)[0] + "..."
+    return ""
+
+
+def add_agent_html(path, markdown_path, date):
+    text = path.read_text(encoding="utf-8")
+    discovery = (
+        f'<link rel="alternate" type="text/markdown" href="{markdown_path}">\n'
+        '<link rel="describedby" href="/llms.txt">\n'
+    )
+    updated = (
+        f'<p class="page-updated">Last updated <time datetime="{date}">{date}</time></p>'
+        if date else ""
+    )
+    title, count = re.subn(
+        r"<h1\b[^>]*>.*?</h1>",
+        lambda match: (
+            '<header class="article-heading"><div class="article-title">'
+            f'{match[0]}<div class="page-actions">'
+            f'<a class="view-markdown" href="{markdown_path}">View as Markdown</a>'
+            f'</div></div>{updated}</header>'
+        ),
+        text.replace("</head>", discovery + "</head>", 1), count=1, flags=re.S,
+    )
+    if count != 1:
+        raise DocsError(f"{path}: expected an HTML page heading")
+    path.write_text(title, encoding="utf-8")
+
+
+def publish_agent_pages(docs, site, build_dir, dates):
+    sections = agent_sections((site / "SUMMARY.md").read_text(encoding="utf-8"))
+    pages = {page for entries in sections.values() for _, page in entries}
+    book = build_dir / "docs"
+    diagrams = set()
+    for path in sorted((docs / "diagrams").glob("*.svg")):
+        destination = book / "diagrams" / path.name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+        diagrams.add(destination.relative_to(book).as_posix())
+    with (site / "book.toml").open("rb") as config:
+        description = tomllib.load(config)["book"]["description"]
+    index = ["# knacksack", "", f"> {description}", ""]
+    full = []
+    sitemap = ET.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
+
+    def sitemap_entry(url, date=None):
+        entry = ET.SubElement(sitemap, "url")
+        ET.SubElement(entry, "loc").text = url
+        if date:
+            ET.SubElement(entry, "lastmod").text = date
+
+    sitemap_entry(SITE_ORIGIN + "/")
+    for section, entries in sections.items():
+        index.extend([f"## {section}", ""])
+        for position, (label, page) in enumerate(entries):
+            original = (docs / page).read_text(encoding="utf-8")
+            body, related = agent_markdown(original, page, pages, diagrams)
+            heading = re.search(r"^# (.+)$", body, re.M)
+            title = heading[1].replace("`", "") if heading else label
+            html_page = Path(page).with_suffix(".html").as_posix()
+            # Cloudflare's auto-trailing-slash mode serves directory indexes at the directory URL.
+            url = BOOK_URL + quote(page.removesuffix("index.md") if Path(page).name == "index.md"
+                                   else page.removesuffix(".md"))
+            date, author = dates.get(page, ("", ""))
+            fields = {"title": title, "url": url}
+            if date:
+                fields["updated"] = date
+            if author:
+                fields["updated_by"] = author
+            fields.update(
+                source="https://github.com/doyled-it/knacksack/blob/main/docs/" + quote(page),
+                section=section, docs_index=DOCS_INDEX,
+            )
+            nearby = sorted(range(len(entries)), key=lambda other: abs(position - other))
+            neighbours = [entries[other][1] for other in nearby if other != position and entries[other][1] not in related]
+            links = [BOOK_URL + quote(other) for other in (related + neighbours)[:5]]
+            front = [f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in fields.items()]
+            front += ["related:", *(f"  - {json.dumps(link)}" for link in links)] if links else ["related: []"]
+            twin = "\n".join(["---", *front, "---", "", f"> Index of all pages: {DOCS_INDEX}", "", body])
+            (book / page).write_text(twin, encoding="utf-8")
+            full.append(twin)
+            note = markdown_note(body)
+            index.append(f"- [{label}]({BOOK_URL + quote(page)})" + (f": {note}" if note else ""))
+            sitemap_entry(url, date)
+            add_agent_html(book / html_page, "/docs/" + quote(page), date)
+        index.append("")
+    (build_dir / "llms.txt").write_text("\n".join(index), encoding="utf-8")
+    (build_dir / "llms-full.txt").write_text("\n".join(full), encoding="utf-8")
+    ET.indent(sitemap)
+    ET.ElementTree(sitemap).write(build_dir / "sitemap.xml", encoding="utf-8", xml_declaration=True)
+    (build_dir / "robots.txt").write_text(
+        f"User-agent: *\nAllow: /\nSitemap: {SITE_ORIGIN}/sitemap.xml\n", encoding="utf-8",
+    )
+
+
 def write_cache_headers(build_dir):
     # Cloudflare joins matching assignments unless the more specific rule detaches first.
     rules = ["/*\n  Cache-Control: no-cache\n"]
@@ -1164,6 +1524,13 @@ def write_cache_headers(build_dir):
         if path.is_file() and FINGERPRINT.search(path.name):
             url = "/" + path.relative_to(build_dir).as_posix()
             rules.append(f"{url}\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n")
+    rules.extend([
+        "/docs/*.md\n  Content-Type: text/markdown; charset=utf-8\n"
+        f'  X-Robots-Tag: noindex\n  Link: <{BOOK_URL}:splat>; rel="canonical"\n',
+        # These patterns sort after /docs/*.md so the directory canonical replaces the general one.
+        f'/docs/*/index.md\n  ! Link\n  Link: <{BOOK_URL}:splat/>; rel="canonical"\n',
+        f'/docs/index.md\n  ! Link\n  Link: <{BOOK_URL}>; rel="canonical"\n',
+    ])
     if len(rules) > 100:
         raise DocsError("the generated _headers exceeds Cloudflare's 100-rule limit")
     (build_dir / "_headers").write_text("\n".join(rules), encoding="utf-8")
@@ -1215,6 +1582,8 @@ def cmd_build():
             page.write_text(marked, encoding="utf-8")
     for name in ("index.html", "404.html", "_redirects"):
         shutil.copyfile(SITE / name, BUILD / name)
+    pages = summary_pages((SITE / "SUMMARY.md").read_text(encoding="utf-8"))
+    publish_agent_pages(DOCS, SITE, BUILD, page_history(DOCS, pages))
     bundle_site_assets(SITE / "assets", BUILD)
     write_cache_headers(BUILD)
     return cmd_check()
