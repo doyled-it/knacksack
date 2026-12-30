@@ -18,6 +18,12 @@ what knacksack found in the code. Findings are observations from the files it
 read. The launcher gets its rules from the publisher's table and the system
 profile.
 
+Claude Code can run inline shell commands and shell blocks marked with `!`
+when it loads a skill or command. The trust review reports how many files and
+shell command lines it finds. Add `-v` to see the counts for each file.
+`ks` does not review or sandbox these commands, and changes to them do not
+require a new executable approval. The advisory applies to Claude Code targets.
+
 ## What each platform enforces
 
 ### macOS

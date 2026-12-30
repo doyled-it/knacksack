@@ -1,6 +1,30 @@
 use super::*;
 use knacksack_index::code::{FilesSeen, Unfollowed};
 
+#[test]
+fn markdown_shell_note_wraps_and_sanitizes_details() {
+    let files = [knacksack_index::code::gaps::MarkdownShell {
+        path: "skills/one\u{1b}`/SKILL.md".into(),
+        inline_lines: 1,
+        fenced_lines: 2,
+    }];
+    for verbose in [false, true] {
+        let mut bytes = Vec::new();
+        write_markdown_shell(&mut bytes, &Theme::plain(60), &files, verbose, "  ", None).unwrap();
+        let output = String::from_utf8(bytes).unwrap();
+        let summary = concat!(
+            "  3 shell command lines in 1 file. Claude Code runs them\n",
+            "    when loading the skill or command. ks does not review or\n",
+            "    sandbox them.\n",
+        );
+        let detail = "    `skills/one'/SKILL.md` (1 inline, 2 fenced)\n";
+        assert_eq!(
+            output,
+            format!("{summary}{}", if verbose { detail } else { "" })
+        );
+    }
+}
+
 fn found(name: &str, file: &str, line: usize) -> Finding {
     Finding {
         name: name.into(),

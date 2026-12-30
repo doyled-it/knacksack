@@ -12,7 +12,7 @@ use crate::{
     executable::{PartSource, Runs, runs, runs_on_any},
     lock::{Approval, ApprovalKind, LockedPackage, approval_manifest},
     output::{
-        code::{CodeView, part_findings},
+        code::{self, CodeView, MarkdownShell, part_findings},
         diagnostic::Diagnostic,
         powers::write_review,
         sanitize::text,
@@ -147,6 +147,12 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
         let manifest = approval_manifest(&entries).map_err(|error| {
             Diagnostic::new("cannot read the package manifest", ExitCode::Failure).cause(error)
         })?;
+        let markdown_shell = code::markdown_shell(
+            &entries,
+            kind,
+            desired::targets(package, Agent::Claude),
+            &package.without,
+        );
         let requested: Vec<_> = executable
             .parts
             .iter()
@@ -190,10 +196,18 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
                 (&lock, manifest_dir),
                 (&executable.parts, &manifest, &sandbox),
                 &findings,
+                &markdown_shell,
                 globals.verbose > 0,
             )
         });
-        return Ok(render_local_info(globals, &theme, package, parts, review));
+        return Ok(render_local_info(
+            globals,
+            &theme,
+            package,
+            parts,
+            review,
+            &markdown_shell,
+        ));
     }
 
     let mut parts = package
@@ -231,7 +245,14 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
             package.name
         )],
     );
-    Ok(render_local_info(globals, &theme, package, parts, None))
+    Ok(render_local_info(
+        globals,
+        &theme,
+        package,
+        parts,
+        None,
+        &[],
+    ))
 }
 
 fn part_agents(source: PartSource, targets: &[Agent]) -> Vec<Agent> {
@@ -260,6 +281,7 @@ fn render_local_info<'a>(
     package: &LockedPackage,
     parts: impl Iterator<Item = LocalPart<'a>>,
     review: Option<Vec<ReviewSection>>,
+    markdown_shell: &[MarkdownShell],
 ) -> ExitCode {
     if globals.json {
         let mut result = sync::package(package);
@@ -276,6 +298,9 @@ fn render_local_info<'a>(
             part.sandbox.add_json_fields(&mut fields);
             fields
         }).collect::<Vec<_>>());
+        if !markdown_shell.is_empty() {
+            result["markdown_shell"] = json!(markdown_shell);
+        }
         return sync::data(globals, json!({"package": result}));
     }
     let _ = write_local_info(

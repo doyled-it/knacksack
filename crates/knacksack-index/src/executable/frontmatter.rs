@@ -63,11 +63,19 @@ fn block_range(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
     Some(start..start + block.len())
 }
 
-pub(crate) fn instruction_entries(entries: &[Entry]) -> Vec<&Entry> {
+pub(crate) fn instruction_entries(
+    entries: &[Entry],
+    agent: Option<crate::Agent>,
+) -> Vec<(&Entry, PartSource)> {
     let files = EntryFiles::new(entries);
     let mut loaders = LoaderView::new(entries, &files);
     let manifests: ManifestFiles = MANIFESTS
         .iter()
+        .filter(|&&path| match agent {
+            Some(crate::Agent::Claude) => path == MANIFESTS[0],
+            Some(crate::Agent::Codex) => path == MANIFESTS[1],
+            None => true,
+        })
         .filter_map(
             |path| match loaders.load(path, Loader::Manifest).ok().flatten()? {
                 (path, Value::Object(manifest)) => Some((path, manifest)),
@@ -79,9 +87,21 @@ pub(crate) fn instruction_entries(entries: &[Entry]) -> Vec<&Entry> {
     let bare_skill = MANIFESTS
         .iter()
         .all(|path| !loaders.paths.contains_key(*path));
+    let claude = agent == Some(crate::Agent::Claude);
+    let overrides = |key| {
+        claude
+            && manifests
+                .iter()
+                .any(|(_, manifest)| manifest.contains_key(key))
+    };
+    let default_commands = !overrides("commands");
+    let root_skill = bare_skill
+        || (claude
+            && !overrides("skills")
+            && !loaders.paths.keys().any(|path| path.starts_with("skills/")));
     let mut components: Vec<_> = entries
         .iter()
-        .filter(|entry| {
+        .filter_map(|entry| {
             let folded = fold_package_path(&entry.path);
             if entry.kind == EntryKind::Symlink
                 || !is_markdown(&folded)
@@ -94,19 +114,21 @@ pub(crate) fn instruction_entries(entries: &[Entry]) -> Vec<&Entry> {
                     })
                 })
             {
-                return false;
+                return None;
             }
-            let conventional = folded
-                .split_once('/')
-                .is_some_and(|(root, _)| matches!(root, "skills" | "commands"));
-            let listed = matches!(
-                component_source(&roots, &folded),
+            let conventional = folded.split_once('/').is_some_and(|(root, _)| {
+                root == "skills" || (root == "commands" && default_commands)
+            });
+            let listed = component_source(&roots, &folded);
+            let is_listed = matches!(
+                listed,
                 Some(PartSource::SkillFrontmatterHook | PartSource::CommandFrontmatterHook)
             );
-            conventional || listed || (bare_skill && folded == "skill.md")
+            (conventional || is_listed || (root_skill && folded == "skill.md"))
+                .then(|| (entry, listed.unwrap_or_else(|| source(&folded))))
         })
         .collect();
-    components.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    components.sort_unstable_by(|(a, _), (b, _)| a.path.cmp(&b.path));
     components
 }
 

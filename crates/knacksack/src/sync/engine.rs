@@ -1144,7 +1144,15 @@ impl Engine<'_> {
                             && accepted.is_none()
                             && !(request.locked && new_approvals)))
                 {
-                    trust::describe_code_findings(&mut report.needed, &prepared);
+                    let claude = agents
+                        .iter()
+                        .any(|adapter| adapter.agent() == Agent::Claude);
+                    trust::describe_code_findings(&mut report.needed, &prepared, |name| {
+                        claude
+                            && report.lock.packages.iter().any(|package| {
+                                package.name == name && desired::targets(package, Agent::Claude)
+                            })
+                    });
                 }
                 if request.locked && new_approvals {
                     report.blocked = Some(

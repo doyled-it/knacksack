@@ -161,13 +161,14 @@ fn counts_only_shell_lines_in_skill_and_command_bodies() {
     let entries = [
         file(
             "SKILL.md",
-            "\u{feff}---\r\nnotes: |\r\n  !`metadata`\r\n---\r\n  !``echo `text` `` tail\r\n!`unclosed\r\nparagraph !`other`\r\n~~~zsh\r\nfirst\r\n\r\n~~~\r\n```text\r\n!`literal`\r\n```\r\n",
+            "\u{feff}---\r\nnotes: |\r\n  !`metadata`\r\n---\r\n  !``echo `text` `` tail\r\n!`unclosed\r\n- Context: !`other` !`also on this line`\r\nKEY=!`literal`\r\n```!\r\nfirst\r\n\r\n```\r\n```text\r\n!`literal`\r\n```\r\n",
         ),
         file(
             "commands/check.md",
-            "```sh\nfirst\n```\n```bash\nsecond\n```\n~~~shell\nthird\n",
+            "```sh\nexample\n```\n~~~!\nexample\n~~~\n````!\nfirst\nsecond\nthird\n````\n",
         ),
         file("skills/nested/SKILL.md", "!`inline`\n"),
+        file("skills/nested/reference.md", "!`not loaded as a skill`\n"),
         file("agents/ignored.md", "!`inline`\n"),
         file("README.md", "!`inline`\n"),
     ];
@@ -178,11 +179,29 @@ fn counts_only_shell_lines_in_skill_and_command_bodies() {
             .map(|item| (item.path.as_str(), item.inline_lines, item.fenced_lines))
             .collect::<Vec<_>>(),
         [
-            ("SKILL.md", 1, 2),
+            ("SKILL.md", 2, 2),
             ("commands/check.md", 0, 3),
             ("skills/nested/SKILL.md", 1, 0)
         ]
     );
+}
+
+#[test]
+fn markdown_shell_respects_claude_component_locations() {
+    let entries = [
+        file(
+            ".claude-plugin/plugin.json",
+            r#"{"name":"sample","commands":"./custom"}"#,
+        ),
+        file("SKILL.md", "!`root skill`\n"),
+        file("commands/default.md", "!`ignored default`\n"),
+        file("custom/extra.md", "!`loaded command`\n"),
+    ];
+    let paths: Vec<_> = markdown_shell(&entries)
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    assert_eq!(paths, ["SKILL.md", "custom/extra.md"]);
 }
 
 #[test]

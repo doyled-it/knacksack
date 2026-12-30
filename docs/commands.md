@@ -242,6 +242,10 @@ parts a targeted agent loads in the queried package. `code` uses the
 is available or a loader cannot be read. Text output warns when a loader
 cannot be read.
 
+For the queried package, the text view also counts shell command lines in
+skills and commands that target Claude Code. `-v` shows the counts by file.
+JSON uses `markdown_shell` with the same file entries as local info.
+
 For a missing cached remote tree, run `ks lock --restore-cache` in the
 same scope, then repeat the query shown by `ks why`.
 
@@ -374,6 +378,11 @@ the launch command requests a download on every start. `files` gives `read` path
 `reader_version` identifies the reader's findings format. JSON lists
 include every observation regardless of `-v`.
 
+For Claude Code targets, both views report shell command lines in skill and
+command Markdown. `-v` shows the file paths and counts. When there are
+matches, JSON includes `package.markdown_shell`, an array of entries with
+`path`, `inline_lines`, and `fenced_lines`.
+
 Lock-only labels can name the definition file only when the part ID carries
 the path. For example, a language server approval records `pyright-lsp`
 without the path to its loader. This also applies to approval comparisons
@@ -424,11 +433,17 @@ default view shows one definition-site location per name in each group.
 Use `-v` to list every distinct finding and each location the reader could
 not follow. `--quiet` suppresses these notes.
 
-With `--json`, findings appear only in the top-level `code` array, which
+With `--json`, executable findings appear in the top-level `code` array, which
 contains `{plugin, plugin_path, kind, id, path, code, sandbox}` entries. `plugin` is
 the manifest package name, or the package folder name if the manifest gives
 none. `plugin_path` is relative to the checked folder, or null for the checked
 folder itself. `path` is relative to the package folder. `code` uses the
+[local info format](#ks-info).
+
+For Claude Code targets, `ks check` also reports shell command lines in skill
+and command Markdown. Use `-v` to see counts by file. `--quiet` hides the text
+note. When there are matches, JSON includes a top-level `markdown_shell` array
+with `{plugin, plugin_path, files}` entries. Each entry in `files` uses the
 [local info format](#ks-info).
 
 If the root `SKILL.md` of a bare skill or plugin is a symlink, `ks check`, `ks lock`, and `ks sync` report that plugin components cannot be symlinks. Installation copies the entire source tree, so this also applies to a root file outside the plugin's declared components. Replace the symlink with a regular file.

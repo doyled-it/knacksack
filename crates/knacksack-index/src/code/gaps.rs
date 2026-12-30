@@ -5,12 +5,18 @@
 
 use std::collections::BTreeSet;
 
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{CodeFindings, MAX_INPUT_BYTES, follow};
 use crate::{
+    Agent,
     checksum::{Entry, EntryKind, fold_package_path},
-    executable::{ExecutableParts, frontmatter},
+    executable::{
+        ExecutableParts, PartSource,
+        applicability::{Runs, runs},
+        frontmatter,
+    },
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -30,7 +36,7 @@ pub struct UnreadBinFile {
     pub reason: UnreadReason,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct MarkdownShell {
     pub path: String,
     pub inline_lines: usize,
@@ -109,12 +115,20 @@ fn script_locations(entries: &[Entry]) -> Vec<(&Entry, Location)> {
     locations
 }
 
-/// Count inline shell commands and fenced shell body lines in skill and command Markdown.
+/// Count Claude Code inline shell commands and fenced shell body lines in skill and command Markdown.
 /// Omit files with no matching lines and bodies over the per-file reading limit.
 pub fn markdown_shell(entries: &[Entry]) -> Vec<MarkdownShell> {
-    frontmatter::instruction_entries(entries)
+    frontmatter::instruction_entries(entries, Some(Agent::Claude))
         .into_iter()
-        .filter_map(|entry| {
+        .filter_map(|(entry, source)| {
+            let path = fold_package_path(&entry.path);
+            let basename = path.rsplit('/').next()?;
+            if runs(Agent::Claude, source) != Runs::Yes
+                || (source == PartSource::SkillFrontmatterHook && basename != "skill.md")
+                || !basename.ends_with(".md")
+            {
+                return None;
+            }
             let body = match frontmatter::split(&entry.bytes) {
                 Some((_, body)) => body?,
                 None => &entry.bytes,
@@ -152,12 +166,8 @@ fn shell_lines(text: &str) -> (usize, usize) {
         } else if let Some((ch, width, info)) = marker
             && (ch != b'`' || !info.contains('`'))
         {
-            open = Some((ch, width, matches!(info, "sh" | "bash" | "zsh" | "shell")));
-        } else if line
-            .trim_start()
-            .strip_prefix('!')
-            .is_some_and(starts_code_span)
-        {
+            open = Some((ch, width, ch == b'`' && info == "!"));
+        } else if has_inline_shell(line) {
             inline += 1;
         }
     }
@@ -177,21 +187,36 @@ fn fence(line: &str) -> Option<(u8, usize, &str)> {
     (width >= 3).then(|| (ch, width, text[width..].trim()))
 }
 
-fn starts_code_span(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let width = bytes.iter().take_while(|&&byte| byte == b'`').count();
-    width > 0
-        && bytes[width..]
-            .chunk_by(|a, b| (*a == b'`') == (*b == b'`'))
-            .any(|run| run[0] == b'`' && run.len() == width)
+fn has_inline_shell(line: &str) -> bool {
+    let mut openings = BTreeSet::new();
+    let mut offset = 0;
+    for run in line
+        .as_bytes()
+        .chunk_by(|a, b| (*a == b'`') == (*b == b'`'))
+    {
+        let start = offset;
+        offset += run.len();
+        if run[0] != b'`' {
+            continue;
+        }
+        if openings.contains(&run.len()) {
+            return true;
+        }
+        if let Some(prefix) = line[..start].strip_suffix('!')
+            && (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+        {
+            openings.insert(run.len());
+        }
+    }
+    false
 }
 
 /// Return literal tool patterns in publisher order, including repeated patterns.
 /// Malformed or oversized frontmatter is omitted.
 pub fn allowed_tools(entries: &[Entry]) -> Vec<AllowedTools> {
-    frontmatter::instruction_entries(entries)
+    frontmatter::instruction_entries(entries, None)
         .into_iter()
-        .filter_map(|entry| {
+        .filter_map(|(entry, _)| {
             let (block, body) = frontmatter::split(&entry.bytes)?;
             body?;
             let document = frontmatter::parse(block).ok()?;
