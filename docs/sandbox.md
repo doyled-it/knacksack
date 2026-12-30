@@ -1,27 +1,27 @@
-# How knacksack sandboxes plugin commands
-
 <!-- diataxis: explanation -->
 
-During sync, `ks` builds wrappers from publisher-declared powers and the system profile. The review shows the declaration, enforced limits and code observations.
+# How knacksack sandboxes plugin commands
+
+During sync, `ks` builds wrappers from the publisher’s declared powers and the system profile. The review shows the declaration, enforced limits, and code observations.
 
 | Launch | Enforcement |
 | --- | --- |
-| Command hooks, stdio MCP, LSP, monitors, command settings, remote MCP header helpers | Wrapped with a powers table. Empty tables use system and plugin runtime grants. Absent tables leave commands as authored. |
-| HTTP and prompt hooks, remote MCP requests, in-process modules | Agent-run. For remote MCP, only the header helper can be wrapped. |
-| Claude Code configuration substitutions inside encoded shell text | Run as authored. |
+| Command hooks, stdio MCP servers, LSP servers, monitors, command settings, and remote MCP header helpers | A powers table enables wrapping. An empty table uses system and plugin runtime grants. Without a table, the command runs as authored. |
+| HTTP and prompt hooks, remote MCP requests, and in-process modules | The agent runs these. For remote MCP, only the header helper can be wrapped. |
+| Encoded shell text containing Claude Code configuration substitutions | Runs as authored. |
 
-Claude Code can run inline shell commands and shell blocks marked with `!`
-when it loads a skill or command. The count follows Claude Code's matching
-rules across the whole Markdown body, so it can include examples inside
-ordinary code fences. A line that matches both forms counts once, as fenced.
-The trust review shows the advisory when it reviews the package. `ks sync`
-and `ks add` also show it when installing or changing a package that has no
-approval entry in the review. With `--trust`, which shows no review, they show
-it for every package they install or change. A dry run with approvals to review
-still shows the advisory in the review. This standalone note goes to stderr in text mode
-and is hidden by `--quiet` and `--json`. Add `-v` to see the counts for each file.
-The advisory applies to Claude Code targets. `ks` does not review or sandbox
-these commands, and changes to them do not require a new executable approval.
+Claude Code runs inline shell commands and shell blocks marked with `!` when it loads a skill or command. `ks` counts them and shows an advisory:
+
+- `ks` does not review or sandbox these commands. Changing them needs no new approval.
+- The advisory applies to Claude Code targets only.
+- The count follows Claude Code's matching rules across the whole Markdown body, including examples inside ordinary code fences.
+- A line that matches both forms counts once, as fenced.
+- **In a trust review.** The advisory appears in the review.
+- **Installing or changing a package with no approval entry.** `ks sync` and `ks add` show it as a note.
+- **With `--trust`.** No review is shown, so the note appears for every package installed or changed.
+- **Dry run with approvals to review.** The advisory stays in the review.
+- The note goes to stderr. `--quiet` and `--json` hide it.
+- Add `-v` to see counts for each file.
 
 ## What each platform enforces
 
@@ -34,76 +34,195 @@ these commands, and changes to them do not require a new executable approval.
 5. **Linux with declared hosts.** TCP is unrestricted. UDP remains available in either case.
 6. **Windows.** Commands run without the knacksack sandbox.
 
-On macOS and Linux, `fs.read` and `fs.write` grant file access, `env` adds inherited names, and `exec` grants direct starts.
+On macOS and Linux, declared powers add to the runtime grants.
+
+| Field | Effect |
+| --- | --- |
+| `fs.read` | Adds read grants. Defaults to no extra paths. |
+| `fs.write` | Adds write grants. Defaults to no extra paths. |
+| `env` | Adds inherited variables by name. Defaults to no extra names. |
+| `exec` | Grants direct program launches. Defaults to no extra programs. |
+| `net` | Lists hosts. Defaults to an empty list, with the effects described above. |
 
 ### macOS
 
-Seatbelt limits files, execution and outbound connections. It allows direct launches only at granted paths, including resolved declared programs. The launcher filters the environment. An empty `net` denies outbound connections. With declared hosts, clients must use the local HTTP proxy, which checks destinations.
+- Seatbelt permits direct launches only at granted paths, including resolved declared programs.
+- Clients must use the local HTTP proxy, which checks destinations against the declared hosts. Direct outbound connections are blocked.
 
 ### Linux
 
-Landlock filters access. The launcher filters environment variables.
-
-| ABI | Limits |
+| Landlock ABI | Limits |
 | --- | --- |
-| 1 (Linux 5.13 with Landlock) | Files and direct execution. |
+| 1 (Linux 5.13 with Landlock) | Limits file access and direct execution. |
 | 3 (Linux 6.2 or backport) | Adds truncation limits. |
-| 4 (Linux 6.7) | Empty `net` blocks TCP connect and bind. Specifying hosts leaves TCP unrestricted. |
+| 4 (Linux 6.7) | Blocks TCP connect and bind when no hosts are declared. Declared hosts leave TCP unrestricted. |
 | 6 | Scopes abstract Unix sockets and signals. |
 
-UDP, raw and pathname Unix sockets remain available. Children inherit the sandbox. Allowed interpreters can execute readable code from files or memory under the same rules.
-
-- Grant only paths present at launch. To create entries, declare an existing writable parent, which covers descendants.
-- Without Landlock, new or rebuilt commands run as authored. An existing wrapper stops if it cannot apply the rules.
+- UDP, raw sockets, and pathname Unix sockets remain available.
+- Children inherit the sandbox.
+- Allowed interpreters can execute readable code from files or memory under the same rules.
+- A declared path that is missing at launch receives no grant.
+- To create new entries, declare an existing writable parent. The grant covers its descendants.
+- **Landlock unavailable at sync.** New or rebuilt commands run as authored.
+- **An existing wrapper cannot apply the rules.** It stops before launching the command.
 
 ### Windows
 
-Displays declarations and runs commands as authored.
+The review still displays declarations.
 
 ## Generated launcher contract
 
-The generated command starts with the absolute launcher link under the
-knacksack state directory:
+A generated command starts with the absolute launcher link in the knacksack state directory:
 
 ```text
-<state_dir>/bin/ks exec --powers <base64url-table> --part <part-id> -- <program> <args>
+<state_dir>/bin/ks exec --powers <base64url-table> \
+  --part <part-id> -- <program> <args>
 ```
 
-`--powers` carries the canonical powers table as unpadded base64url JSON. `--part` identifies the definition in diagnostics. Optional agent/plugin context and `--command-b64` carry launch context and shell text. Regenerate this internal contract with `ks sync`.
+| Option or argument | Purpose |
+| --- | --- |
+| `--powers` | Required. Canonical powers table as unpadded base64url JSON. |
+| `--part` | Required. Identifies the definition in diagnostics. |
+| Agent or plugin context | Optional. Supplies launch context, including the plugin directory when needed. |
+| `--command-b64` | Optional. Supplies encoded shell text in place of the program and arguments. |
+| `--blocking` | Off by default. Changes the [pre-launch failure status](#when-a-command-fails). |
 
-- Resolves symlinks, `~` (agent home) and `./` (working directory) at launch. Missing programs and Windows-style `exec` entries grant nothing on macOS/Linux. The requested program must exist.
-- Uses a filtered environment and persistent per-part `TMPDIR`. Doctor reports age and size above thresholds. zsh's `TMPPREFIX` points there on macOS and Linux.
-- Before launch, failures exit 126 or 2 with `--blocking`. After launch, the program or OS launcher supplies status.
-- Simple Claude Code hooks expand agent placeholders in the outer shell. Encoded commands substitute supported paths in the launcher.
+- Sync regenerates this internal command when it rebuilds the plugin.
+- The launcher resolves symlinks at launch.
+- It expands `~` to the agent’s home and `./` to the working directory.
+- Missing programs and Windows-style `exec` entries grant nothing on macOS or Linux.
+- The program the launcher starts must exist.
+- Each part gets a private `TMPDIR` that persists across launches.
+- Doctor reports temporary folders that exceed its age or size thresholds.
+- On macOS and Linux, zsh uses a `TMPPREFIX` inside that directory.
+- **Simple Claude Code hook.** The outer shell expands agent placeholders.
+- **Encoded command.** The launcher substitutes supported paths.
 
 ## Limits to account for
 
-- **Network.** Wildcards include all subdomains, including other tenants. macOS proxy DNS has no deadline. The proxy reports denials to clients and logs them locally. File and program denials surface as process errors. For custom CAs, provide a readable bundle. System-keychain-only HTTPS trust may fail. The runtime proof did not verify it.
-- **Files.** On macOS, a program outside `bin` can grant reads to its resolved parent, excluding root, home and its ancestors. Working directory grants expose immediate names only. Contents and metadata need separate grants.
-- **Environment.** Keeps base and allowlisted agent variables. Declare each `CLAUDE_PLUGIN_OPTION_<KEY>` the part uses. Open descriptors retain access across exec.
-- **Processes.** SIGKILL to the macOS proxy supervisor can leave the child running. Linux sets a parent-death signal for the part, which its children do not inherit.
+### Network
+
+- Wildcards include every subdomain, including those of other tenants.
+- macOS proxy DNS has no deadline.
+- The proxy tells clients when it denies a request and logs the denial locally.
+- Provide a readable bundle for custom certificate authorities.
+- HTTPS trust based solely on the system keychain may fail. The runtime proof did not verify it.
+
+### Files
+
+- On macOS and Linux, a resolved executable can grant reads to its parent directory.
+- **Parent named `bin`.** The grant usually covers the directory above `bin`.
+- **The directory above `bin` is directly inside your home directory.** The grant covers only `bin`.
+- **The directory above `bin` is `/opt`, `/usr/local`, or `/opt/homebrew`.** The grant covers only `bin`.
+- No grant is added if the folder it would cover is `/`, your home directory, or a folder containing it.
+- Working directory grants expose immediate entry names only.
+- File contents and metadata need separate grants.
 
 > [!WARNING]
-> macOS Bash 3.2 here-docs use shared `/tmp/sh-thd-<digits>` names. Other processes can read or overwrite contents or occupy a name first. Symlinks under those names grant no target access. Bash can check `/tmp` writability. Listing it or changing other entries requires separate grants.
+> macOS Bash 3.2 here-docs use shared pathnames of the form `/tmp/sh-thd-<digits>`.
+>
+> - Other processes can read or overwrite contents or claim a name first.
+> - Symlinks with those names grant no access to their targets.
+> - Bash can check whether `/tmp` is writable.
+> - Listing `/tmp` or changing other entries needs separate grants.
 
-> [!IMPORTANT]
-> If the launcher link or target disappears, shell hooks exit 127 and blocking hooks fail open until sync repairs the link.
+### Environment and processes
+
+- The launcher keeps base and allowlisted agent variables.
+- Declare each `CLAUDE_PLUGIN_OPTION_<KEY>` variable the part uses.
+- Open file descriptors retain access across exec.
+- SIGKILL to the macOS proxy supervisor can leave its child running.
+- On Linux, the launched part gets a parent-death signal. Its children do not inherit this setting.
 
 ## When a command fails
 
-| Symptom | Action |
+### Exit status
+
+| Condition | Result |
 | --- | --- |
-| Missing launcher, Linux limits or proxy failures | Run scoped [`ks doctor`](doctor-adopt.md#ks-doctor). Use `-v` for recent proxy denials. Ask the publisher to declare missing destinations. |
-| Agent sandbox blocks launch probe | Sync keeps unchanged wrappers and leaves new or changed commands unwrapped. Run `ks sync` where the sandbox can start. |
-| Disable or restore wrappers | Use `ks sync --no-sandbox` or plain sync on a supported system. Changing managed Codex trust needs consent. Unattended review-only runs warn and keep the current generation. Repeat with `--trust`, then restart affected agents. |
-| Stale Claude Code hooks or MCP commands | Doctor reports stale copies. Sync refreshes registrations through Claude Code's CLI before reporting a generation switch. Generated manifests use a file fingerprint in the version. The lock and `ks list` keep the source version. |
+| Launcher fails before starting the command | Exit 126 by default or 2 with `--blocking`. |
+| Launcher link or target is missing | Shell hooks exit 127. Blocking hooks fail open until sync repairs the link. |
+| Launcher starts the command | The program or OS launcher supplies the exit status. |
+| Filesystem or program access is denied | The process sees an error. |
+
+> [!IMPORTANT]
+> If the launcher link or target disappears, blocking hooks fail open until sync repairs the link.
+
+### Diagnose or rebuild wrappers
+
+| Symptom or goal | Action |
+| --- | --- |
+| Missing launcher, Linux limits, or proxy failures | Run scoped [`ks doctor`](doctor-adopt.md#ks-doctor). Use `-v` for the recent proxy denial count. Ask the publisher to declare missing destinations. |
+| Agent sandbox blocks the launch probe | Sync keeps unchanged wrappers. New or changed commands run unwrapped. Run sync where the sandbox can start. |
+| Disable or restore wrappers | Use `ks sync --no-sandbox` to disable wrappers. Run plain sync on a supported system to restore them. |
+| Restore or disable wrappers when managed Codex trust would change | Consent is required. An unattended review-only run warns and keeps the current generation. Repeat with `--trust` after review, then restart affected agents. |
+| Stale Claude Code hooks or MCP commands | Doctor reports stale copies. Sync refreshes registrations through Claude Code’s CLI before reporting a generation switch. |
+
+- Generated Claude Code manifests include a file fingerprint in their version.
+- The lock and `ks list` keep the source version.
 
 ## Reading JSON
 
-`sandbox` contains `mode`, `not_enforced` and `reason`. If agents differ, `sandbox` is null and `sandbox_by_agent` maps agents to the same object.
+The sandbox status describes each executable part.
 
-- **Mode:** `enforced`, `partial`, `helper_only`, `none`, `off`, `unsandboxed`, `declared_only`. In `helper_only`, the agent connects without the `net` limit. Registry-only info may lack a local command.
-- **Limits:** `fs` (files), `exec` (direct starts), `env` (inherited environment), `net` (network), `udp`, `unix_sockets` (pathname), `truncate`, and `exec_ceiling` (indirect execution on Linux, where Landlock limits direct starts).
-- **Reason:** null if no explanation is needed, or `disabled`, `probe_failed`, `no_landlock`, `wrapped_without_landlock`, `no_seatbelt`, `wrapped_without_seatbelt`, `unsupported_platform`, `no_table`, `agent_launch`, `agent_does_not_run`, `user_config_in_encoded_command`, `command_form_unavailable`, `installed_unwrapped`, `linux_host_allowlist`, `linux_tcp_unavailable`.
+| Field | Meaning |
+| --- | --- |
+| `sandbox` | Common status object. Null if agents differ or no targeted agent runs the part. |
+| `sandbox_by_agent` | Maps agents to their status objects when those objects differ. Otherwise omitted. |
+
+### Fields in a status object
+
+| Status field | Meaning |
+| --- | --- |
+| `mode` | Enforcement category. |
+| `not_enforced` | Limits the sandbox does not enforce. |
+| `reason` | Explanation code. Null if no explanation is needed. |
+
+### Enforcement modes
+
+| Mode | Meaning |
+| --- | --- |
+| `enforced` | The wrapper enforces every limit. |
+| `partial` | The wrapper leaves some limits unenforced. |
+| `helper_only` | The wrapper covers a remote MCP header helper. The agent makes the server connection without the `net` limit. |
+| `none` | The platform cannot apply the sandbox. |
+| `off` | Wrapping was disabled or the launch probe failed. |
+| `unsandboxed` | The publisher provided no powers table. |
+| `declared_only` | No wrapper limits apply, for example to an agent-run part or an unwrapped command. See `reason`. |
+
+### Unenforced limits
+
+| Limit | Meaning |
+| --- | --- |
+| `fs` | File access. |
+| `exec` | Direct program launches. |
+| `env` | Inherited environment. |
+| `net` | Network access. |
+| `udp` | UDP sockets. |
+| `unix_sockets` | Pathname Unix sockets. |
+| `truncate` | File truncation. |
+| `exec_ceiling` | Indirect execution on Linux, where Landlock limits direct starts. |
+
+### Reason codes
+
+Registry-only info may lack a local command.
+
+| Reason | Meaning |
+| --- | --- |
+| `disabled` | The run disabled wrappers. |
+| `probe_failed` | The launcher failed its probe. |
+| `no_landlock` | Landlock is unavailable. |
+| `wrapped_without_landlock` | The installed wrapper requires Landlock, which is unavailable. |
+| `no_seatbelt` | Seatbelt is unavailable. |
+| `wrapped_without_seatbelt` | The installed wrapper requires Seatbelt, which is unavailable. |
+| `unsupported_platform` | The platform does not support the sandbox. |
+| `no_table` | The publisher provided no powers table. |
+| `agent_launch` | The agent runs the part directly. |
+| `agent_does_not_run` | This agent does not run the part. |
+| `user_config_in_encoded_command` | Encoded shell text uses agent configuration substitutions. |
+| `command_form_unavailable` | The status has no local command form to check. |
+| `installed_unwrapped` | The installed command has no wrapper. |
+| `linux_host_allowlist` | Linux accepts a host declaration without restricting TCP to those hosts. |
+| `linux_tcp_unavailable` | The Landlock ABI lacks TCP controls. |
 
 See [authoring powers](authoring.md#check-your-work) and [sync](commands.md#ks-sync).
