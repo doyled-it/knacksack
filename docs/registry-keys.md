@@ -67,11 +67,17 @@ $ registry-tools gen-key --id <key-id> --out <dir>
 - Generation and key-list signing reject public values matching local seeds.
 - This check covers seeds in the same directory or directly inside `KS_REGISTRY_KEYS_DIR`.
 - Use untagged base64 public values in client pins and the signed JSON.
+- The examples use staging.
 - Run the examples from the repository root with the key directory outside it.
 - **Staging.** The deployment ID is `staging`.
 - **Production.** Repeat the full procedure with `production` as the deployment ID and its own custody.
 
 ## Initialize an environment
+
+> [!WARNING]
+> The script prints a Wrangler upload command with stdin redirected from the online seed file.
+> **To upload during initialization, only when the deployment context is ready,** add `--run-wrangler` to the initial command.
+> **Upload fails.** Run the printed retry command manually because `init` refuses an already installed list.
 
 1. Start the ceremony:
 
@@ -92,11 +98,6 @@ $ registry-tools gen-key --id <key-id> --out <dir>
 
 - Initialization generates one root key, one online key, and three operator keys.
 - It signs and verifies the initial list at serial 1.
-
-> [!WARNING]
-> The script prints a Wrangler upload command with stdin redirected from the online seed file.
-> **Upload during initialization only when the deployment context is ready.** Add `--run-wrangler` to the initial command.
-> **Upload fails.** Run the printed retry command manually because `init` refuses an already installed list.
 
 | Option | Default and effect |
 | --- | --- |
@@ -246,7 +247,7 @@ The script defaults to the latest locally generated online key.
 
 Follow the [operator request procedure](registry-deploy.md#operator-requests-and-takedowns).
 
-1. Check the exact JSON body file, deployment ID, action, timestamp, and nonce.
+1. Each signer checks the exact JSON body file, deployment ID, action, timestamp, and nonce before signing.
 2. Run `registry-tools operator-sign` once per custodian.
 3. Pass the same body, action, timestamp, and nonce to `registry-tools operator-assemble`.
 4. Include each returned signature file in the assembly.

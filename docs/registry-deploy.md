@@ -9,10 +9,12 @@ A Cloudflare Worker serves the public index from R2 and routes writes and health
 - It records workflow pins and holds.
 - It commits signed metadata last.
 
+**Scheduled jobs**
+
 - **Hourly:** release due holds and retry stale or missing metadata.
 - **Daily:** re-sign the index and export pins and holds to the private R2 prefix `_state/`.
 
-- See the [service reference](registry-service.md) and [index format](registry-index.md).
+See the [service reference](registry-service.md) and [index format](registry-index.md).
 
 ## Environments
 
@@ -24,13 +26,9 @@ Use the settings for the environment you are deploying.
 | R2 bucket | `knacksack-registry-staging` | `knacksack-registry-production` |
 | Deployment ID | `staging` | `production` |
 | OIDC audience | `knacksack-registry-staging` | `knacksack-registry` |
+| Custom domain | <code>registry-staging.<wbr>knacksack.<wbr>doyled-it.com</code> | <code>registry.<wbr>knacksack.<wbr>doyled-it.com</code> |
 
-| Environment | Custom domain |
-| --- | --- |
-| Staging | `registry-staging.knacksack.doyled-it.com` |
-| Production | `registry.knacksack.doyled-it.com` |
-
-**Dedicated resources**
+**Each environment has its own**
 
 - `WRITER` namespace.
 - GitHub OAuth app and client ID.
@@ -100,6 +98,8 @@ Complete staging first, then repeat for production.
 - `worker-build`
 - The locked Rust toolchain
 
+### Prepare accounts
+
 1. Create or select the Cloudflare account.
 
 2. Enable multifactor authentication.
@@ -138,174 +138,183 @@ Complete staging first, then repeat for production.
 
 19. Create the public staging sample repository for publish and read checks.
 
-20. Record the abuse and security response targets.
+### Record limits and custody
 
-21. Record the key-list lifetime.
+1. Record the abuse and security response targets.
 
-22. Record the hold period.
+2. Record the key-list lifetime.
 
-23. Record the minimum account age.
+3. Record the hold period.
 
-24. Record the daily limits.
+4. Record the minimum account age.
 
-25. Name the second backup holder.
+5. Record the daily limits.
 
-26. **Confirm separate offline custody.**
+6. Name the second backup holder.
 
-27. Build the operator tools:
+7. **Confirm separate offline custody.**
 
-    ```console
-    $ cargo build -p registry-tools --locked
-    ```
+### Bootstrap and keys
 
-28. Put the binary on PATH or set `KS_REGISTRY_TOOLS`.
+1. Build the operator tools:
 
-29. Sign in on the deployment workstation:
+   ```console
+   $ cargo build -p registry-tools --locked
+   ```
 
-    ```console
-    $ wrangler login
-    ```
+2. Put the binary on PATH or set `KS_REGISTRY_TOOLS`.
 
-30. **Start bootstrap from a terminal**:
+3. Sign in on the deployment workstation:
 
-    ```console
-    $ scripts/registry/bootstrap.sh "$env" --yes
-    ```
+   ```console
+   $ wrangler login
+   ```
 
-31. Type the environment name.
+4. **Start bootstrap from a terminal**:
 
-32. **Enter each secret at its own Wrangler prompt.**
+   ```console
+   $ scripts/registry/bootstrap.sh "$env" --yes
+   ```
 
-33. **Wrangler offers to create the initial Worker.** Verify the account and name before accepting.
+5. Type the environment name.
 
-34. **Point `KS_REGISTRY_KEYS_DIR` at offline signing media.**
+6. **Enter each secret at its own Wrangler prompt.**
 
-35. Initialize the environment's keys:
+7. **Wrangler offers to create the initial Worker.** Verify the account and name before accepting.
 
-    ```console
-    $ scripts/registry/ceremony.sh init "$env"
-    ```
+8. **Point `KS_REGISTRY_KEYS_DIR` at offline signing media.**
 
-36. **Back up the root.** See the [key ceremony](registry-keys.md#initialize-an-environment).
+9. Initialize the environment's keys:
 
-37. **Distribute the operator keys.** See the [key ceremony](registry-keys.md#initialize-an-environment).
+   ```console
+   $ scripts/registry/ceremony.sh init "$env"
+   ```
 
-38. **In the Worker configuration directory, run the printed `wrangler secret put ONLINE_KEY_SEED` command.** Supply the seed on stdin.
+10. **Back up the root.** See the [key ceremony](registry-keys.md#initialize-an-environment).
 
-39. **Keep root and operator seeds in offline custody.**
+11. **Distribute the operator keys.** See the [key ceremony](registry-keys.md#initialize-an-environment).
 
-40. Set `CONTACT_DOMAIN` in `crates/registry-worker/wrangler.jsonc`.
+12. **In the Worker configuration directory, run the printed `wrangler secret put ONLINE_KEY_SEED` command.** Supply the seed on stdin.
 
-41. Set `ONLINE_KEY_ID` in that file.
+13. **Keep root and operator seeds in offline custody.**
 
-42. Set `OAUTH_CLIENT_ID` in that file.
+### Configure and publish keys
 
-43. Copy `transfer_threshold` from the `ServiceConfig` output of `registry-tools config-fragment` into `SERVICE_CONFIG_OVERLAY` before any table.
+1. Set `CONTACT_DOMAIN` in `crates/registry-worker/wrangler.jsonc`.
 
-44. Copy the complete `[root_keys]` and `[operator_keys]` tables from that output.
+2. Set `ONLINE_KEY_ID` in that file.
 
-45. Keep the existing `deployment_id` and OIDC audience lines.
+3. Set `OAUTH_CLIENT_ID` in that file.
 
-46. Commit the configuration.
+4. Copy `transfer_threshold` from the `ServiceConfig` output of `registry-tools config-fragment` into `SERVICE_CONFIG_OVERLAY` before any table.
 
-47. Push the configuration before deployment.
+5. Copy the complete `[root_keys]` and `[operator_keys]` tables from that output.
 
-48. Set `KS_REGISTRY_ROOT_KEYS` to the configured roots as whitespace-separated `id:base64` values without the `ed25519-public:` file marker.
+6. Keep the existing `deployment_id` and OIDC audience lines.
 
-49. Publish the key list:
+7. Commit the configuration.
+
+8. Push the configuration before deployment.
+
+9. Set `KS_REGISTRY_ROOT_KEYS` to the configured roots as whitespace-separated `id:base64` values without the `ed25519-public:` file marker.
+
+**First list with an unreachable public endpoint.** Add `--live-list-unreachable` to the command below. Before accepting the warning, confirm the serial against the deployment records.
+
+10. Publish the key list:
 
     ```console
     $ scripts/registry/publish-keys.sh "$env" "$KS_REGISTRY_KEYS_DIR/$env/keys.json" --yes
     ```
 
-50. **First list with an unreachable public endpoint.** Add `--live-list-unreachable` to the publish command.
+### Deploy
 
-51. **Before accepting the warning, confirm the serial against the deployment records.**
+1. Review the bundle and preflight output:
 
-52. Review the bundle and preflight output:
+   ```console
+   $ scripts/registry/deploy.sh "$env"
+   ```
 
-    ```console
-    $ scripts/registry/deploy.sh "$env"
-    ```
+2. **Production.** Use a clean `main` checkout at the current remote `main` tip.
 
-53. **Production.** Use a clean `main` checkout at the current remote `main` tip.
+3. **Production.** Set `KS_STAGING_PROVEN` to the full commit SHA you exercised on staging.
 
-54. **Production.** Set `KS_STAGING_PROVEN` to the full commit SHA you exercised on staging.
+4. Deploy before attaching the domain:
 
-55. Deploy before attaching the domain:
+   ```console
+   $ scripts/registry/deploy.sh "$env" --yes --first
+   ```
 
-    ```console
-    $ scripts/registry/deploy.sh "$env" --yes --first
-    ```
+5. Review the checks.
 
-56. Review the checks.
+6. Type the environment name.
 
-57. Type the environment name.
+7. In Workers & Pages, add the custom domain under **Settings > Domains & Routes**.
 
-58. In Workers & Pages, add the custom domain under **Settings > Domains & Routes**.
+8. Leave the preview and `workers.dev` URLs disabled.
 
-59. Leave the preview and `workers.dev` URLs disabled.
+9. Add the [rate-limiting rule](#cost-controls-and-publishing-pause).
 
-60. Add the [rate-limiting rule](#cost-controls-and-publishing-pause).
+10. Test the rule against staging before applying it to production.
 
-61. Test the rule against staging before applying it to production.
+### Verify
 
-62. [Select the public host](#select-the-public-host).
+1. [Select the public host](#select-the-public-host).
 
-63. Fetch health:
+2. Fetch health:
 
-    ```console
-    $ curl -sS -w '\nHTTP %{http_code}\n' "https://$KS_REGISTRY_HOST/v1/health"
-    ```
+   ```console
+   $ curl -sS -w '\nHTTP %{http_code}\n' "https://$KS_REGISTRY_HOST/v1/health"
+   ```
 
-64. Check the deployment ID.
+3. Check the deployment ID.
 
-65. Check for `"frozen":false`.
+4. Check for `"frozen":false`.
 
-66. Check for `"paused":false`.
+5. Check for `"paused":false`.
 
-67. **HTTP 503.** Read the JSON reason before deciding whether to intervene.
+6. **HTTP 503.** Read the JSON reason before deciding whether to intervene.
 
-68. Check the monitored contacts at `/.well-known/security.txt`.
+   **HTTP 503 can report `daily job has not run`** from two hours after the first signed metadata until the daily run at 04:00 UTC.
 
-69. Check maintenance and index state at `/status`.
+7. Check the monitored contacts at `/.well-known/security.txt`.
 
-70. **Staging kill-switch drill.** Turn publishing off.
+8. Check maintenance and index state at `/status`.
 
-71. Wait up to 30 seconds for cached health.
+9. **Staging kill-switch drill.** Turn publishing off.
 
-72. Confirm the pause.
+10. Wait up to 30 seconds for cached health.
 
-73. Confirm the sample repository's publish is blocked.
+11. Confirm the pause.
 
-74. Turn the kill switch off.
+12. Confirm the sample repository's publish is blocked.
 
-75. Verify publishing resumes.
+13. Turn the kill switch off.
 
-76. Search from a client configured with this environment's trusted roots:
+14. Verify publishing resumes.
+
+15. Search from a client configured with this environment's trusted roots:
 
     ```console
     $ ks search example
     ```
 
-77. Confirm the signed index loads.
+16. Confirm the signed index loads.
 
-78. Record the staging commit only after the staging smoke checks pass.
+17. Record the staging commit only after the staging smoke checks pass.
 
-79. Confirm the mirror can read the index before opening the registry to publishers.
+18. Confirm the mirror can read the index before opening the registry to publishers.
 
-80. Confirm the mirror sends alerts before opening the registry to publishers.
+19. Confirm the mirror sends alerts before opening the registry to publishers.
 
 **Startup timing**
 
-- **After the first signed metadata is two hours old, health returns HTTP 503.** It can report `daily job has not run` until 04:00 UTC.
 - **Empty store.** The first hourly maintenance run can create signed metadata.
 
 **Updates and recovery**
 
 - **Production configuration changes the commit.** Deploy and smoke-test that commit on staging before proving it for production.
 - **Update.** Omit `--first`.
-- **Explicit production decision only.** Use `--skip-staging-gate`.
+- Reserve `--skip-staging-gate` for an explicit production decision.
 - Recovery skips only the health gate.
 - Frozen storage still needs the [frozen writer procedure](#frozen-writer).
 
@@ -314,7 +323,7 @@ Complete staging first, then repeat for production.
 2. Ship a fix when health is unavailable or blocks deployment:
 
    ```console
-   $ deploy.sh "$env" --yes --recover
+   $ scripts/registry/deploy.sh "$env" --yes --recover
    ```
 
 3. Review the recovery warning.
@@ -353,25 +362,23 @@ Set billing alerts and rate limits before opening the registry to publishers.
 
 **Pause and resume publishing**
 
-1. Pause publishing:
+**Pause publishing:**
 
-   ```console
-   $ scripts/registry/kill-switch.sh on "$env"
-   ```
+```console
+$ scripts/registry/kill-switch.sh on "$env"
+```
 
-2. Delete the secret to resume publishing:
+**Resume publishing (deletes the secret; confirm Wrangler's prompt if it appears):**
 
-   ```console
-   $ scripts/registry/kill-switch.sh off "$env"
-   ```
+```console
+$ scripts/registry/kill-switch.sh off "$env"
+```
 
-3. **Wrangler prompts to delete the secret.** Confirm the deletion.
+**Check the effective state:**
 
-4. Check the effective state:
-
-   ```console
-   $ scripts/registry/kill-switch.sh status "$env"
-   ```
+```console
+$ scripts/registry/kill-switch.sh status "$env"
+```
 
 - Turning the switch on writes a Workers secret and takes effect without a code deploy.
 - The pause covers publishes, hold release, owner yanks, and owner unyanks.
@@ -403,6 +410,8 @@ $ scripts/registry/backup.sh "$env" "$backup_dir"
 | --- | --- |
 | `--date YYYY-MM-DD` | Select an older export still retained in R2. Defaults to today, then yesterday, in UTC. |
 
+These limits apply to the public files in the backup.
+
 | Public backup limit | Maximum |
 | --- | --- |
 | Listed files | 10,000 |
@@ -425,7 +434,7 @@ $ scripts/registry/backup.sh "$env" "$backup_dir"
 3. Check the publishing switch:
 
    ```console
-   $ kill-switch.sh status "$env"
+   $ ../../scripts/registry/kill-switch.sh status "$env"
    ```
 
 4. Reapply the intended switch setting.
@@ -862,7 +871,7 @@ Run the staging proof after [first deployment](#first-deployment) and owner appr
 
 - Use a fresh output path for each invocation.
 - Every live invocation checks staging health before the selected step.
-- **Takedown retry.** Put the transcript in the original proof directory to reuse the pre-takedown lock in `.staging-proof-locks/`.
+- **Retries.** Use a transcript path in the same directory to reuse the pre-takedown lock in `.staging-proof-locks/`.
 - Preserve the first failure.
 
 | Option | Default and effect |

@@ -79,6 +79,9 @@ Both authentication methods yield the lowercase owner login, numeric owner ID, n
 - Replaying the token costs no quota.
 - **Request failed.** Mint a new token.
 
+- For an OIDC yank, the caller only needs to push a tag and run the pinned workflow.
+- An OIDC yank is weaker proof of ownership than a device-flow yank.
+
 **GitHub device flow**
 
 - Send the user token as `X-GitHub-Token`.
@@ -86,8 +89,6 @@ Both authentication methods yield the lowercase owner login, numeric owner ID, n
 - The token must have admin permission on the repository.
 - The service uses the token for its checks.
 - Device-flow publishes prove repository admin and neither use nor create workflow pins.
-- For an OIDC yank, the caller only needs to push a tag and run the pinned workflow.
-- An OIDC yank is weaker proof of ownership than a device-flow yank.
 
 > [!WARNING]
 > The service never stores or logs the device-flow token.
@@ -337,11 +338,10 @@ The service verifies signed operator requests before it locks the writer.
 - Preserve the line types and their order.
 - Preserve the package identity.
 - Preserve each publish line's version, source, commit, checksum, tag, and `published_at`.
-- Preserve all other non-text fields, including yank kinds and times.
 - Only descriptions, reasons, and flags may change.
+- The service compares every other field, including yank kinds and times.
 
 ## Configuration
-
 
 `ServiceConfig` loads from TOML.
 
@@ -382,11 +382,10 @@ Receive the report at the abuse contact and follow the [signed request procedure
 
 1. **Malicious version.** Sign and send `malware-yank` for that version.
 2. **Malicious package.** Send `delist` as well.
-3. **Unrelated account took the name or reused the login.** Check the evidence.
-4. **Ownership change after verification.** Send `transfer` with two signatures.
-5. **Only for secrets or a legal demand.** Send `redact` to replace the package file.
-6. **Redaction.** Record the reason in the abuse log.
-7. Tell the author through the repository or abuse contact.
+3. **Unrelated account took the name, or a recycled login.** After checking the evidence, send `transfer` with two signatures.
+4. **Only for secrets or a legal demand.** Send `redact` to replace the package file.
+5. **Redaction.** Record the reason in the abuse log.
+6. Tell the author through the repository or abuse contact.
 
 | Action | Client effect |
 | --- | --- |
