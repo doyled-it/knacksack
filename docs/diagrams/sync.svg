@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 524" role="img" aria-labelledby="sync-title sync-desc">
+  <title id="sync-title">What ks sync does</title>
+  <desc id="sync-desc">Sync checks for a current installation, then uses a lock, prepares verified trees, reviews executable parts, saves changes and reconciles agents.</desc>
+  <rect class="diagram-paper" width="360" height="524" rx="12" fill="#f3f4ee"/>
+  <g font-family="system-ui, sans-serif" font-size="13">
+    <g class="diagram-panel" fill="#eaede1" stroke="#828570">
+      <rect x="12" y="12" width="224" height="46" rx="6"/>
+      <rect x="12" y="78" width="224" height="46" rx="6"/>
+      <rect x="12" y="144" width="224" height="46" rx="6"/>
+      <rect x="12" y="210" width="224" height="46" rx="6"/>
+      <rect x="12" y="276" width="224" height="46" rx="6"/>
+      <rect x="12" y="342" width="224" height="46" rx="6"/>
+      <rect x="12" y="408" width="224" height="46" rx="6"/>
+    </g>
+    <g class="diagram-accent" fill="#dce3bf" stroke="#515b1e">
+      <rect x="12" y="474" width="224" height="38" rx="19"/>
+      <rect x="260" y="78" width="88" height="46" rx="23"/>
+      <rect x="260" y="276" width="88" height="46" rx="23"/>
+    </g>
+    <path class="diagram-line" d="M124 58v18m-4-5 4 5 4-5 M124 124v18m-4-5 4 5 4-5 M124 190v18m-4-5 4 5 4-5 M124 256v18m-4-5 4 5 4-5 M124 322v18m-4-5 4 5 4-5 M124 388v18m-4-5 4 5 4-5 M124 454v18m-4-5 4 5 4-5 M236 101h22m-5-4 5 4-5 4 M236 299h22m-5-4 5 4-5 4" fill="none" stroke="#515b1e" stroke-width="1.5" stroke-linejoin="round"/>
+    <g class="diagram-text" fill="#272819" font-weight="700">
+      <text x="26" y="31">One run at a time</text>
+      <text x="26" y="97">Check what is installed</text>
+      <text x="26" y="163">Reuse the lock or resolve</text>
+      <text x="26" y="229">Fetch, verify and plan</text>
+      <text x="26" y="295">Review executable parts</text>
+      <text x="26" y="361">Save changes</text>
+      <text x="26" y="427">Prepare plugins for each agent</text>
+      <text x="124" y="490" text-anchor="middle">Check installs and</text>
+      <text x="124" y="505" text-anchor="middle">record success</text>
+      <text x="304" y="105" text-anchor="middle">Up to date</text>
+      <text x="304" y="295" text-anchor="middle">Nothing</text>
+      <text x="304" y="310" text-anchor="middle">changes</text>
+    </g>
+    <g class="diagram-muted" fill="#575b47" font-size="12">
+      <text x="26" y="48">Read your configuration</text>
+      <text x="26" y="114">Nothing to change if up to date</text>
+      <text x="26" y="180">Choose package sources and versions</text>
+      <text x="26" y="246">Test the sandbox if needed</text>
+      <text x="26" y="312">Confirm where approval is needed</text>
+      <text x="26" y="378">Edited manifest, then changed lock</text>
+      <text x="26" y="444">Install and record what ks installed</text>
+      <text x="304" y="268" text-anchor="middle">declined</text>
+    </g>
+  </g>
+</svg>
