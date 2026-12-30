@@ -72,8 +72,16 @@ Exits 1 when:
 
 - `ks.toml` already exists, including an empty or broken file, directory or symlink. A package manifest gets a specific message.
 - A parent project manifest is within the search boundary. A second manifest would hide it.
-- A `ks.lock` sits beside the missing manifest.
+- A `ks.lock` sits beside the missing manifest. Restore `ks.toml` or delete the lock to start again.
 - The current folder is your home, the global config folder or a folder inside the global config folder, without `-g`.
+
+**Example**
+
+```console
+$ ks init
+Created ks.toml in /home/example/project
+  next: run `ks add <package>` to install one
+```
 
 See [starting with an empty manifest](manage-packages.md#start-with-an-empty-manifest), [`ks add`](#ks-add) to create one while adding a package or [`ks new`](#ks-new) to scaffold a package you publish.
 
@@ -756,6 +764,15 @@ Freed 48.2 MiB from the cache in 214ms
 ```
 
 The size counts file bytes, excluding filesystem block overhead. With `-v`, a second line shows what was removed and from where.
+
+**Refused cache path**
+
+```console
+$ KNACKSACK_CACHE_DIR=$HOME ks cache clean
+error: refusing to clean `/home/example` as the cache folder
+  cause: it is your home folder, which holds more than knacksack data
+  help: set KNACKSACK_CACHE_DIR to a folder only knacksack uses, or unset it
+```
 
 `--json` reports `path`, `dry_run`, `freed_bytes`, `removed` (counts of `trees`, `repositories`, `marketplaces` and `registries`), `kept_in_use`, `left_unrecognised` and `skipped_links`.
 

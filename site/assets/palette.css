@@ -1,29 +1,49 @@
-/* Shared by the landing page and the book. */
+/* Waxed Canvas. Use the approved sRGB values for consistent contrast.
+   The OKLCH coordinates document the original palette. */
 :root {
-    --paper: oklch(0.97 0.004 230);
-    --ink: oklch(0.27 0.03 240);
-    --terminal: oklch(0.25 0.035 245);
-    --lock-blue: oklch(0.50 0.14 255);
-    --review-amber: oklch(0.70 0.13 75);
-    --slate: oklch(0.52 0.02 240);
     --font-text: "Atkinson Hyperlegible Next", system-ui, sans-serif;
     --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+    --terminal-text: #e2e2d7; /* oklch(0.91 0.015 105) */
+    --terminal-success: #67d2cc;
+    --terminal-warning: #e7ba54;
+    --terminal-muted: #a7aa97;
+    --terminal-primary: #b7c874; /* oklch(0.80 0.11 118) */
 }
 
 .light, html:not(.js) {
-    --header-bg: oklch(0.99 0.002 230);
+    --paper: #f3f4ee; /* oklch(0.965 0.008 115) */
+    --ink: #272819; /* oklch(0.27 0.025 110) */
+    --action: #515b1e; /* oklch(0.45 0.085 118) */
+    --button-fg: #f9f9f3; /* oklch(0.98 0.008 110) */
+    --accent: #9a5328; /* oklch(0.52 0.11 50) */
+    --success: #006d68;
+    --warning: #815c0a; /* oklch(0.50 0.10 80) */
+    --terminal: #202016; /* oklch(0.24 0.018 110) */
+    --muted: #575b47;
+    --border: #828570;
+    --divider: #cbd0bc;
+    --header-bg: var(--button-fg);
     --header-fg: var(--ink);
-    --action: var(--lock-blue);
-    --selection-bg: oklch(0.92 0.028 255);
-    --selection-fg: var(--lock-blue);
-    --nav-surface: oklch(0.945 0.008 240);
+    --selection-bg: #dce3bf;
+    --selection-fg: var(--action);
+    --nav-surface: #eaede1;
 }
 
 .coal {
-    --header-bg: var(--terminal);
-    --header-fg: var(--paper);
-    --action: oklch(0.79 0.105 255);
-    --selection-bg: oklch(0.36 0.061 255);
+    --paper: #161710; /* oklch(0.20 0.012 110) */
+    --ink: #e5e5dc; /* oklch(0.92 0.012 105) */
+    --action: var(--terminal-primary);
+    --button-fg: #1a1c0b; /* oklch(0.22 0.03 115) */
+    --accent: #e09865; /* oklch(0.74 0.11 55) */
+    --success: var(--terminal-success);
+    --warning: var(--terminal-warning); /* oklch(0.81 0.13 85) */
+    --terminal: #0d0e08; /* oklch(0.16 0.012 110) */
+    --muted: #aeb09d;
+    --border: #777b65;
+    --divider: #3e412f;
+    --header-bg: var(--nav-surface);
+    --header-fg: var(--ink);
+    --selection-bg: #363d23;
     --selection-fg: var(--action);
-    --nav-surface: oklch(0.30 0.033 240);
+    --nav-surface: #22251a;
 }

@@ -3,7 +3,7 @@
         {{fa "solid" "bars"}}
     </button>
     <nav class="site-links" aria-label="Site">
-        <a class="site-brand menu-title" href="/">knacksack</a>
+        <a class="site-brand menu-title" href="/" aria-label="knacksack"><img src="/assets/logo.svg" width="24" height="24" alt=""><span class="site-brand-name">knacksack</span></a>
         <a href="/docs/">Docs</a>
         <a href="{{git_repository_url}}">GitHub</a>
     </nav>
@@ -14,6 +14,7 @@
             <div class="search-wrapper">
                 <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search docs" aria-label="Search docs" aria-keyshortcuts="/ s" aria-controls="mdbook-searchresults-outer">
                 <kbd aria-hidden="true">/</kbd>
+                <button id="docs-search-clear" type="button" aria-label="Clear search">{{fa "solid" "xmark"}}</button>
                 <div class="spinner-wrapper">{{fa "solid" "spinner" "fa-spin"}}</div>
             </div>
         </form>
@@ -27,9 +28,24 @@
         {{fa "solid" "circle-half-stroke"}}
     </button>
     <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
-        <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
-        <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
-        <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Dark</button></li>
+        <li role="none">
+            <button role="menuitemradio" aria-checked="false" tabindex="-1" class="theme" id="mdbook-theme-default_theme">
+                <span class="theme-check" aria-hidden="true">{{fa "solid" "check"}}</span>
+                <span>Auto</span><span class="theme-current">Current</span>
+            </button>
+        </li>
+        <li role="none">
+            <button role="menuitemradio" aria-checked="false" tabindex="-1" class="theme" id="mdbook-theme-light">
+                <span class="theme-check" aria-hidden="true">{{fa "solid" "check"}}</span>
+                <span>Light</span><span class="theme-current">Current</span>
+            </button>
+        </li>
+        <li role="none">
+            <button role="menuitemradio" aria-checked="false" tabindex="-1" class="theme" id="mdbook-theme-coal">
+                <span class="theme-check" aria-hidden="true">{{fa "solid" "check"}}</span>
+                <span>Dark</span><span class="theme-current">Current</span>
+            </button>
+        </li>
     </ul>
     <noscript><a class="browse-docs" href="/docs/toc.html">Browse docs</a></noscript>
 </header>

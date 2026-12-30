@@ -89,9 +89,9 @@ Use `-v` to see every declared entry.
 | Enter | Review the selection. |
 | Esc | Go back to the question with previous choices. |
 | Ctrl-C | Decline full-screen review. The plain picker returns to the question with previous choices. |
-| `TERM=dumb` | Answer one line per group. |
 | `y` at confirmation | Install the remaining parts. |
 
+- With `TERM=dumb`, answer one line per group.
 - Exclusions stay in `without` on update and apply to every agent.
 - The picker works on direct dependencies only.
 - **Transitive dependency.** Add it directly to exclude a part:
