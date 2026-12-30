@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,68 @@ class SummaryTests(unittest.TestCase):
             "- [A](a.md)\n  - [B](sub/b.md#frag)\n- [Ext](https://example.org/x.md)\n"
         )
         self.assertEqual(docs_site.summary_pages(text), ["index.md", "a.md", "sub/b.md"])
+
+
+class LandingTests(unittest.TestCase):
+    def setUp(self):
+        self.page = (docs_site.SITE / "index.html").read_text(encoding="utf-8")
+
+    def test_static_page_contains_the_review_and_both_install_links(self):
+        self.assertNotIn("\N{EM DASH}", self.page)
+        self.assertIn('id="terminal-transcript"', self.page)
+        for text in (
+            "ks add -g superpowers --git https://github.com/obra/superpowers",
+            "What it can do",
+            "On Claude Code:",
+            "On Codex:",
+            "What the code does",
+            "ks could not follow 1 place",
+            "yes, install everything",
+            "no, install nothing",
+            "1 package in",
+            "note: created ~/.config/knacksack/ks.toml",
+        ):
+            self.assertIn(text, self.page)
+        self.assertEqual(self.page.count('href="/docs/install.html"'), 2)
+        summary = (docs_site.SITE / "SUMMARY.md").read_text(encoding="utf-8")
+        self.assertIn("install.md", docs_site.summary_pages(summary))
+
+    def test_static_transcript_matches_the_global_install_summary(self):
+        transcript = self.page.split('id="terminal-transcript">', 1)[1].split("</pre>", 1)[0]
+        text = re.sub(r"<[^>]+>", "", transcript)
+        self.assertIn("Resolved 1 package in 4.25s\nInstalled 1 package in 9.31s", text)
+        self.assertTrue(text.endswith("note: created ~/.config/knacksack/ks.toml"))
+        self.assertNotIn("the agent has yet to trust this project", text)
+        self.assertNotIn("/Users/", text)
+
+    def test_landing_assets_are_fingerprinted_with_the_social_image(self):
+        with tempfile.TemporaryDirectory() as build_dir:
+            build = Path(build_dir)
+            index = write(build, "index.html", self.page)
+            docs_site.bundle_site_assets(docs_site.SITE / "assets", build)
+            page = index.read_text(encoding="utf-8")
+            self.assertRegex(page, r"/assets/landing-[a-f0-9]{8}\.js")
+            self.assertRegex(page, r'content="https://knacksack\.doyled-it\.com/assets/social-[a-f0-9]{8}\.png"')
+            stylesheet, = (build / "assets").glob("landing-*.css")
+            self.assertIn("prefers-reduced-motion: reduce", stylesheet.read_text(encoding="utf-8"))
+            self.assertTrue(any((build / "assets").glob("social-*.png")))
+
+    def test_landing_palette_contrast(self):
+        palette = (docs_site.SITE / "assets" / "palette.css").read_text(encoding="utf-8")
+        pairs = [
+            ("--ink", "--paper", 4.5),
+            ("--muted", "--paper", 4.5),
+            ("--ink", "--nav-surface", 4.5),
+            ("--action", "--nav-surface", 4.5),
+            ("--action", "--paper", 4.5),
+            ("--terminal-text", "--terminal", 4.5),
+            ("--terminal-muted", "--terminal", 4.5),
+            ("--terminal-primary", "--terminal", 4.5),
+            ("--terminal-success", "--terminal", 4.5),
+            ("--terminal-warning", "--terminal", 4.5),
+            ("--terminal-error", "--terminal", 4.5),
+        ]
+        self.assertEqual(docs_site.contrast_problems(palette, pairs=pairs), [])
 
 
 class AgentOutputTests(unittest.TestCase):

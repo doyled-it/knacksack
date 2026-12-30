@@ -248,3 +248,15 @@ The review follow-up reran the layout check and refreshed all 16 screenshots.
 In Chrome's accessibility tree, each figure had a name from its visible caption.
 The staging tests also confirmed that a standalone fallback colour without
 theme styling fails validation.
+
+## Landing page
+
+Headless Chrome covered 320, 390, 820, 1440, and 1920 px in light and dark,
+with normal and reduced motion and with JavaScript enabled and disabled.
+The terminal wrapped without horizontal page scrolling. The ten autoplay
+runs each recorded a cumulative layout shift of 0, with the next section
+staying in place through playback.
+
+The terminal uses the December 29, 2026 Superpowers recording. The complete
+trust review is in the page source, and the recorded global replay runs for
+about 8.2 seconds. The screen check used the built site and the existing capture.

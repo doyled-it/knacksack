@@ -65,7 +65,11 @@ FINGERPRINT_SUFFIXES = {
     ".webp", ".eot", ".otf", ".ttf", ".woff", ".woff2",
 }
 ROOT_ICON_ALIASES = ("/favicon.ico", "/apple-touch-icon.png")
+SITE_ORIGIN = "https://knacksack.doyled-it.com"
 HTML_ASSET_URL = re.compile(r"""(?P<prefix>\b(?:href|src)\s*=\s*)(?P<quote>["'])(?P<url>[^"']+)(?P=quote)""")
+SOCIAL_ASSET_URL = re.compile(
+    r"""(?P<prefix><meta\s+property=["']og:image["']\s+content=)(?P<quote>["'])(?P<url>[^"']+)(?P=quote)"""
+)
 CSS_ASSET_URL = re.compile(
     r"""(?P<prefix>\burl\(\s*|@import\s+)(?P<quote>["'])?"""
     r"""(?P<url>(?(quote)(?:\\.|(?!(?P=quote))[^\\])+|[^"')\s]+))(?(quote)(?P=quote))""",
@@ -896,6 +900,9 @@ class _Page(html.parser.HTMLParser):
             self.assets.append(a["src"])
         if tag not in ("a", "base") and a.get("href"):
             self.assets.append(a["href"])
+        if tag == "meta" and a.get("property") == "og:image" and a.get("content"):
+            url = a["content"]
+            self.assets.append(url.removeprefix(SITE_ORIGIN) if url.startswith(SITE_ORIGIN + "/") else url)
         if tag == "base":
             self.base = a.get("href")
         if tag == "html":
@@ -1240,7 +1247,7 @@ def bundle_site_assets(source, build_dir):
     published = {}
     visiting = set()
 
-    def rewrite(pattern, text, base):
+    def rewrite(pattern, text, base, origin=""):
         def replace(match):
             url = urlsplit(urljoin(base, match["url"]))
             path = unquote(url.path)
@@ -1248,7 +1255,7 @@ def bundle_site_assets(source, build_dir):
                 return match[0]
             target = url._replace(path=publish(path)).geturl()
             quote = match["quote"] or ""
-            return match["prefix"] + quote + target + quote
+            return match["prefix"] + quote + origin + target + quote
 
         return pattern.sub(replace, text)
 
@@ -1275,6 +1282,7 @@ def bundle_site_assets(source, build_dir):
         base = "/" + page.relative_to(build_dir).as_posix()
         before = page.read_text(encoding="utf-8")
         after = rewrite(HTML_ASSET_URL, before, base)
+        after = rewrite(SOCIAL_ASSET_URL, after, base, SITE_ORIGIN)
         if before != after:
             page.write_text(after, encoding="utf-8")
     for path, file in files.items():
