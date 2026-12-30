@@ -103,7 +103,7 @@ A package can contain `[[package.approval]]` entries after its fields.
 | `powers` | String | Digest of the part's declared powers. |
 
 - A change to any field creates a new approval for that package.
-- Approvals apply only to parts that at least one supported agent runs.
+- Only parts that at least one supported agent runs can have an approval.
 - Lookup requires matching package name, source, kind, ID, part digest, and powers digest.
 - The writer sorts by kind in enum order, as listed in the table.
 - Within each kind, the writer sorts by ID in UTF-8 byte order.

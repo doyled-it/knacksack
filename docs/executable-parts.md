@@ -33,7 +33,7 @@ Each part digest covers its definition, extra loader fields, and the package's s
 | LSP or monitor file wrapper | Only its wrapper key, `lspServers` or `monitors` respectively. |
 | Inline MCP or LSP entries | A server map directly under the manifest key. Its wrapper name, `mcpServers` or `lspServers`, is reserved as a server name in that map. |
 
-- **`$schema` in a hooks file.** `ks` rejects it. Claude Code documents it for the plugin manifest only. [Hooks reference](https://code.claude.com/docs/en/hooks), [plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference).
+- **`$schema` in a hooks file.** `ks` rejects it. Claude Code documents it for the plugin manifest and omits it from the standalone hooks file format. [Hooks reference](https://code.claude.com/docs/en/hooks), [plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference).
 
 **Module paths**
 
@@ -95,7 +95,7 @@ Each part digest covers its definition, extra loader fields, and the package's s
 - The reader ignores empty segments and `.` segments.
 - For example, `./`, `./.`, `.//`, and `././` all mean the same thing.
 - The reader refuses parent segments (`..`).
-- **Bare skill.** A package has a root `SKILL.md` and no plugin manifest.
+- **Bare skill.** A bare skill is a package with a root `SKILL.md` and no plugin manifest.
 - The reader matches the root filename using the loader path folding rule.
 - Installation uses the name `SKILL.md` for the root file.
 - Installation copies the entire bare skill under `skills/<name>/`, so `ks` reads all its Markdown as skill content.
@@ -127,7 +127,7 @@ Sync review, `ks why`, and `ks info --local` show the same action descriptions.
 
 **YAML trigger and limits**
 
-- The loader parses the block as YAML when it contains a backslash or the substring `hooks` in any ASCII case.
+- The loader parses a Markdown frontmatter block as YAML when it contains a backslash or the substring `hooks` in any ASCII case.
 - It accepts one document up to 1 MiB and 16 levels of nesting.
 - Mapping keys must be scalars.
 - The loader rejects YAML syntax errors, duplicate keys, anchors, aliases, tags, merge keys, and floats under `hooks`.
@@ -200,7 +200,7 @@ Shared code includes every entry except the regular files in this table.
 | Executable-bit file or symlink | Always its entry kind and original bytes. |
 | Relative symlink that resolves inside the package | Also the target's full contents, even if otherwise excluded. For a directory target, include every entry below it. |
 | Outside or unresolved symlink target | Only the link's own bytes. |
-| Otherwise excluded file named by a part definition or loader remainder | Full bytes when its relative path or base name appears as a case-insensitive substring in a string value. Inert manifest fields such as `description` are outside this check. |
+| Otherwise excluded file named by a part definition or loader remainder | Full bytes when its relative path or base name appears as a case-insensitive substring in a string value of a part definition or loader remainder. Inert manifest fields such as `description` are outside this check. |
 | File outside the package tree | No bytes. |
 
 **Markdown frontmatter bytes**

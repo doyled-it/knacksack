@@ -19,7 +19,7 @@ Each entry has a path, a kind, and content bytes.
 
 **Path rules**
 
-- Use a nonempty, relative UTF-8 path with `/` separators.
+- A path must be a nonempty, relative UTF-8 string with `/` separators.
 - The Git reader rejects paths with invalid UTF-8.
 - Reject leading slashes, absolute drive paths such as `C:/src`, backslashes, and NUL bytes.
 - Reject empty segments, `.`, `..`, and `.git`.

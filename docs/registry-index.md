@@ -67,7 +67,7 @@ A package file is a UTF-8, append-only JSON Lines log.
 - **`v` newer than the reader supports.** The reader rejects the line with the help text `run ks self update`.
 - The first line must have type `identity`.
 - No other line may have type `identity`.
-- Preserve existing lines without edits or removals.
+- Existing lines are never edited or removed.
 - Append a line for each new fact.
 
 | Field on every line | Meaning |
@@ -151,9 +151,8 @@ A canonical table has this shape:
 - Each list is strictly ascending by UTF-8 bytes, which rules out duplicates.
 - The manifest can declare entries in any order and can repeat them.
 - The service writes the sorted, distinct set used by the [powers digest](lock.md#approval-entries).
-- Compare UTF-8 bytes.
+- Compare UTF-8 bytes, not UTF-16 code units.
 - `"\uff5e"` sorts before `"\ud800\udc00"` (U+10000) because the UTF-8 bytes start with `ef` and `f0`, respectively.
-- UTF-16 code units give a different order.
 
 | Scope | Maximum | Constant in `knacksack_index::powers` |
 | --- | --- | --- |
@@ -170,7 +169,7 @@ A canonical table has this shape:
 
 - Entries must be nonempty.
 - The parser checks shape, order, limits, and the digest.
-- The parser avoids character checks so an expanded unsafe-character list cannot invalidate previously valid lines.
+- The parser never checks which characters an entry contains, so a longer unsafe-character list cannot invalidate previously valid lines.
 - The service writes only entries that pass the manifest rules.
 - When displaying entries, clients remove unsafe characters and replace backticks.
 - The index records the declaration without enforcing it.
@@ -204,12 +203,12 @@ Both `ks.toml` validation and the publish service apply these rules.
 
 | Line type | Fields | Result |
 | --- | --- | --- |
-| `yank` | `version`, `kind`, `reason`, and `at` | New resolutions skip the version. A plain yank leaves the locked version installable with a warning. |
+| `yank` | `version`, `kind`, `reason`, and `at` | New resolutions skip the version. The locked version stays installable, with a warning. |
 | `unyank` | `version` and `at` | Invalid after a `malware` yank for the version. |
 | `delist` | `reason` and `at` | Removes the package from short-name resolution and search. Full `owner/name` still resolves, and install warns. |
 
 - Yank `kind` is `yank` or `malware`.
-- **`malware` yank.** A `--locked` install fails.
+- **`malware` yank.** A `--locked` install also fails.
 - Any version referenced by `yank`, `unyank`, or `delist` must have an earlier `publish` line.
 - A `delist` needs at least one earlier `publish`.
 - A plain `yank` after a `malware` yank leaves the version in the `malware` state.
@@ -252,6 +251,7 @@ snapshot_digest=<snapshot_digest>
 - The client pins root keys only.
 - Neither `meta.json` nor `keys.json` supplies a trusted root.
 - The parser preserves the signature as text.
+- Signature verification belongs to the client.
 - The client checks the signature's base64 form during verification.
 - The client enforces `min_client` and `cooling_days`.
 - The registry service decides who holds the key and how to rotate it.
@@ -325,7 +325,7 @@ The client accepts a `meta.json` signature only when all these conditions hold.
 - Revoke an online key by publishing a new `keys.json` without it.
 - Rotate a root key through a client release.
 - The client keeps the highest `keys.json` serial it has accepted.
-- The client also stores the highest snapshot serial it has accepted.
+- The client also stores the highest `meta.json` `serial` it has accepted.
 
 | Snapshot case | Client result |
 | --- | --- |
@@ -374,6 +374,8 @@ The hint has this shape:
 
 The client checks the record against the named commit before writing anything to the lock.
 
+- Any mismatch in these steps stops the install.
+
 1. Fetch `source` and read `commit`. The commit must exist.
 2. Compute the package folder's tree checksum at that commit. Require it to equal `checksum`.
 3. Read `ks.toml` at that commit. Require `[package].name` to equal the registry `name`.
@@ -386,7 +388,6 @@ The client checks the record against the named commit before writing anything to
 - Each powers table must name a part a supported agent runs.
 - Compute each matching [per-part digest](executable-parts.md) and require it to equal `digest`.
 - Compute the digest of the matching manifest powers table and require it to equal `powers`.
-- Any mismatch stops the install.
 
 **Existing lock**
 
