@@ -77,6 +77,64 @@ class StageTests(unittest.TestCase):
         with self.assertRaises(docs_site.DocsError):
             docs_site.stage(self.docs, self.site, self.out)
 
+    def diagram(self, body='<rect class="diagram-paper" fill="#f3f4ee"/>'):
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 160" '
+            'role="img" aria-labelledby="flow-title flow-desc">\n\n'
+            '<title id="flow-title">Flow</title><desc id="flow-desc">A short summary.</desc>'
+            f'{body}</svg>'
+        )
+
+    def test_stage_inlines_a_diagram_before_its_visible_description(self):
+        write(self.docs, "diagrams/flow.svg", self.diagram(
+            '<g class="diagram-paper"><rect fill="none"/><rect/></g>'
+        ))
+        markdown = '![Flow & checks](diagrams/flow.svg)\n\n1. A full description.\n'
+        write(self.docs, "a.md", markdown)
+        docs_site.stage(self.docs, self.site, self.out)
+        staged = (self.out / "a.md").read_text()
+        figure, description = staged.split("\n\n", 1)
+        self.assertTrue(
+            figure.startswith('<figure class="site-diagram" aria-labelledby="flow-caption"><svg')
+        )
+        self.assertTrue(
+            figure.endswith('</svg><figcaption id="flow-caption">Flow &amp; checks</figcaption></figure>')
+        )
+        self.assertIn('aria-labelledby="flow-title flow-desc"', figure)
+        self.assertEqual(description, "1. A full description.\n")
+        self.assertEqual((self.docs / "a.md").read_text(), markdown)
+
+    def test_stage_validates_even_unreferenced_diagrams(self):
+        for svg, problem in (
+            ("<svg>", "invalid XML"),
+            (self.diagram().replace('<desc id="flow-desc">A short summary.</desc>', ""), "title and desc"),
+            (self.diagram("<script/>"), "script"),
+            (self.diagram('<text onclick="alert(1)">Run</text>'), "onclick"),
+            (self.diagram('<rect href="https://example.org/asset.svg"/>'), "href"),
+            (self.diagram('<rect fill="url(https://example.org/paint.svg)"/>'), "fill"),
+            (self.diagram('<rect fill="red"/>'), "fill"),
+            (self.diagram('<rect fill="#272819"/>'), "diagram theme class"),
+            (self.diagram('<g class="diagram-mono"><rect/></g>'), "diagram theme class"),
+            (self.diagram('<g class="diagram-paper"><rect fill="#272819"/></g>'), "diagram theme class"),
+            (self.diagram('<rect style="fill:#fff"/>'), "style"),
+            (self.diagram().replace("flow-title flow-desc", "elsewhere"), "aria-labelledby"),
+            ('<!DOCTYPE svg SYSTEM "https://example.org/diagram.dtd">' + self.diagram(), "doctype"),
+            ('<?xml-stylesheet href="https://example.org/diagram.css"?>' + self.diagram(), "processing instruction"),
+        ):
+            with self.subTest(problem=problem):
+                write(self.docs, "diagrams/flow.svg", svg)
+                with self.assertRaisesRegex(docs_site.DocsError, problem):
+                    docs_site.stage(self.docs, self.site, self.out)
+
+    def test_stage_reports_a_missing_diagram_but_leaves_fenced_examples(self):
+        example = "![Flow](diagrams/flow.svg)\n"
+        write(self.docs, "a.md", f"```markdown\n{example}```\n")
+        docs_site.stage(self.docs, self.site, self.out)
+        self.assertIn(example, (self.out / "a.md").read_text())
+        write(self.docs, "a.md", example)
+        with self.assertRaisesRegex(docs_site.DocsError, "flow.svg"):
+            docs_site.stage(self.docs, self.site, self.out)
+
 
 class StageSafetyTests(unittest.TestCase):
     def setUp(self):

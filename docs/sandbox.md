@@ -12,6 +12,15 @@ During sync, `ks` builds wrappers from publisher-declared powers and the system 
 
 ## What each platform enforces
 
+![How a plugin command runs in the sandbox](diagrams/sandbox-launch.svg)
+
+1. The agent calls `ks exec`, which works out the allowed access. It filters the environment and sets a private temp folder.
+2. **macOS.** Seatbelt limits file access and program launches. With no hosts declared, it blocks outbound connections.
+3. **macOS with declared hosts.** Clients that honor proxy settings can reach allowed hosts through a local HTTP proxy. The proxy logs denials.
+4. **Linux.** Landlock limits file access and direct program launches. From Linux 6.7, declaring no hosts blocks TCP connections and binds.
+5. **Linux with declared hosts.** TCP is unrestricted. UDP remains available in either case.
+6. **Windows.** Commands run without the knacksack sandbox.
+
 On macOS and Linux, `fs.read` and `fs.write` grant file access, `env` adds inherited names, and `exec` grants direct starts.
 
 ### macOS
