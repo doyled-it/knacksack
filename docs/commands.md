@@ -2,32 +2,35 @@
 
 # Commands
 
-Use `ks` or `knacksack`. Run `ks <command> --help` for your installed version. See [planned commands](planned.md) and [environment variables and exit codes](environment.md).
+Both `ks` and `knacksack` run the same commands.
+
+- Use `ks <command> --help` for the options in your installed version.
+- See [planned commands](planned.md) and [environment variables and exit codes](environment.md).
 
 <a id="global-options"></a>
 
-**Global options**
+### Global options
 
 `-g`, `--global`
-: Use the global manifest, lock and installation instead of the project's.
+: Use the global manifest, lock and installation. Defaults to project scope.
 
 `-q`, `--quiet`
-: Hide status messages. Warnings, notes and errors are still shown. Cannot be combined with `--verbose`.
+: Hide status messages. Warnings, notes and errors stay visible. Conflicts with `--verbose`. By default, status messages are visible.
 
 `-v`, `--verbose`
-: Show more detail. Repeat the flag for more.
+: Show more detail. Repeat for more detail. Defaults to standard detail.
 
 `--json`
-: Print one JSON document on stdout and no status lines. A failure prints `{"status":"error","error":{...}}` on stdout and the readable message on stderr.
+: Print one JSON document on stdout and omit status lines. The default is text output.
 
 `--locked`
-: Fail with exit code 4 if the command would change `ks.lock`.
+: Exit 4 if the command would change `ks.lock`. By default, commands can change the lock.
 
 `--no-sandbox`
-: Build without wrappers on `add`, `adopt`, `remove`, `sync`, `update`, or `doctor --fix`.
+: Build without wrappers on `add`, `adopt`, `remove`, `sync`, `update` or `doctor --fix`. By default, build wrappers where applicable.
 
 `--color <auto|always|never>`
-: Choose when to use colour. The default is `auto`.
+: Choose when to use colour. Defaults to `auto`.
 
 `-h`, `--help`
 : Print help.
@@ -35,47 +38,62 @@ Use `ks` or `knacksack`. Run `ks <command> --help` for your installed version. S
 `-V`, `--version`
 : Print the version.
 
-See [sandbox enforcement and troubleshooting](sandbox.md) for the effects of
-`--no-sandbox` and how to restore wrapping.
+- **JSON failure.** Stdout gets `{"status":"error","error":{...}}` and stderr gets the readable message.
+- See [sandbox enforcement and recovery](sandbox.md).
 
-**Scope and streams**
+### Scope and streams
 
-- A project has a `ks.toml` with `[dependencies]`, or a `ks.lock` beside its manifest. `ks` searches from the current folder up to the first Git repository root or your home folder. With neither ancestor, it checks only the current folder.
-- `ks add` refuses a package-authoring folder whose `ks.toml` has `[package]` and no dependencies.
+- A project has a `ks.toml` with `[dependencies]`, or a `ks.lock` beside its manifest.
+- The search starts in the current folder and stops at the first Git repository root or your home folder.
+- **Neither ancestor exists.** Search only the current folder.
 - The global scope uses the knacksack config folder. Override it with [`KNACKSACK_CONFIG_DIR`](environment.md).
-- Data goes to stdout and messages to stderr.
+- Data goes to stdout and messages go to stderr.
 
-<a id="progress"></a>
+### Progress
 
-**Progress**
-
-- `lock`, `update`, `remove`, `add` and `sync` show progress on terminal stderr. `--quiet`, `--json` and redirecting stderr turn it off.
-- The line fits the terminal and shows the phase, agent or package, count and elapsed time when available, as in `Applying claude (1 of 2)  1.1s`. Use `-v` for subprocess details.
-- The line clears before prompts and command output. Ctrl-C leaves the last line visible. Without colour or line rewriting, progress prints at each phase change and every five seconds.
-- The progress and final durations exclude time spent waiting for a prompt.
-- The final summary shows resolution and results, then additions (`+`), updates (`~`) and removals (`-`). Installation rows name the agents. Redirecting stderr keeps the summary. See [restart warnings and incomplete checks](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#warnings-after-a-change).
+- `lock`, `update`, `remove`, `add` and `sync` show progress on terminal stderr.
+- `--quiet`, `--json` and redirecting stderr hide progress.
+- The line fits the terminal and shows the phase, agent or package, count and elapsed time when available.
+- `Applying claude (1 of 2)  1.1s` is an example.
+- Use `-v` for subprocess details.
+- The line clears before prompts and command output.
+- Ctrl-C leaves the last line visible.
+- **No colour or line rewriting.** Progress prints at each phase change and every five seconds.
+- Progress and final durations exclude time spent waiting for a prompt.
+- The final summary shows resolution and results, then additions (`+`), updates (`~`) and removals (`-`).
+- Installation rows name the agents.
+- Redirecting stderr keeps the summary.
+- See [restart warnings and incomplete checks](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#warnings-after-a-change).
 
 ## ks init
 
-Create an empty `ks.toml`.
+Create an empty `ks.toml`:
 
 ```console
 $ ks init [options]
 ```
 
-- Writes an empty `[dependencies]` table in the current folder. It does not resolve, write a lock, install or create a `[package]` table.
-- With `-g`, writes the global manifest and creates the config folder if needed.
-- Creates the file atomically. If two runs race, only one can succeed. Text output reports the path and suggests `ks add <package>`.
-- With `--json`, returns `path`, `scope` (`project` or `global`) and `created`.
+- Writes an empty `[dependencies]` table in the current folder.
+- Leaves dependency resolution, lock creation and installation for later commands.
+- Omits a `[package]` table.
+- **Global scope.** Writes the global manifest and creates the config folder if needed.
+- Creates the file atomically, so only one concurrent run can succeed.
+- Text output reports the path and suggests `ks add <package>`.
 
-Exits 1 when:
+| Case | Exit 1 |
+| --- | --- |
+| Existing `ks.toml` | Refuses even an empty or broken file, directory or symlink. A package manifest gets a specific message. |
+| Parent project manifest within the search boundary | Refuses a second manifest that would hide the parent. |
+| `ks.lock` beside the missing manifest | Restore `ks.toml` or delete the lock to start again. |
+| Home folder or global config folder without `-g` | Refuses project initialization, including inside the global config folder. |
 
-- `ks.toml` already exists, including an empty or broken file, directory or symlink. A package manifest gets a specific message.
-- A parent project manifest is within the search boundary. A second manifest would hide it.
-- A `ks.lock` sits beside the missing manifest. Restore `ks.toml` or delete the lock to start again.
-- The current folder is your home, the global config folder or a folder inside the global config folder, without `-g`.
+| JSON field | Meaning |
+| --- | --- |
+| `path` | Manifest path. |
+| `scope` | `project` or `global`. |
+| `created` | Whether the command created the manifest. |
 
-**Example**
+To initialize a project and see the next command:
 
 ```console
 $ ks init
@@ -83,7 +101,9 @@ Created ks.toml in /home/example/project
   next: run `ks add <package>` to install one
 ```
 
-See [starting with an empty manifest](manage-packages.md#start-with-an-empty-manifest), [`ks add`](#ks-add) to create one while adding a package or [`ks new`](#ks-new) to scaffold a package you publish.
+- See [starting with an empty manifest](manage-packages.md#start-with-an-empty-manifest).
+- Use [`ks add`](#ks-add) to create a manifest while adding a package.
+- Use [`ks new`](#ks-new) to scaffold a package you publish.
 
 ## ks add
 
