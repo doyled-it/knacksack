@@ -2,50 +2,110 @@
 
 # Dependency resolution
 
-`ks lock` resolves project dependencies and writes [`ks.lock`](lock.md) beside `ks.toml`. Add `-g` for global scope. Locks record canonical source, available version and [tree checksum](checksum.md), plus the Git commit for Git packages. Path packages hash current contents.
+`ks lock` resolves project dependencies and writes [`ks.lock`](lock.md) beside `ks.toml`. Use [`-g`](commands.md#global-options) for global scope.
+
+The lock records these details for each selected package.
+
+- Its canonical source.
+- Its version, when available.
+- Its [tree checksum](checksum.md). For a path package, `ks` hashes the current contents.
+- Its commit, for a Git package.
 
 ## Package sources and names
 
-Canonical source includes the subdirectory. Marketplaces pointing to the same repo and folder offer one package. Distinct folders make distinct packages.
+The canonical source includes the subdirectory. Two marketplaces offering the same repository and folder offer the same package.
 
-- A marketplace dependency looks up its name in the parent's marketplace context first, then explicit URL, root alias and built-in `claude-plugins-official`. A root alias with that name shadows the built-in and `ks lock` reports it when used.
-- A [Git or HTTPS marketplace](manifest.md#marketplaces) uses a repository string or `url` table. HTTPS manifests require public HTTPS Git sources for each plugin.
-- Root-only short names search the registry, declared marketplaces and built-in marketplace. A registry match needs to be the only candidate and past its cooling period. Delisted packages require full `owner/name` and warn. Disambiguate with `registry = "owner/name"`, `git`, `marketplace` or `path`.
+- Different folders identify different sources.
+- [Git or HTTPS marketplaces](manifest.md#marketplaces) use a repository string or a `url` table.
+- An HTTPS marketplace manifest must point to public HTTPS Git sources for its plugins.
+
+The resolver looks up a named marketplace in this order.
+
+1. The parent’s marketplace context.
+2. An explicit marketplace URL.
+3. A root alias.
+4. The built-in `claude-plugins-official` marketplace.
+
+- **Root alias named `claude-plugins-official`.** It takes precedence over the built-in. The lock command reports the override when it uses the alias.
+- **Bare short name.** Only the root can search by short name. The search covers the registry, declared marketplaces, and the built-in marketplace.
+- **Registry short-name match.** It must be the only candidate and past its cooling period.
+- **Delisted registry package.** Use the full `owner/name`. The lookup warns about the delisting.
+- **Ambiguous short name.** Choose a source with [`registry`, `git`, `marketplace`, or `path`](manifest.md#dependencies). The `registry` field takes `owner/name`.
 
 ### Folder marketplaces
 
-A [`path` table](manifest.md#marketplaces) reads the working-tree catalog and local plugins.
+An inline [`path` table](manifest.md#marketplaces) reads the working-tree catalog and local plugins.
 
-- Unqualified dependencies in its catalog entries or local plugins use that catalog, even for entries installing Git packages. Fetched Git manifests cannot use folder marketplaces. Only the root can name a folder alias.
-- Lock, sync and update re-resolve a changed catalog or tree. With `--locked`, changes exit 4 and a missing folder exits 1. Relative lock paths let other checkouts use the same layout.
+- Unqualified dependencies in the catalog entries or local plugins use that catalog, even when an entry installs a Git package.
+- Fetched Git manifests cannot use folder marketplaces.
+- Only the root can name a folder alias.
+- Relative paths in the lock let other checkouts use the same folder layout.
+
+| Catalog or tree state | Result |
+| --- | --- |
+| Changed | Lock, sync, and update resolve again. With `--locked`, they exit 4. |
+| Folder missing | Exits 1, including with `--locked`. |
 
 ## Versions and pins
 
-Compatible locked versions win. Otherwise, the resolver tries the newest matching tag first.
+The resolver prefers a compatible locked version. Otherwise, it tries the newest matching tag first.
 
-- Git tags `1.2.3` and `v1.2.3` denote SemVer. For subdirectories, `<name>--v1.2.3` wins for that version, matching [`ks release`](authoring.md).
-- A prerelease requirement can match a prerelease with the same major, minor and patch.
-- For a tagless package, `*` accepts the marketplace commit or default branch head. Use `rev`, `branch` or `tag` to pin. A tagged commit can satisfy a range containing its version.
-- If a tag moved, checking the locked version warns and keeps its commit. A new lock chooses the current commit and checksum.
+| Git version or pin | How the resolver treats it |
+| --- | --- |
+| `1.2.3` or `v1.2.3` | Both spellings represent the same SemVer version. |
+| `<name>--v1.2.3` | Takes precedence for that version in a subdirectory package. See [`ks release`](authoring.md#release-the-committed-version). |
+| Prerelease | A prerelease requirement can match a prerelease with the same major, minor, and patch. |
+| Tagless package with `*` | Accepts the marketplace commit or the default branch head. |
+| `rev`, `branch`, or `tag` | Pins a Git dependency. Omit all three to let the resolver select a version. |
+| Tagged commit | Can satisfy a range containing the tag’s version. |
+
+- **Moved tag, existing lock.** A check warns and keeps the locked commit.
+- **Moved tag, new lock.** Resolution selects the current commit and checksum.
 
 ## Transitive requirements
 
-Resolution combines `ks.toml`, `plugin.json` and marketplace dependencies. Versions must satisfy every constraint (`>=1, <3` plus `^2` selects 2.x).
+The resolver combines dependencies from three places.
 
-One name with conflicting sources fails and lists both requirement chains. Align sources or select a dependent version with compatible dependencies. Use `-v` for the solver derivation.
+- `ks.toml`
+- `plugin.json`
+- The marketplace catalog
+
+- The selected version satisfies every constraint. For example, `>=1, <3` and `^2` together select 2.x.
+- **One name, conflicting sources.** Resolution fails and lists both requirement chains.
+- Align the sources or select a dependent version with compatible dependencies.
+- Use `-v` to see how the solver derived the conflict.
 
 ## Unreadable versions
 
 | Failure | Result |
 | --- | --- |
-| Transient (such as network) on the newest match | Fail and show source, version and cause. Retry. Falling back could permit a downgrade. |
-| Permanent (such as invalid manifest or missing commit) | Warn and try the next version. |
+| Transient failure on the newest match, such as a network error | Resolution fails with the source, version, and cause. Retry the command. Falling back could permit a downgrade. |
+| Permanent failure, such as an invalid manifest or missing commit | The resolver warns and tries the next version. |
 
 ## Checking an existing lock
 
-`ks lock` replaces changed locks only. `ks lock --locked` checks without writing and exits 4 if creation or update is needed.
+See [the lock command](commands.md#ks-lock) for when it replaces the file and [the exit codes](environment.md#exit-codes) for locked checks.
 
-- **Path packages:** if the lock satisfies the manifest and checksums match, verification works offline. Changed checksums trigger resolution, including dependency changes. Top-level `ks.lock` and `.git` are excluded.
-- **HTTPS marketplaces:** a cached manifest with the locked checksum works offline. Missing or different cache bodies trigger a fetch. A changed fetch exits 4 with `--locked` or resolves normally. Both modes report name and source changes when the old body is available. First locks report URL, checksum and plugin count.
-- **Cross-platform:** Windows lacks executable bits on path packages. A macOS or Linux lock for a path package with executable files fails Windows `--locked`. Git records modes, keeping Git checksums portable.
-- **Offline limits:** uses locked branch and tag commits and cannot see new registry yanks or malware flags.
+### Path packages
+
+- **The lock satisfies the manifest and checksums match.** Verification works offline.
+- **A checksum changes.** Resolution runs again and picks up dependency changes.
+- The checksum excludes top-level `ks.lock` and `.git`.
+
+### HTTPS marketplaces
+
+| Manifest state | Result |
+| --- | --- |
+| Cached body matches the locked checksum | Verification works offline. |
+| Cached body is missing or differs | The resolver fetches it. |
+| Fetched body differs from the lock | Exits 4 with `--locked`. Otherwise, the resolver runs normally. |
+| Previous body is available and the fetch changed | Both modes report name and source changes. |
+| First lock | Reports the URL, checksum, and plugin count. |
+
+### Platform and offline limits
+
+- Windows lacks executable bits on path packages.
+- A macOS or Linux path package lock with executable files fails a Windows `--locked` check.
+- Git records executable modes, so Git checksums are portable.
+- Offline verification uses locked branch and tag commits.
+- Offline verification cannot see new registry yanks or malware flags.
