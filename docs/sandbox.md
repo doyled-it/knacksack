@@ -10,18 +10,18 @@ During sync, `ks` builds wrappers from the publisher’s declared powers and the
 | HTTP and prompt hooks, remote MCP requests, and in-process modules | The agent runs these. For remote MCP, only the header helper can be wrapped. |
 | Encoded shell text containing Claude Code configuration substitutions | Runs as authored. |
 
-Claude Code can run inline shell commands and shell blocks marked with `!`
-when it loads a skill or command. The count follows Claude Code's matching
-rules across the whole Markdown body, so it can include examples inside
-ordinary code fences. A line that matches both forms counts once, as fenced.
-The trust review shows the advisory when it reviews the package. `ks sync`
-and `ks add` also show it when installing or changing a package that has no
-approval entry in the review. With `--trust`, which shows no review, they show
-it for every package they install or change. A dry run with approvals to review
-still shows the advisory in the review. This standalone note goes to stderr in text mode
-and is hidden by `--quiet` and `--json`. Add `-v` to see the counts for each file.
-The advisory applies to Claude Code targets. `ks` does not review or sandbox
-these commands, and changes to them do not require a new executable approval.
+Claude Code runs inline shell commands and shell blocks marked with `!` when it loads a skill or command. `ks` counts them and shows an advisory:
+
+- `ks` does not review or sandbox these commands. Changing them needs no new approval.
+- The advisory applies to Claude Code targets only.
+- The count follows Claude Code's matching rules across the whole Markdown body, including examples inside ordinary code fences.
+- A line that matches both forms counts once, as fenced.
+- **In a trust review.** The advisory appears in the review.
+- **Installing or changing a package with no approval entry.** `ks sync` and `ks add` show it as a note.
+- **With `--trust`.** No review is shown, so the note appears for every package installed or changed.
+- **Dry run with approvals to review.** The advisory stays in the review.
+- The note goes to stderr. `--quiet` and `--json` hide it.
+- Add `-v` to see counts for each file.
 
 ## What each platform enforces
 
