@@ -5,11 +5,17 @@ use std::{
     io::{self, Write},
 };
 
-use knacksack_index::code::{CodeFindings, Finding, Reason, Unfollowed};
+use knacksack_index::code::{CodeFindings, Finding, Reason, Unfollowed, gaps};
 use serde::Serialize;
 use unicode_width::UnicodeWidthChar;
 
-use crate::executable::{ExecPart, PartKind};
+use crate::{
+    agents::PackageKind,
+    checksum::{Entry, fold_package_path},
+    executable::{ExecPart, PartKind},
+};
+
+pub(crate) use gaps::MarkdownShell;
 
 use super::{
     capabilities::{self, Download},
@@ -36,6 +42,76 @@ const UNFOLLOWED_SUFFIX_ONE: &str = "place:";
 const UNFOLLOWED_SUFFIX_MANY: &str = "places:";
 const MUTABLE_DOWNLOAD: &str = " The publisher can change what it runs without a new release.";
 const TRUNCATED: &str = "...";
+
+pub(crate) fn markdown_shell(
+    entries: &[Entry],
+    kind: PackageKind,
+    claude: bool,
+    without: &[String],
+) -> Vec<MarkdownShell> {
+    if !claude {
+        return Vec::new();
+    }
+    let mut files = gaps::markdown_shell(entries);
+    files.retain(|file| {
+        let path = fold_package_path(&file.path);
+        if kind == PackageKind::BareSkill {
+            return path == "skill.md";
+        }
+        !without.iter().any(|selector| {
+            let selector = fold_package_path(selector);
+            match selector.split_once('/') {
+                Some(("skills", _)) => path
+                    .strip_prefix(&selector)
+                    .is_some_and(|rest| rest.starts_with('/')),
+                Some(("commands", _)) => path.strip_suffix(".md") == Some(&selector),
+                _ => selector == "commands" && path.starts_with("commands/"),
+            }
+        })
+    });
+    files
+}
+
+pub(crate) fn write_markdown_shell(
+    out: &mut impl Write,
+    theme: &Theme,
+    files: &[MarkdownShell],
+    verbose: bool,
+    indent: &str,
+    package: Option<&str>,
+) -> io::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let prefix = package.map_or_else(String::new, |name| {
+        format!("note: {}: ", sanitize::text(name))
+    });
+    let count = files
+        .iter()
+        .map(|file| file.inline_lines + file.fenced_lines)
+        .sum::<usize>();
+    let lines = if count == 1 { "line" } else { "lines" };
+    let pronoun = if count == 1 { "it" } else { "them" };
+    let noun = if files.len() == 1 { "file" } else { "files" };
+    let summary = format!(
+        "{prefix}{count} shell command {lines} in {} {noun}. Claude Code runs {pronoun} when loading the skill or command. ks does not review or sandbox {pronoun}.",
+        files.len(),
+    );
+    let continuation = format!("{indent}  ");
+    write_line(out, theme, &summary, indent, &continuation)?;
+    if verbose {
+        for file in files {
+            let detail = format!(
+                "`{}` ({} inline, {} fenced)",
+                sanitize::entry(&file.path),
+                file.inline_lines,
+                file.fenced_lines
+            );
+            write_line(out, theme, &detail, &continuation, &continuation)?;
+        }
+    }
+    Ok(())
+}
 
 fn reason_label(reason: Reason) -> (&'static str, &'static str) {
     match reason {

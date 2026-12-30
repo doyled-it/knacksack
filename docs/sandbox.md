@@ -10,6 +10,19 @@ During sync, `ks` builds wrappers from the publisher’s declared powers and the
 | HTTP and prompt hooks, remote MCP requests, and in-process modules | The agent runs these. For remote MCP, only the header helper can be wrapped. |
 | Encoded shell text containing Claude Code configuration substitutions | Runs as authored. |
 
+Claude Code can run inline shell commands and shell blocks marked with `!`
+when it loads a skill or command. The count follows Claude Code's matching
+rules across the whole Markdown body, so it can include examples inside
+ordinary code fences. A line that matches both forms counts once, as fenced.
+The trust review shows the advisory when it reviews the package. `ks sync`
+and `ks add` also show it when installing or changing a package that has no
+approval entry in the review. With `--trust`, which shows no review, they show
+it for every package they install or change. A dry run with approvals to review
+still shows the advisory in the review. This standalone note goes to stderr in text mode
+and is hidden by `--quiet` and `--json`. Add `-v` to see the counts for each file.
+The advisory applies to Claude Code targets. `ks` does not review or sandbox
+these commands, and changes to them do not require a new executable approval.
+
 ## What each platform enforces
 
 ![How a plugin command runs in the sandbox](diagrams/sandbox-launch.svg)

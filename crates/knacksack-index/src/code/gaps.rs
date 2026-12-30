@@ -3,14 +3,20 @@
 //! in package path order with original paths and publisher text. Callers handle
 //! presentation and sanitization.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, iter::Peekable, ops::Range};
 
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{CodeFindings, MAX_INPUT_BYTES, follow};
 use crate::{
+    Agent,
     checksum::{Entry, EntryKind, fold_package_path},
-    executable::{ExecutableParts, frontmatter},
+    executable::{
+        ExecutableParts, PartSource,
+        applicability::{Runs, runs},
+        frontmatter,
+    },
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -30,7 +36,7 @@ pub struct UnreadBinFile {
     pub reason: UnreadReason,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct MarkdownShell {
     pub path: String,
     pub inline_lines: usize,
@@ -109,12 +115,20 @@ fn script_locations(entries: &[Entry]) -> Vec<(&Entry, Location)> {
     locations
 }
 
-/// Count inline shell commands and fenced shell body lines in skill and command Markdown.
+/// Count Claude Code inline shell commands and fenced shell body lines in skill and command Markdown.
 /// Omit files with no matching lines and bodies over the per-file reading limit.
 pub fn markdown_shell(entries: &[Entry]) -> Vec<MarkdownShell> {
-    frontmatter::instruction_entries(entries)
+    frontmatter::instruction_entries(entries, Some(Agent::Claude))
         .into_iter()
-        .filter_map(|entry| {
+        .filter_map(|(entry, source)| {
+            let path = fold_package_path(&entry.path);
+            let basename = path.rsplit('/').next()?;
+            if runs(Agent::Claude, source) != Runs::Yes
+                || (source == PartSource::SkillFrontmatterHook && basename != "skill.md")
+                || !basename.ends_with(".md")
+            {
+                return None;
+            }
             let body = match frontmatter::split(&entry.bytes) {
                 Some((_, body)) => body?,
                 None => &entry.bytes,
@@ -136,62 +150,78 @@ pub fn markdown_shell(entries: &[Entry]) -> Vec<MarkdownShell> {
 }
 
 fn shell_lines(text: &str) -> (usize, usize) {
+    let mut blocks = shell_blocks(text).peekable();
+    let mut commands = inline_shell_commands(text).peekable();
     let mut inline = 0;
     let mut fenced = 0;
-    let mut open = None;
-    for line in text.lines() {
-        let marker = fence(line);
-        if let Some((delimiter, width, shell)) = open {
-            if marker.is_some_and(|(ch, count, rest)| {
-                ch == delimiter && count >= width && rest.is_empty()
-            }) {
-                open = None;
-            } else if shell {
-                fenced += 1;
-            }
-        } else if let Some((ch, width, info)) = marker
-            && (ch != b'`' || !info.contains('`'))
-        {
-            open = Some((ch, width, matches!(info, "sh" | "bash" | "zsh" | "shell")));
-        } else if line
-            .trim_start()
-            .strip_prefix('!')
-            .is_some_and(starts_code_span)
-        {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let end = start + line.len();
+        if intersects_line(&mut blocks, start..end) {
+            fenced += 1;
+        } else if intersects_line(&mut commands, start..end) {
             inline += 1;
         }
+        start = end;
     }
     (inline, fenced)
 }
 
-fn fence(line: &str) -> Option<(u8, usize, &str)> {
-    let text = line.trim_start_matches(' ');
-    if line.len() - text.len() > 3 {
-        return None;
+fn intersects_line(
+    spans: &mut Peekable<impl Iterator<Item = Range<usize>>>,
+    line: Range<usize>,
+) -> bool {
+    while spans.peek().is_some_and(|span| span.end <= line.start) {
+        spans.next();
     }
-    let ch = *text.as_bytes().first()?;
-    if !matches!(ch, b'`' | b'~') {
-        return None;
-    }
-    let width = text.bytes().take_while(|&byte| byte == ch).count();
-    (width >= 3).then(|| (ch, width, text[width..].trim()))
+    spans.peek().is_some_and(|span| span.start < line.end)
 }
 
-fn starts_code_span(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let width = bytes.iter().take_while(|&&byte| byte == b'`').count();
-    width > 0
-        && bytes[width..]
-            .chunk_by(|a, b| (*a == b'`') == (*b == b'`'))
-            .any(|run| run[0] == b'`' && run.len() == width)
+// Claude Code matches shell markers across the raw body, including inside other fences.
+fn shell_blocks(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let opening = next + text[next..].find("```!")? + 4;
+        let body = text[opening..].trim_start_matches(claude_whitespace);
+        let start = text.len() - body.len();
+        let close = body.find("```")?;
+        next = start + close + 3;
+        let payload = &body[..close];
+        let end = start + payload.strip_suffix('\n').unwrap_or(payload).len();
+        Some(start..end)
+    })
+    .filter(|span| !span.is_empty())
+}
+
+fn inline_shell_commands(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = next + text[next..].find("!`")?;
+            next = start + 2;
+            if start != 0 && !text[..start].ends_with(claude_whitespace) {
+                continue;
+            }
+            let close = text[next..].find('`')?;
+            if close != 0 {
+                next += close + 1;
+                return Some(start..next);
+            }
+        }
+    })
+}
+
+fn claude_whitespace(ch: char) -> bool {
+    // Match JavaScript's whitespace class, which includes the BOM but excludes NEL.
+    (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}'
 }
 
 /// Return literal tool patterns in publisher order, including repeated patterns.
 /// Malformed or oversized frontmatter is omitted.
 pub fn allowed_tools(entries: &[Entry]) -> Vec<AllowedTools> {
-    frontmatter::instruction_entries(entries)
+    frontmatter::instruction_entries(entries, None)
         .into_iter()
-        .filter_map(|entry| {
+        .filter_map(|(entry, _)| {
             let (block, body) = frontmatter::split(&entry.bytes)?;
             body?;
             let document = frontmatter::parse(block).ok()?;

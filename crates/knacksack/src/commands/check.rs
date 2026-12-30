@@ -66,9 +66,21 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
     }
     if !globals.json && !globals.quiet {
         for package in &code {
+            let label = package.folder.as_deref().unwrap_or(&package.name);
+            let _ = code::write_markdown_shell(
+                &mut stderr,
+                &theme,
+                &package.markdown_shell,
+                globals.verbose > 0,
+                "",
+                Some(label),
+            );
+            if package.parts.is_empty() {
+                continue;
+            }
             let mut note = code::check_note(
                 &theme,
-                package.folder.as_deref().unwrap_or(&package.name),
+                label,
                 package
                     .parts
                     .iter()
@@ -122,6 +134,13 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
                 })
                 .collect::<Vec<_>>()
         );
+        let markdown_shell: Vec<_> = code.iter().filter(|package| !package.markdown_shell.is_empty())
+            .map(|package| json!({
+                "plugin": package.name, "plugin_path": package.folder, "files": package.markdown_shell,
+            })).collect();
+        if !markdown_shell.is_empty() {
+            document["markdown_shell"] = json!(markdown_shell);
+        }
         if kind == Some(crate::author::Kind::Marketplace) {
             document["remote_plugins"] = json!(findings.remote_plugins);
         }
