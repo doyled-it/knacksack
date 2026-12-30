@@ -91,9 +91,10 @@ pub(crate) fn write_markdown_shell(
         .map(|file| file.inline_lines + file.fenced_lines)
         .sum::<usize>();
     let lines = if count == 1 { "line" } else { "lines" };
+    let pronoun = if count == 1 { "it" } else { "them" };
     let noun = if files.len() == 1 { "file" } else { "files" };
     let summary = format!(
-        "{prefix}{count} shell command {lines} in {} {noun}. Claude Code runs them when loading the skill or command. ks does not review or sandbox them.",
+        "{prefix}{count} shell command {lines} in {} {noun}. Claude Code runs {pronoun} when loading the skill or command. ks does not review or sandbox {pronoun}.",
         files.len(),
     );
     let continuation = format!("{indent}  ");

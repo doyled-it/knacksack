@@ -161,7 +161,7 @@ fn counts_only_shell_lines_in_skill_and_command_bodies() {
     let entries = [
         file(
             "SKILL.md",
-            "\u{feff}---\r\nnotes: |\r\n  !`metadata`\r\n---\r\n  !``echo `text` `` tail\r\n!`unclosed\r\n- Context: !`other` !`also on this line`\r\nKEY=!`literal`\r\n```!\r\nfirst\r\n\r\n```\r\n```text\r\n!`literal`\r\n```\r\n",
+            "\u{feff}---\r\nnotes: |\r\n  !`metadata`\r\n---\r\n  !``echo `text` `` tail\r\n- Context: !`other` !`also on this line`\r\nKEY=!`literal`\r\n```!\r\nfirst\r\n\r\n```\r\n```text\r\n!`literal`\r\n```\r\n",
         ),
         file(
             "commands/check.md",
@@ -184,6 +184,31 @@ fn counts_only_shell_lines_in_skill_and_command_bodies() {
             ("skills/nested/SKILL.md", 1, 0)
         ]
     );
+}
+
+#[test]
+fn markdown_shell_matches_claude_across_the_body() {
+    for (body, inline, fenced) in [
+        ("```text\n!`a`\n```\n", 1, 0),
+        ("````md\n```!\necho hi\n```\n````\n", 0, 1),
+        ("    ```!\necho hi\n```\n", 0, 1),
+        ("> ```!\necho hi\n```\n", 0, 1),
+        ("Run ```!\necho hi\n```\n", 0, 1),
+        ("```! echo hi\n```\n", 0, 1),
+        ("```!echo```", 0, 1),
+        ("!`echo\nhi`", 2, 0),
+        ("```! echo``` and ```! echo```\n!`a` !`b`", 1, 1),
+        ("```!\n!`inside`\n```\n", 0, 1),
+        ("```!\nunclosed\n", 0, 0),
+        ("!``double`` KEY=!`literal`", 0, 0),
+    ] {
+        let entry = file("SKILL.md", body);
+        let results = markdown_shell(&[entry]);
+        let counts = results
+            .first()
+            .map_or((0, 0), |file| (file.inline_lines, file.fenced_lines));
+        assert_eq!(counts, (inline, fenced), "{body:?}");
+    }
 }
 
 #[test]

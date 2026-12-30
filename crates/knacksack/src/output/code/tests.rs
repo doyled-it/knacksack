@@ -2,6 +2,22 @@ use super::*;
 use knacksack_index::code::{FilesSeen, Unfollowed};
 
 #[test]
+fn markdown_shell_note_uses_singular_wording() {
+    let files = [MarkdownShell {
+        path: "SKILL.md".into(),
+        inline_lines: 1,
+        fenced_lines: 0,
+    }];
+    let mut bytes = Vec::new();
+    write_markdown_shell(&mut bytes, &Theme::plain(100), &files, false, "", None).unwrap();
+    let output = String::from_utf8(bytes).unwrap();
+    assert!(
+        output.starts_with("1 shell command line in 1 file. Claude Code runs it when loading"),
+        "{output}"
+    );
+}
+
+#[test]
 fn markdown_shell_note_wraps_and_sanitizes_details() {
     let files = [knacksack_index::code::gaps::MarkdownShell {
         path: "skills/one\u{1b}`/SKILL.md".into(),

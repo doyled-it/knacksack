@@ -3,7 +3,7 @@
 //! in package path order with original paths and publisher text. Callers handle
 //! presentation and sanitization.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, iter::Peekable, ops::Range};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -150,65 +150,70 @@ pub fn markdown_shell(entries: &[Entry]) -> Vec<MarkdownShell> {
 }
 
 fn shell_lines(text: &str) -> (usize, usize) {
+    let mut blocks = shell_blocks(text).peekable();
+    let mut commands = inline_shell_commands(text).peekable();
     let mut inline = 0;
     let mut fenced = 0;
-    let mut open = None;
-    for line in text.lines() {
-        let marker = fence(line);
-        if let Some((delimiter, width, shell)) = open {
-            if marker.is_some_and(|(ch, count, rest)| {
-                ch == delimiter && count >= width && rest.is_empty()
-            }) {
-                open = None;
-            } else if shell {
-                fenced += 1;
-            }
-        } else if let Some((ch, width, info)) = marker
-            && (ch != b'`' || !info.contains('`'))
-        {
-            open = Some((ch, width, ch == b'`' && info == "!"));
-        } else if has_inline_shell(line) {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let end = start + line.len();
+        if intersects_line(&mut blocks, start..end) {
+            fenced += 1;
+        } else if intersects_line(&mut commands, start..end) {
             inline += 1;
         }
+        start = end;
     }
     (inline, fenced)
 }
 
-fn fence(line: &str) -> Option<(u8, usize, &str)> {
-    let text = line.trim_start_matches(' ');
-    if line.len() - text.len() > 3 {
-        return None;
+fn intersects_line(
+    spans: &mut Peekable<impl Iterator<Item = Range<usize>>>,
+    line: Range<usize>,
+) -> bool {
+    while spans.peek().is_some_and(|span| span.end <= line.start) {
+        spans.next();
     }
-    let ch = *text.as_bytes().first()?;
-    if !matches!(ch, b'`' | b'~') {
-        return None;
-    }
-    let width = text.bytes().take_while(|&byte| byte == ch).count();
-    (width >= 3).then(|| (ch, width, text[width..].trim()))
+    spans.peek().is_some_and(|span| span.start < line.end)
 }
 
-fn has_inline_shell(line: &str) -> bool {
-    let mut openings = BTreeSet::new();
-    let mut offset = 0;
-    for run in line
-        .as_bytes()
-        .chunk_by(|a, b| (*a == b'`') == (*b == b'`'))
-    {
-        let start = offset;
-        offset += run.len();
-        if run[0] != b'`' {
-            continue;
+// Claude Code matches shell markers across the raw body, including inside other fences.
+fn shell_blocks(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let opening = next + text[next..].find("```!")? + 4;
+        let body = text[opening..].trim_start_matches(claude_whitespace);
+        let start = text.len() - body.len();
+        let close = body.find("```")?;
+        next = start + close + 3;
+        let payload = &body[..close];
+        let end = start + payload.strip_suffix('\n').unwrap_or(payload).len();
+        Some(start..end)
+    })
+    .filter(|span| !span.is_empty())
+}
+
+fn inline_shell_commands(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = next + text[next..].find("!`")?;
+            next = start + 2;
+            if start != 0 && !text[..start].ends_with(claude_whitespace) {
+                continue;
+            }
+            let close = text[next..].find('`')?;
+            if close != 0 {
+                next += close + 1;
+                return Some(start..next);
+            }
         }
-        if openings.contains(&run.len()) {
-            return true;
-        }
-        if let Some(prefix) = line[..start].strip_suffix('!')
-            && (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
-        {
-            openings.insert(run.len());
-        }
-    }
-    false
+    })
+}
+
+fn claude_whitespace(ch: char) -> bool {
+    // Match JavaScript's whitespace class, which includes the BOM but excludes NEL.
+    (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}'
 }
 
 /// Return literal tool patterns in publisher order, including repeated patterns.
