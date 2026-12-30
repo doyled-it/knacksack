@@ -412,7 +412,10 @@ os.execvp(sys.argv[2], sys.argv[2:])
                     raise DocsError("the book page did not load for the browser controls check")
                 time.sleep(0.05)
             problems = _check_book_controls(call, evaluate, click)
-            return problems + _check_page_copy(call, evaluate, click, url, screenshots)
+            problems += _check_page_copy(call, evaluate, click, url, screenshots)
+            problems += _check_page_copy_fallback(evaluate, click)
+            long_title = urljoin(url, "registry-staging-checklist.html")
+            return problems + _check_page_copy(call, evaluate, click, long_title, screenshots, widths=(320,))
         except OSError as error:
             raise DocsError(f"browser controls: {error}") from error
         finally:
@@ -433,15 +436,16 @@ def _press_key(call, key, virtual_key, modifiers=0):
         )
 
 
-def _check_page_copy(call, evaluate, click, url, screenshots):
+def _check_page_copy(call, evaluate, click, url, screenshots, widths=(320, 390, 820, 1440)):
     origin = urlsplit(url)
+    page = Path(origin.path).stem
     call("Browser.grantPermissions", origin=f"{origin.scheme}://{origin.netloc}",
          permissions=["clipboardReadWrite", "clipboardSanitizedWrite"])
     problems = []
     for theme in ("light", "dark"):
         call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
-        for width in (320, 390, 820, 1440):
-            prefix = f"{width}px {theme}"
+        for width in widths:
+            prefix = f"{page} at {width}px {theme}"
             call("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
             call("Page.navigate", url=url)
             deadline = time.monotonic() + 10
@@ -471,7 +475,7 @@ def _check_page_copy(call, evaluate, click, url, screenshots):
                 problems.append(f"{prefix}: pointer did not open the copy menu")
             if screenshots is not None:
                 screenshot = call("Page.captureScreenshot", format="png")["data"]
-                (screenshots / f"commands-{width}-{theme}.png").write_bytes(base64.b64decode(screenshot))
+                (screenshots / f"{page}-{width}-{theme}.png").write_bytes(base64.b64decode(screenshot))
             click("main h1")
             if evaluate(expanded):
                 problems.append(f"{prefix}: outside click did not close the copy menu")
@@ -504,6 +508,40 @@ def _check_page_copy(call, evaluate, click, url, screenshots):
                 if evaluate(f"new Promise(resolve => setTimeout(() => resolve({status}), 2100))"):
                     problems.append(f"{prefix}: page copy confirmation stays visible")
     return problems
+
+
+def _check_page_copy_fallback(evaluate, click):
+    evaluate("""(async () => {
+        const clipboard = navigator.clipboard;
+        await clipboard.writeText('Clipboard fallback test');
+        const button = document.querySelector('.copy-page');
+        let clickHandlerReturned = false;
+        button.addEventListener('click', () => { clickHandlerReturned = true; }, {once: true});
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {
+                writeText(text) {
+                    window.fallbackWasSynchronous = !clickHandlerReturned;
+                    return clipboard.writeText(text);
+                },
+                readText: () => clipboard.readText()
+            }
+        });
+    })()""")
+    click(".copy-page")
+    deadline = time.monotonic() + 1.5
+    while not evaluate("typeof window.fallbackWasSynchronous === 'boolean'"):
+        if time.monotonic() >= deadline:
+            return ["the page copy fallback did not call writeText"]
+        time.sleep(0.05)
+    if not evaluate("window.fallbackWasSynchronous"):
+        return ["the page copy fallback called writeText after the click handler returned"]
+    if not evaluate("""Promise.all([
+        navigator.clipboard.readText(),
+        fetch(document.querySelector('.view-markdown').href).then(response => response.text())
+    ]).then(([clipboard, markdown]) => clipboard === markdown)"""):
+        return ["the page copy fallback did not copy the Markdown twin"]
+    return []
 
 
 def _check_book_controls(call, evaluate, click):
@@ -765,7 +803,9 @@ def stage(docs, site, out):
 
 
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-_LINK = re.compile(r"(?<!!)\[[^\]]*\]\((?P<target><[^>]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_LINK = re.compile(
+    r"(?<!!)\[(?P<label>(?:`[^`]*`|[^\]`])*)\]\((?P<target><[^>]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)"
+)
 _REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(<[^>]+>|\S+)")
 _INLINE_CODE = re.compile(r"`[^`]*`")
 _MARKER = re.compile(r"<!--\s*diataxis:\s*([a-z-]+)\s*-->")
@@ -806,7 +846,7 @@ def source_problems(stage_dir, docs_dir):
             if in_fence or rel == "SUMMARY.md":
                 continue
             plain = _INLINE_CODE.sub("", line)
-            targets = [m.group(1) for m in _LINK.finditer(plain)]
+            targets = [match["target"] for match in _LINK.finditer(plain)]
             definition = _REF_DEF.match(plain)
             if definition:
                 targets.append(definition.group(1))
@@ -1159,6 +1199,7 @@ def cmd_check():
     if BUILD.is_dir():
         ok &= _report("output", output_problems(BUILD, SITE / "_redirects"))
         ok &= _report("html", html_problems(BUILD))
+        ok &= _report("markdown", markdown_link_problems(BUILD))
         ok &= _check_layout()
     else:
         print(f"no build at {BUILD}; run build first", file=sys.stderr)
@@ -1294,14 +1335,35 @@ def agent_sections(summary):
         targets = summary_pages(line)
         if not link or not targets:
             continue
-        label = line[link.start() + 1:line.index("](", link.start())]
+        label = link["label"]
         if part is None and line.startswith("- "):
             section = label
         sections.setdefault(section, []).append((label, targets[0]))
     return sections
 
 
-_AGENT_MARKUP = re.compile(r"(?P<code>(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`))|" + _LINK.pattern)
+_CODE_SPAN = r"(?P<code>(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`))"
+_AGENT_MARKUP = re.compile(_CODE_SPAN + "|" + _LINK.pattern)
+
+
+def markdown_link_problems(build_dir):
+    """Check every published twin for Markdown destinations without an absolute URL."""
+    problems = []
+    code_span = re.compile(_CODE_SPAN)
+    for path in sorted((build_dir / "docs").rglob("*.md")):
+        for number, line, in_fence in _non_code_lines(path.read_text(encoding="utf-8")):
+            if in_fence:
+                continue
+            plain = code_span.sub("", line)
+            targets = [match["target"] for match in _LINK.finditer(plain)]
+            definition = _REF_DEF.match(plain)
+            if definition:
+                targets.append(definition[1])
+            for target in targets:
+                url = urlsplit(target.strip("<>"))
+                if not (url.scheme or url.netloc) and unquote(url.path).endswith(".md"):
+                    problems.append(f"{path.relative_to(build_dir)}:{number}: relative Markdown link {target.strip('<>')}")
+    return problems
 
 
 def agent_markdown(text, page, pages, diagrams):
@@ -1353,13 +1415,14 @@ def agent_markdown(text, page, pages, diagrams):
 
 
 def markdown_note(body):
-    """Use the first prose paragraph as a short, single-line index description."""
+    """Use the first prose sentence as a short, single-line index description."""
     prose = "\n".join("" if in_fence else line for _, line, in_fence in _non_code_lines(body))
     for paragraph in re.split(r"\n\s*\n", prose):
         if paragraph and not re.match(r"(?:[#<>|]|!\[|(?:[-+*]|\d+[.)])\s)", paragraph):
-            plain = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", paragraph)
+            plain = _LINK.sub(r"\g<label>", paragraph)
             plain = " ".join(plain.split()).replace("`", "")
-            return plain if len(plain) <= 160 else plain[:157].rsplit(" ", 1)[0] + "..."
+            sentence = re.split(r"(?<=[.!?])\s+", plain, maxsplit=1)[0]
+            return sentence if len(sentence) <= 160 else sentence[:157].rsplit(" ", 1)[0] + "..."
     return ""
 
 
@@ -1419,7 +1482,9 @@ def publish_agent_pages(docs, site, build_dir, dates):
             heading = re.search(r"^# (.+)$", body, re.M)
             title = heading[1].replace("`", "") if heading else label
             html_page = Path(page).with_suffix(".html").as_posix()
-            url = BOOK_URL + quote(html_page)
+            # Cloudflare's auto-trailing-slash mode serves directory indexes at the directory URL.
+            url = BOOK_URL + quote(page.removesuffix("index.md") if Path(page).name == "index.md"
+                                   else page.removesuffix(".md"))
             date, author = dates.get(page, ("", ""))
             fields = {"title": title, "url": url}
             if date:
@@ -1447,6 +1512,9 @@ def publish_agent_pages(docs, site, build_dir, dates):
     (build_dir / "llms-full.txt").write_text("\n".join(full), encoding="utf-8")
     ET.indent(sitemap)
     ET.ElementTree(sitemap).write(build_dir / "sitemap.xml", encoding="utf-8", xml_declaration=True)
+    (build_dir / "robots.txt").write_text(
+        f"User-agent: *\nAllow: /\nSitemap: {SITE_ORIGIN}/sitemap.xml\n", encoding="utf-8",
+    )
 
 
 def write_cache_headers(build_dir):
@@ -1456,13 +1524,13 @@ def write_cache_headers(build_dir):
         if path.is_file() and FINGERPRINT.search(path.name):
             url = "/" + path.relative_to(build_dir).as_posix()
             rules.append(f"{url}\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n")
-    for path in sorted((build_dir / "docs").rglob("*.md")):
-        url = "/" + quote(path.relative_to(build_dir).as_posix())
-        canonical = SITE_ORIGIN + url.removesuffix(".md") + ".html"
-        rules.append(
-            f"{url}\n  Content-Type: text/markdown; charset=utf-8\n"
-            f'  X-Robots-Tag: noindex\n  Link: <{canonical}>; rel="canonical"\n'
-        )
+    rules.extend([
+        "/docs/*.md\n  Content-Type: text/markdown; charset=utf-8\n"
+        f'  X-Robots-Tag: noindex\n  Link: <{BOOK_URL}:splat>; rel="canonical"\n',
+        # These patterns sort after /docs/*.md so the directory canonical replaces the general one.
+        f'/docs/*/index.md\n  ! Link\n  Link: <{BOOK_URL}:splat/>; rel="canonical"\n',
+        f'/docs/index.md\n  ! Link\n  Link: <{BOOK_URL}>; rel="canonical"\n',
+    ])
     if len(rules) > 100:
         raise DocsError("the generated _headers exceeds Cloudflare's 100-rule limit")
     (build_dir / "_headers").write_text("\n".join(rules), encoding="utf-8")

@@ -412,24 +412,36 @@ function addPageCopy() {
         if (!actions.contains(event.target)) setOpen(false);
     });
 
-    const copyPage = copyWithStatus(actions.querySelector('.page-copy-status'), async () => {
-        const text = fetch(markdown.href).then(response => {
-            if (!response.ok) throw new Error('Unable to load Markdown');
-            return response.text();
-        });
-        if (navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+    let markdownText;
+    const text = fetch(markdown.href).then(response => {
+        if (!response.ok) throw new Error('Unable to load Markdown');
+        return response.text();
+    }).then(value => {
+        markdownText = value;
+        return value;
+    });
+    text.catch(() => {});
+    let preferText = false;
+    const copyPage = copyWithStatus(actions.querySelector('.page-copy-status'), () => {
+        const clipboard = navigator.clipboard;
+        if (!preferText && clipboard.write && typeof ClipboardItem !== 'undefined') {
             // Keep the clipboard call in the click gesture while the Markdown loads.
             const blob = text.then(value => new Blob([value], { type: 'text/plain' }));
             // A browser may reject the clipboard call before consuming the promise.
             blob.catch(() => {});
             try {
-                await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
-                return;
+                return clipboard.write([new ClipboardItem({ 'text/plain': blob })]).catch(error => {
+                    // A rejected asynchronous write needs a fresh click for writeText.
+                    preferText = true;
+                    throw error;
+                });
             } catch {
-                // The same download can also supply writeText.
+                preferText = true;
             }
         }
-        await navigator.clipboard.writeText(await text);
+        // Use the prefetched text without awaiting it so Safari sees writeText in the click.
+        if (markdownText === undefined) throw new Error('Markdown is not ready to copy');
+        return clipboard.writeText(markdownText);
     });
     for (const button of [actions.querySelector('.copy-page'), menuCopy]) {
         button.addEventListener('click', () => {

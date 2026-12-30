@@ -63,7 +63,7 @@ class AgentOutputTests(unittest.TestCase):
             '<!-- diataxis: how-to -->\n\n# Guide: "start here"\n\n'
             '| Tool | Purpose |\n|---|---|\n| ks | Manage packages |\n\n'
             '`ks` starts here.\n\n'
-            '[Last](../last.md#step "Steps") and [first][ref].\n\n[ref]: <../first.md#top>\n'
+            '[Last](../last.md#step "Steps"), [`[x]`](../first.md), and [second][ref].\n\n[ref]: <../second.md#top>\n'
             '[On this page](#local) and `[literal](../first.md)`\n\n'
             '````markdown\n```\n[Example](../last.md#step)\n````\n\n'
             '![Overview](diagrams/flow.svg)\n\n1. Read the manifest.\n'
@@ -85,14 +85,15 @@ class AgentOutputTests(unittest.TestCase):
         self.assertIn('title: "Guide: \\"start here\\""\n', twin)
         self.assertIn('updated: "2026-12-29"\nupdated_by: "Doyle: \\"Michael\\""\n', twin)
         self.assertTrue(all("@" not in line for line in twin.splitlines() if line.startswith("updated_by:")))
-        self.assertIn(f'url: "{self.origin}/{self.page}.html"\n', twin)
+        self.assertIn(f'url: "{self.origin}/{self.page}"\n', twin)
         self.assertIn('source: "https://github.com/doyled-it/knacksack/blob/main/docs/guides/intro.md"', twin)
         self.assertIn('section: "Guides"', twin)
         self.assertIn(f'docs_index: "{self.origin}/llms.txt"', twin)
         self.assertIn(f"> Index of all pages: {self.origin}/llms.txt", twin)
         self.assertNotIn("diataxis", twin)
         self.assertIn(f'[Last]({self.origin}/docs/last.md#step "Steps")', twin)
-        self.assertIn(f'[ref]: <{self.origin}/docs/first.md#top>', twin)
+        self.assertIn(f'[`[x]`]({self.origin}/docs/first.md)', twin)
+        self.assertIn(f'[ref]: <{self.origin}/docs/second.md#top>', twin)
         self.assertIn('[On this page](#local)', twin)
         self.assertIn('`[literal](../first.md)`', twin)
         self.assertIn('````markdown\n```\n[Example](../last.md#step)\n````', twin)
@@ -129,16 +130,56 @@ class AgentOutputTests(unittest.TestCase):
         )
         sitemap = ET.parse(self.build / "sitemap.xml")
         urls = [loc.text for loc in sitemap.findall(".//{*}loc")]
-        self.assertCountEqual(urls, [self.origin + "/", *(
-            self.origin + "/" + twin.relative_to(self.build).with_suffix(".html").as_posix()
-            for twin in twins
+        self.assertCountEqual(urls, [self.origin + "/", self.origin + "/docs/", *(
+            self.origin + "/" + twin.relative_to(self.build).with_suffix("").as_posix()
+            for twin in twins if twin.name != "index.md"
         )])
+        self.assertIn(f'url: "{self.origin}/docs/"', (self.build / "docs/index.md").read_text())
+        self.assertEqual((self.build / "robots.txt").read_text(),
+                         f"User-agent: *\nAllow: /\nSitemap: {self.origin}/sitemap.xml\n")
         docs_site.write_cache_headers(self.build)
         headers = (self.build / "_headers").read_text()
         self.assertIn(
-            f"/{self.page}.md\n  Content-Type: text/markdown; charset=utf-8\n"
-            f'  X-Robots-Tag: noindex\n  Link: <{self.origin}/{self.page}.html>; rel="canonical"\n',
+            "/docs/*.md\n  Content-Type: text/markdown; charset=utf-8\n"
+            f'  X-Robots-Tag: noindex\n  Link: <{self.origin}/docs/:splat>; rel="canonical"\n',
             headers,
+        )
+        self.assertIn(f'/docs/index.md\n  ! Link\n  Link: <{self.origin}/docs/>; rel="canonical"\n', headers)
+        self.assertIn(f'/docs/*/index.md\n  ! Link\n  Link: <{self.origin}/docs/:splat/>; rel="canonical"\n', headers)
+        self.assertNotIn(f"/{self.page}.md\n", headers)
+
+    def test_all_built_twins_use_absolute_markdown_links_and_index_notes(self):
+        for page in docs_site.summary_pages((docs_site.SITE / "SUMMARY.md").read_text()):
+            write(self.build, "docs/" + str(Path(page).with_suffix(".html")),
+                  PAGE.format(title=page, body="<h1>Page</h1>"))
+        docs_site.publish_agent_pages(docs_site.DOCS, docs_site.SITE, self.build, {})
+        self.assertEqual(docs_site.markdown_link_problems(self.build), [])
+        index = (self.build / "llms.txt").read_text()
+        for page, sentence in {
+            "use-packages": "Manage project or global packages and migrate native plugins.",
+            "write-packages": "Author packages and test them locally before publishing.",
+            "packages-explained": "Skills give agents instructions, plugins bundle components, and marketplaces list plugins.",
+        }.items():
+            with self.subTest(page=page):
+                self.assertIn(f"]({self.origin}/docs/{page}.md): {sentence}\n", index)
+
+    def test_link_check_reports_relative_markdown_links_outside_code(self):
+        write(self.build, "docs/example.md", (
+            "[`[label]`](sub/page.md#part)\n"
+            "[ref]: <../other.md>\n"
+            "``[inside inline code](example.md)``\n"
+            "```markdown\n[inside a fence](example.md)\n```\n"
+            "[outside](https://example.org/page.md)\n"
+        ))
+        self.assertEqual(docs_site.markdown_link_problems(self.build), [
+            "docs/example.md:1: relative Markdown link sub/page.md#part",
+            "docs/example.md:2: relative Markdown link ../other.md",
+        ])
+
+    def test_note_strips_code_span_link_label_and_keeps_only_first_sentence(self):
+        self.assertEqual(
+            docs_site.markdown_note("Set [`[marketplaces]`](manifest.md#marketplaces) in `ks.toml`. See the examples."),
+            "Set [marketplaces] in ks.toml.",
         )
 
     def test_shallow_checkout_with_unavailable_history_omits_dates_and_names(self):
