@@ -71,7 +71,7 @@ $ <state_dir>/bin/ks exec --powers <base64url-table> --part <part-id> -- <progra
 | `--part` | Required. Identifies the definition in diagnostics. |
 | Agent or plugin context | Optional. Supplies launch context, including the plugin directory when needed. |
 | `--command-b64` | Optional. Supplies encoded shell text in place of the program and arguments. |
-| `--blocking` | Off by default. Uses exit 2 for failures before launch. |
+| `--blocking` | Off by default. Changes the [pre-launch failure status](#when-a-command-fails). |
 
 - Sync regenerates this internal command when it rebuilds the plugin.
 - The launcher resolves symlinks at launch.
@@ -119,12 +119,16 @@ $ <state_dir>/bin/ks exec --powers <base64url-table> --part <part-id> -- <progra
 
 ## When a command fails
 
+### Exit status
+
 | Condition | Result |
 | --- | --- |
 | Launcher fails before starting the command | Exit 126 by default or 2 with `--blocking`. |
 | Launcher link or target is missing | Shell hooks exit 127. Blocking hooks fail open until sync repairs the link. |
 | Launcher starts the command | The program or OS launcher supplies the exit status. |
 | Filesystem or program access is denied | The process sees an error. |
+
+### Diagnose or rebuild wrappers
 
 | Symptom or goal | Action |
 | --- | --- |
@@ -146,11 +150,15 @@ The sandbox status describes each executable part.
 | `sandbox` | Common status object. Null if agents differ. |
 | `sandbox_by_agent` | Maps agents to their status objects when those objects differ. Otherwise omitted. |
 
+### Fields in a status object
+
 | Status field | Meaning |
 | --- | --- |
 | `mode` | Enforcement category. |
 | `not_enforced` | Limits the sandbox does not enforce. |
 | `reason` | Explanation code. Null if no explanation is needed. |
+
+### Enforcement modes
 
 | Mode | Meaning |
 | --- | --- |
@@ -162,6 +170,8 @@ The sandbox status describes each executable part.
 | `unsandboxed` | The publisher provided no powers table. |
 | `declared_only` | The declaration is available without enforced limits. Registry-only info may lack a local command. |
 
+### Unenforced limits
+
 | Limit | Meaning |
 | --- | --- |
 | `fs` | File access. |
@@ -172,6 +182,8 @@ The sandbox status describes each executable part.
 | `unix_sockets` | Pathname Unix sockets. |
 | `truncate` | File truncation. |
 | `exec_ceiling` | Indirect execution on Linux, where Landlock limits direct starts. |
+
+### Reason codes
 
 | Reason | Meaning |
 | --- | --- |
