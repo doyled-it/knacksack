@@ -203,12 +203,12 @@ Both `ks.toml` validation and the publish service apply these rules.
 
 | Line type | Fields | Result |
 | --- | --- | --- |
-| `yank` | `version`, `kind`, `reason`, and `at` | New resolutions skip the version. The locked version stays installable, with a warning. |
+| `yank` | `version`, `kind`, `reason`, and `at` | New resolutions skip the version. A plain yank leaves the locked version installable, with a warning. |
 | `unyank` | `version` and `at` | Invalid after a `malware` yank for the version. |
 | `delist` | `reason` and `at` | Removes the package from short-name resolution and search. Full `owner/name` still resolves, and install warns. |
 
 - Yank `kind` is `yank` or `malware`.
-- **`malware` yank.** A `--locked` install also fails.
+- **`malware` yank.** Any resolution that keeps the locked version fails, with or without `--locked`. `ks update <name>` replaces it once the owner publishes a clean version.
 - Any version referenced by `yank`, `unyank`, or `delist` must have an earlier `publish` line.
 - A `delist` needs at least one earlier `publish`.
 - A plain `yank` after a `malware` yank leaves the version in the `malware` state.
