@@ -940,13 +940,17 @@ html:not(.js) :is(.site-search, #mdbook-theme-toggle, #mdbook-sidebar-toggle, #m
         min-width: 0;
     }
 
-    .page-contents {
+    .page-contents-rail {
         position: sticky;
         top: calc(var(--menu-bar-height) + 24px);
         grid-column: 2;
         grid-row: 2;
         align-self: start;
         min-width: 0;
+        block-size: 0;
+    }
+
+    .page-contents {
         max-height: calc(100dvh - var(--menu-bar-height) - 40px);
         overflow-y: auto;
         border: 0;

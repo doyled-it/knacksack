@@ -2,11 +2,13 @@
 
 # Registry publish service
 
-The publish service turns an author's request to publish a tag into a signed append to the static index defined in [registry-index.md](registry-index.md). This page describes what the service checks, what it writes, its configuration, and the steps an operator must take before it can run. The service lives in `crates/registry-service` and the Cloudflare adapter lives in `crates/registry-worker`.
+The publish service verifies a tagged release and appends a signed record to the [static index](registry-index.md). The library lives in `crates/registry-service` and the Cloudflare adapter in `crates/registry-worker`.
 
 ## Design target
 
-The service is built as a Rust library behind four traits: `GitHub`, `Store`, `State` and `Signer` (with a `Clock`). A platform adapter implements the traits. The intended platform is Cloudflare Workers with R2 for the static files and one Durable Object that serialises writes. That choice needs the Workers Paid plan, about 5 US dollars a month, because verification hashes a tarball and the free plan allows 10 ms of CPU per request. The same library runs as a plain native binary on a small host, using the in-memory or a file-backed store, if the platform choice changes. The Worker serves public index reads, including `GET` and `HEAD /v1/keys.json`, directly from R2. The Durable Object handles index mutations and maintenance.
+- The Rust library exposes `GitHub`, `Store`, `State` and `Signer` traits and a `Clock`. A platform adapter implements them.
+- Cloudflare Workers serve index reads directly from R2, including `GET` and `HEAD /v1/keys.json`. One Durable Object serializes mutations and runs maintenance.
+- Tarball hashing exceeds the free plan's 10 ms CPU limit per request, so deployment targets Workers Paid (about USD 5 per month). The library also runs natively on a small host with an in-memory or file-backed store.
 
 ## Endpoints
 

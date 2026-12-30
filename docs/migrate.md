@@ -2,143 +2,87 @@
 
 # Migrate from claude plugin and codex plugin
 
-If you installed plugins with `claude plugin install` or `codex plugin add`, start with `ks adopt --dry-run` in the project. For user-scope plugins, including Codex native installs, run `ks adopt -g --dry-run`. Review the marketplace, dependency, and version shown for each plugin, then run the same command without `--dry-run` to adopt it. See [the adopt reference](doctor-adopt.md#ks-adopt) for the removal checks and reinstall journal.
+Preview native adoption in the current project:
 
-Use the manual steps below for plugins that need a different source or that the preview reports as blocked.
-
-## Equivalent commands
-
-Each entry shows what you ran and what to run with `ks`.
-
-### Install a plugin
-
-You ran, in Claude Code or Codex:
-
-```sh
-claude plugin install <plugin>@<marketplace>
-codex plugin add <plugin>@<marketplace>
+```console
+$ ks adopt --dry-run
 ```
 
-Run this instead:
+Preview user-scope adoption, including Codex native installs:
 
-```sh
-ks add <plugin> --marketplace <marketplace>
+```console
+$ ks adopt -g --dry-run
 ```
 
-Declare the marketplace in `[marketplaces]` in `ks.toml` first, unless it is the built-in `claude-plugins-official`. When the name is ambiguous, pass a source instead: `--git`, `--registry` or `--path`.
+- Check the marketplace, dependency and version in the preview.
+- Rerun without `--dry-run` to adopt.
+- **Blocker or different source.** [Move the plugin manually](#move-one-plugin-to-ks-manually).
+- `ks adopt` removes native copies after verification.
+- See [verification and the reinstall journal](doctor-adopt.md#ks-adopt).
 
-### Add a marketplace
+<a id="equivalent-commands"></a>
 
-You ran:
+## Replace native commands
 
-```sh
-claude plugin marketplace add <source>
-codex plugin marketplace add <source>
-```
+| Native command | With knacksack |
+| --- | --- |
+| <a id="install-a-plugin"></a>`claude plugin install <plugin>@<marketplace>` | `ks add <plugin> --marketplace <marketplace>` |
+| `codex plugin add <plugin>@<marketplace>` | `ks add <plugin> --marketplace <marketplace>` |
+| <a id="add-a-marketplace"></a>`claude plugin marketplace add <source>` | Declare the source in [`[marketplaces]`](manifest.md#marketplaces). |
+| `codex plugin marketplace add <source>` | Declare the source in [`[marketplaces]`](manifest.md#marketplaces). |
+| <a id="update-a-plugin"></a>`claude plugin update <plugin>` | `ks update <plugin>`. Use `ks outdated` to check availability. |
+| <a id="uninstall-a-plugin"></a>`claude plugin uninstall <plugin>` | `ks remove <plugin>` for a managed copy. |
+| `codex plugin remove <plugin>@<marketplace>` | `ks remove <plugin>` for a managed copy. |
+| <a id="see-what-is-installed"></a>`claude plugin list` | `ks list` for locked packages and agent status. |
+| `codex plugin list` | `ks list` for locked packages and agent status. |
 
-Add an entry to `[marketplaces]` in `ks.toml`. A string is a Git repository. A table with `url` is an HTTPS marketplace manifest. See [ks.toml](manifest.md#marketplaces).
-
-```toml
-[marketplaces]
-work = "https://example.org/skills.git"
-```
-
-For a checkout on disk, see [Try your changes before you publish](try-local-changes.md).
-
-### Update a plugin
-
-You ran:
-
-```sh
-claude plugin update <plugin>
-```
-
-Run this instead:
-
-```sh
-ks update <plugin>
-```
-
-`ks outdated` shows what is available first.
-
-### Uninstall a plugin
-
-You ran:
-
-```sh
-claude plugin uninstall <plugin>
-codex plugin remove <plugin>@<marketplace>
-```
-
-Run this instead:
-
-```sh
-ks remove <plugin>
-```
-
-This removes only what `ks` installed.
-
-### See what is installed
-
-You ran:
-
-```sh
-claude plugin list
-codex plugin list
-```
-
-Run this instead:
-
-```sh
-ks list
-```
-
-`ks list` shows the packages in the lock and their status in each agent. It does not show plugins you installed another way.
-
-`ks add` installs for every agent that is present. Use `--agent claude` or `--agent codex` to install for one.
+- Use native lists for installs outside knacksack.
+- Declare the marketplace first, unless it is the built-in `claude-plugins-official`.
+- Disambiguate with [`--git`, `--registry` or `--path`](commands.md#ks-add).
+- `ks add` targets all present agents.
+- **One agent only.** Pass `--agent claude` or `--agent codex`.
 
 ## Move one plugin to ks manually
 
-Run `ks adopt --dry-run` first, or `ks adopt -g --dry-run` for a user-scope plugin. If the plugin needs manual migration, find its native key.
+1. Find the exact key for the native copy:
 
-```sh
-claude plugin list
-codex plugin list
-```
-
-Then, for each plugin you want to move:
-
-1. Install it with `ks`, from the same source. For a plugin from a Git repository:
-
-   ```sh
-   ks add example-tools --git https://example.org/team/tools.git --subdir plugins/example-tools
+   ```console
+   $ claude plugin list
+   $ codex plugin list
    ```
 
-   If the plugin has executable parts that need confirmation, `ks` shows them in one prompt. See [confirm executable parts](manage-packages.md#confirm-executable-parts).
+2. Install from the same source:
 
-2. Check that `ks` installed it.
-
-   ```sh
-   ks list
+   ```console
+   $ ks add example-tools --git https://example.org/team/tools.git --subdir plugins/example-tools
+   $ ks list
    ```
 
-   The plugin should show `installed` for each agent you use.
+   - [Review executable parts](manage-packages.md#confirm-executable-parts).
+   - Check for `installed` in the package list.
+   - Restart the agent as prompted and verify the plugin loads.
 
-3. Restart the agent, as the warnings `ks` printed say, and check the plugin loads.
+3. Remove the native copy promptly to avoid duplicates:
 
-4. Remove the agent's own copy. Until this step both copies are installed, so do it soon after you have checked the `ks` copy.
-
-   ```sh
-   claude plugin uninstall example-tools --keep-data
-   codex plugin remove example-tools@<marketplace>
+   ```console
+   $ claude plugin uninstall example-tools@<marketplace> --keep-data
+   $ codex plugin remove example-tools@<marketplace>
    ```
 
-   Use the plugin name exactly as `claude plugin list` or `codex plugin list` shows it. `codex plugin remove` also accepts the marketplace as `--marketplace <marketplace>`. `claude plugin uninstall` removes the user-scope install by default. If you installed the plugin for a project or locally, add `--scope project` or `--scope local`.
+   | Native option | Effect |
+   | --- | --- |
+   | Claude Code `--scope user` | Remove a user install. This is the default. |
+   | Claude Code `--scope project` | Remove a project install. |
+   | Claude Code `--scope local` | Remove a local install. |
+   | Codex `--marketplace <marketplace>` | Pass the marketplace separately from the name. |
 
-5. Commit `ks.toml` and `ks.lock` so the rest of your team gets the same installation with `ks sync`.
+4. Commit `ks.toml` and `ks.lock` so teammates can run `ks sync`.
 
-## Things that differ
+<a id="things-that-differ"></a>
 
-- A plugin that has hooks in two files is skipped for Codex, and `ks` says so in its message.
-- Codex does not start MCP servers from project plugins. When a project install includes one, `ks` warns once and prints the `ks add -g` command that gives the server to Codex.
-- Versions come from Git tags (`1.2.3` or `v1.2.3`, or `<name>--v1.2.3` for a plugin in a subfolder). A package without tags is `untagged` and follows a commit. See [dependency resolution](resolution.md#versions-and-pins).
+## Check migration limits
+
+- **Codex plugin has hooks in multiple files.** `ks` skips and reports it.
+- **Project MCP server for Codex.** Codex skips it, so `ks` warns once and prints the `ks add -g` command.
+- **No Git tag.** The package is `untagged` and follows a commit.
+- See [Git version selection](resolution.md#versions-and-pins).

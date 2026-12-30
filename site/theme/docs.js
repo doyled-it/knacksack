@@ -201,7 +201,10 @@ function addPageContents(main) {
     for (const node of [...main.childNodes]) {
         if (node !== title) body.append(node);
     }
-    main.append(toc, body);
+    const rail = document.createElement('div');
+    rail.className = 'page-contents-rail';
+    rail.append(toc);
+    main.append(rail, body);
     main.classList.add('has-page-contents');
 
     const wide = window.matchMedia('(min-width: 1040px)');
