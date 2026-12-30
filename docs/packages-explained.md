@@ -2,6 +2,8 @@
 
 # Skills, plugins, and marketplaces
 
+Skills give agents instructions, plugins bundle components, and marketplaces list plugins.
+
 ![A marketplace lists three plugins. Workflow chains its skills and depends on Review.](diagrams/package-types.svg)
 
 1. The **marketplace** lists Workflow, Review, and Notes. Each listing can point to a folder in the marketplace or a separate repository.
