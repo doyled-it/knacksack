@@ -413,16 +413,24 @@ function addPageCopy() {
     });
 
     let markdownText;
-    const text = fetch(markdown.href).then(response => {
-        if (!response.ok) throw new Error('Unable to load Markdown');
-        return response.text();
-    }).then(value => {
-        markdownText = value;
-        return value;
-    });
-    text.catch(() => {});
+    let text;
+    // Fetch again after a failure so one network error does not disable copying.
+    const load = () => {
+        text = fetch(markdown.href).then(response => {
+            if (!response.ok) throw new Error('Unable to load Markdown');
+            return response.text();
+        }).then(value => {
+            markdownText = value;
+            return value;
+        });
+        text.catch(() => {
+            text = undefined;
+        });
+    };
+    load();
     let preferText = false;
     const copyPage = copyWithStatus(actions.querySelector('.page-copy-status'), () => {
+        if (!text) load();
         const clipboard = navigator.clipboard;
         if (!preferText && clipboard.write && typeof ClipboardItem !== 'undefined') {
             // Keep the clipboard call in the click gesture while the Markdown loads.
@@ -431,9 +439,10 @@ function addPageCopy() {
             blob.catch(() => {});
             try {
                 return clipboard.write([new ClipboardItem({ 'text/plain': blob })]).catch(error => {
-                    // A rejected asynchronous write needs a fresh click for writeText.
+                    // Later clicks use writeText. Some browsers also accept it now.
                     preferText = true;
-                    throw error;
+                    if (markdownText === undefined) throw error;
+                    return clipboard.writeText(markdownText);
                 });
             } catch {
                 preferText = true;
