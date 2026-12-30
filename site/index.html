@@ -1,19 +1,159 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="landing">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Install agent skills and plugins for Claude Code and Codex with knacksack. Review what runs, sandbox declared commands, and pin installs in a lock file.">
+    <meta property="og:title" content="knacksack | Agent skills and plugins">
+    <meta property="og:description" content="A package manager for Claude Code and Codex with a lock file, a trust review, and a sandbox.">
+    <meta property="og:url" content="https://knacksack.doyled-it.com/">
+    <meta property="og:image" content="/assets/social.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="The Buckled Pack logo and knacksack wordmark on a pale canvas background">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="theme-color" content="#f3f4ee" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#161710" media="(prefers-color-scheme: dark)">
+    <link rel="canonical" href="https://knacksack.doyled-it.com/">
     <link rel="icon" href="/assets/favicon-16.png" type="image/png" sizes="16x16">
     <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" sizes="any">
     <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" sizes="180x180">
-    <title>knacksack</title>
+    <link rel="preload" href="/assets/fonts/atkinson-next.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/assets/fonts/atkinson-mono.woff2" as="font" type="font/woff2" crossorigin>
+    <script>
+        try {
+            const theme = localStorage.getItem("mdbook-theme")?.replace(/^"|"$/g, "");
+            if (theme === "light" || theme === "coal") document.documentElement.classList.add("js", theme);
+        } catch {}
+    </script>
+    <link rel="stylesheet" href="/assets/palette.css">
+    <link rel="stylesheet" href="/assets/chrome.css">
+    <link rel="stylesheet" href="/assets/landing.css">
+    <script src="/assets/landing.js" defer></script>
+    <title>knacksack | Agent skills and plugins</title>
 </head>
 <body>
     <a class="skip-link" href="#main">Skip to content</a>
-    <main id="main">
-        <h1>knacksack</h1>
-        <p>The landing page is coming. <a href="/docs/">Read the documentation</a>.</p>
+    <header class="site-header">
+        <nav class="site-links page-width" aria-label="Site">
+            <a class="site-brand" href="/" aria-label="knacksack" aria-current="page"><img src="/assets/logo.svg" width="24" height="24" alt=""><span class="site-brand-name">knacksack</span></a>
+            <a href="/docs/">Docs</a>
+            <a href="https://github.com/doyled-it/knacksack">GitHub</a>
+        </nav>
+    </header>
+    <main id="main" tabindex="-1">
+        <section class="hero page-width" aria-labelledby="hero-title">
+            <div class="hero-copy">
+                <h1 id="hero-title">Install agent skills you can review</h1>
+                <p class="intro">knacksack is a package manager for Claude Code and Codex skills and plugins, with a lock file, a trust review, and a sandbox.</p>
+                <p>Use it to manage your own agent setup or share the same packages with your team.</p>
+                <div class="actions">
+                    <a class="cta" href="/docs/install.html">Read the install guide</a>
+                    <a class="secondary" href="https://github.com/doyled-it/knacksack">GitHub</a>
+                </div>
+                <div class="install">
+                    <div class="install-header">
+                        <h2>Build from source</h2>
+                        <button type="button" id="copy-install" hidden>Copy</button>
+                    </div>
+                    <pre><code id="install-command">git clone https://github.com/doyled-it/knacksack.git
+cd knacksack
+cargo install --path crates/knacksack --locked</code></pre>
+                    <p>Version 0.1.0 hasn’t been released yet. Building from source requires Rust 1.89 or newer and Git 2.30 or newer.</p>
+                    <span id="copy-status" class="visually-hidden" role="status"></span>
+                </div>
+            </div>
+
+            <figure class="demo" aria-labelledby="demo-caption">
+                <div class="terminal">
+                    <div class="terminal-bar">
+                        <span id="demo-caption">Installing Superpowers</span>
+                        <button type="button" id="playback" hidden>Play</button>
+                    </div>
+                    <div class="terminal-meta">
+                        <small>Recorded <time datetime="2026-12-29">Dec 29, 2026</time></small>
+                        <details id="transcript-details" hidden>
+                            <summary>Full transcript</summary>
+                        </details>
+                    </div>
+                    <pre id="terminal-transcript"><code><span class="command"><span aria-hidden="true">$ </span><span data-command>ks add -g superpowers --git https://github.com/obra/superpowers</span></span>
+<span data-output><span class="bold">Source</span>
+<span class="bold">superpowers</span> 7.1.0   <span class="bold warning">new source</span>
+  from <span class="info">git+https://github.com/obra/superpowers</span>. You have not
+    installed anything from it before.
+  for Claude Code and Codex</span>
+
+<span data-output><span class="bold">What it can do</span>
+<span class="bold">Runs code on your computer, as you, every time, without asking.</span>
+It can read your files, your conversation and your environment,
+and use your network. What each script can do to the agent:
+  <span class="info">"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd" session-start</span>
+    <span class="bold">1 hook</span>
+    <span class="bold">On Claude Code:</span>
+      <span class="bold warning">runs at session start, can add hidden text Claude reads,</span>
+        <span class="bold warning">and make later shell commands start with code it chooses</span>
+    <span class="bold">On Codex:</span>
+      runs when a session starts, and can add hidden text Codex
+        reads
+  <span class="muted">For all capabilities, events and arguments, run again with -v.</span></span>
+
+<span data-output><span class="bold">What the code does</span>
+<span class="bold error">Not declared</span>. The publisher does not say, and ks does not limit
+it.
+ks cannot verify this code.
+  starts: `hooks/run-hook.cmd` hooks/hooks.json:9
+  ks could not follow 1 place: 1 file it did not read</span>
+
+<span data-output><span class="bold warning">?</span> <span class="bold">Let superpowers run this code?</span>
+  <span class="bold success">y</span>  yes, install everything
+  <span class="bold error">n</span>  no, install nothing <span class="bold">(default, same as Enter)</span></span>
+<span data-output><span class="bold">Let superpowers run this code?</span> <span class="info">yes</span></span>
+<span data-output><span class="muted">Resolved </span><span class="muted bold">1 package</span><span class="muted"> in </span><span class="muted">3.07s</span>
+<span class="bold success">Installed</span> 1 package in <span class="muted">7.14s</span>
+ <span class="success">+</span> <span class="bold">superpowers</span> <span class="muted">7.1.0 (Claude Code, Codex)</span></span>
+
+<span data-output><span class="bold warning">Next</span>  restart Claude Code and Codex to load the changes</span>
+
+<span data-output><span class="bold error">Problem</span>  the agent has yet to trust this project
+         cause: ~/project
+         <span class="bold info">help</span>: open the project in the agent to review its trust
+               prompt</span></code></pre>
+                </div>
+            </figure>
+        </section>
+
+        <section class="steps page-width" aria-labelledby="steps-title">
+            <h2 id="steps-title">How it works</h2>
+            <ol>
+                <li>
+                    <h3>Add a package</h3>
+                    <p>Point <code>ks add</code> at a Git repository or a configured marketplace. Use <code>-g</code> for your own setup, or add it to a project so your team can use it.</p>
+                </li>
+                <li>
+                    <h3>Review what can run</h3>
+                    <p>Read what hooks and servers are set to do before you approve the install. On supported systems, knacksack can sandbox commands when the publisher declares their permissions.</p>
+                </li>
+                <li>
+                    <h3>Keep the lock file</h3>
+                    <p>Commit <code>ks.toml</code> and <code>ks.lock</code> with your project. Teammates run <code>ks sync</code> to install the locked packages.</p>
+                </li>
+            </ol>
+        </section>
+
+        <section class="limits" aria-labelledby="limits-title">
+            <div class="page-width limits-inner">
+                <h2 id="limits-title">Before you install</h2>
+                <div>
+                    <ul>
+                        <li>Bring Claude Code or Codex. knacksack manages their plugins and skills.</li>
+                        <li>Sandboxing is available on macOS and supported Linux kernels. On Windows and for undeclared commands, review and approval apply, but commands run outside the knacksack sandbox. See the <a href="/docs/sandbox.html">sandbox guide</a> for the platform limits.</li>
+                        <li>Use Git sources or marketplaces you configure. The public registry isn’t live yet.</li>
+                    </ul>
+                    <a class="cta" href="/docs/install.html">Read the install guide</a>
+                </div>
+            </div>
+        </section>
     </main>
 </body>
 </html>

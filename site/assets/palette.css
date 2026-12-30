@@ -8,6 +8,23 @@
     --terminal-warning: #e7ba54;
     --terminal-muted: #a7aa97;
     --terminal-primary: #b7c874; /* oklch(0.80 0.11 118) */
+
+    --coal-paper: #161710; /* oklch(0.20 0.012 110) */
+    --coal-ink: #e5e5dc; /* oklch(0.92 0.012 105) */
+    --coal-action: var(--terminal-primary);
+    --coal-button-fg: #1a1c0b; /* oklch(0.22 0.03 115) */
+    --coal-accent: #e09865; /* oklch(0.74 0.11 55) */
+    --coal-success: var(--terminal-success);
+    --coal-warning: var(--terminal-warning); /* oklch(0.81 0.13 85) */
+    --coal-terminal: #0d0e08; /* oklch(0.16 0.012 110) */
+    --coal-muted: #aeb09d;
+    --coal-border: #777b65;
+    --coal-divider: #3e412f;
+    --coal-header-bg: var(--coal-nav-surface);
+    --coal-header-fg: var(--coal-ink);
+    --coal-selection-bg: #363d23;
+    --coal-selection-fg: var(--action);
+    --coal-nav-surface: #22251a;
 }
 
 .light, html:not(.js) {
@@ -30,20 +47,41 @@
 }
 
 .coal {
-    --paper: #161710; /* oklch(0.20 0.012 110) */
-    --ink: #e5e5dc; /* oklch(0.92 0.012 105) */
-    --action: var(--terminal-primary);
-    --button-fg: #1a1c0b; /* oklch(0.22 0.03 115) */
-    --accent: #e09865; /* oklch(0.74 0.11 55) */
-    --success: var(--terminal-success);
-    --warning: var(--terminal-warning); /* oklch(0.81 0.13 85) */
-    --terminal: #0d0e08; /* oklch(0.16 0.012 110) */
-    --muted: #aeb09d;
-    --border: #777b65;
-    --divider: #3e412f;
-    --header-bg: var(--nav-surface);
-    --header-fg: var(--ink);
-    --selection-bg: #363d23;
-    --selection-fg: var(--action);
-    --nav-surface: #22251a;
+    --paper: var(--coal-paper);
+    --ink: var(--coal-ink);
+    --action: var(--coal-action);
+    --button-fg: var(--coal-button-fg);
+    --accent: var(--coal-accent);
+    --success: var(--coal-success);
+    --warning: var(--coal-warning);
+    --terminal: var(--coal-terminal);
+    --muted: var(--coal-muted);
+    --border: var(--coal-border);
+    --divider: var(--coal-divider);
+    --header-bg: var(--coal-header-bg);
+    --header-fg: var(--coal-header-fg);
+    --selection-bg: var(--coal-selection-bg);
+    --selection-fg: var(--coal-selection-fg);
+    --nav-surface: var(--coal-nav-surface);
+}
+
+@media (prefers-color-scheme: dark) {
+    html.landing:not(.light, .coal) {
+        --paper: var(--coal-paper);
+        --ink: var(--coal-ink);
+        --action: var(--coal-action);
+        --button-fg: var(--coal-button-fg);
+        --accent: var(--coal-accent);
+        --success: var(--coal-success);
+        --warning: var(--coal-warning);
+        --terminal: var(--coal-terminal);
+        --muted: var(--coal-muted);
+        --border: var(--coal-border);
+        --divider: var(--coal-divider);
+        --header-bg: var(--coal-header-bg);
+        --header-fg: var(--coal-header-fg);
+        --selection-bg: var(--coal-selection-bg);
+        --selection-fg: var(--coal-selection-fg);
+        --nav-surface: var(--coal-nav-surface);
+    }
 }
