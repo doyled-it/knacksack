@@ -7,8 +7,8 @@ Test your plugin in both agents. Start in the project that uses it, with the mar
 1. Register the checkout in the project's [manifest](manifest.md#marketplaces):
 
    ```toml
-   [marketplaces.work]
-   path = "../skills"
+   [marketplaces]
+   work = { path = "../skills" }
    ```
 
 2. Install from the checkout:
@@ -31,7 +31,7 @@ Test your plugin in both agents. Start in the project that uses it, with the mar
    - Sync picks up edits without watching the checkout.
    - **Hooks or MCP servers changed.** Review them again.
 
-4. Check the checkout before pushing:
+4. Run the check in the checkout folder before pushing:
 
    ```console
    $ ks check
@@ -39,7 +39,7 @@ Test your plugin in both agents. Start in the project that uses it, with the mar
 
    - **Stale catalogs.** [Rebuild them](authoring.md#build-the-marketplace-catalogs), then check again.
 
-5. Replace the folder entry with the [Git repository URL](manifest.md#marketplaces):
+5. After you push, switch back to Git. Replace the folder entry with the [Git repository URL](manifest.md#marketplaces):
 
    ```toml
    [marketplaces]

@@ -501,12 +501,7 @@ $ ks check [options]
 : Also compare `ks.lock` with the lock at a Git ref. Run from the folder holding `ks.lock`.
 
 - The status line counts warnings only.
-- Warns about executable parts with undeclared powers. Fails if a powers table names missing or ignored parts.
-- A marketplace check warns when a local catalog entry disagrees with its `plugin.json` dependencies, or a catalog uses the folder-only `git` source kind. Use `url` in a published catalog.
-- A project check warns about machine-specific absolute marketplace paths. An authoring check warns about dependencies that block release, including local marketplace aliases and paths outside the package.
-- For Codex, notes agent definitions when the plugin also has other components. Warns when only agent definitions and packaging files are present, since Codex skips that plugin.
-- With `--remote`, warns about unadvertised commit pins and tags that point somewhere other than the pinned commit.
-- With `--against`, warns once per added or changed approval. Names the part and identifies changes to code or definition, declared powers, or both.
+- A project check warns about machine-specific absolute marketplace paths.
 
 > [!IMPORTANT]
 > `ks check`, `ks lock` and `ks sync` reject a symlink at a bare skill or plugin's root `SKILL.md`. Installation copies the whole tree, so this includes a root file outside the declared components. Replace the symlink with a regular file.
@@ -534,12 +529,15 @@ $ ks check [options]
 - Credentialed Git URLs fail the check.
 - Tag-only and default-branch pins produce warnings.
 - The default check works offline.
+- With `--remote`, check warns about unadvertised commit pins and tags that point somewhere other than the pinned commit.
 - An unadvertised pin may still exist.
 - Remote checks leave contents and plugin names unverified.
 - Remote probes disable Git prompts and ignore `core.sshCommand`.
 - Use [SSH environment overrides](environment.md#variables) for remote probes.
-- The catalog comparison ignores duplicate dependencies and list order.
+- Check warns when a local catalog entry and its `plugin.json` list different dependencies.
+- The comparison ignores duplicate dependencies and list order.
 - The build preserves both dependency lists as written.
+- Check warns about the folder-only `git` catalog source kind. Use `url` in a published catalog.
 - Check and release inspect generated catalogs and manifests for local paths.
 - Check warns about local marketplace dependencies and paths outside a package.
 - Release refuses local marketplace dependencies and paths outside a package.
@@ -547,10 +545,11 @@ $ ks check [options]
 **Part checks**
 
 - Missing declarations for runnable parts warn.
-- A table naming a missing or universally ignored part fails validation.
+- A powers table naming a missing or universally ignored part fails validation.
 - The registry rejects those tables with `unknown_executable`.
 - Codex ignores a plugin’s `agents/` directory.
-- For agent-only packages, the Codex warning suggests `agents = ["claude"]` in `[package]`.
+- For Codex, check notes agent definitions in plugins with other components.
+- Check warns when Codex skips an agent-only plugin and suggests `agents = ["claude"]` in `[package]`.
 - With `without`, check inspects local paths and cached trees for the working lock.
 - Check warns about unmatched selectors.
 - Check warns when remaining skills, commands or agents refer to removed parts.
@@ -572,6 +571,8 @@ Accepted Git refs:
 
 - Lock comparison runs normal checks.
 - It covers all executable kinds.
+- Check warns once per added or changed approval.
+- The warning names the part and identifies changes to code or definition, declared powers, or both.
 
 **Check results**
 

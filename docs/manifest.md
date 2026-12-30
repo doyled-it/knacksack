@@ -97,9 +97,6 @@ Marketplace entries describe local and remote plugins.
 | Remote `subdir` | Use forward slashes without parent components such as `..`. Omit at the repository root. |
 | Remote `description` | Optional. Included in the Claude Code catalog. |
 
-- Both catalogs store the repository in `url`.
-- **Repository root.** The generated source kind is `url`.
-- **Subdirectory.** The generated source kind is `git-subdir` with a `path`.
 - Both agents reject `git-subdir` with a path of `.`.
 - Remote plugins supply their own metadata.
 
@@ -111,6 +108,20 @@ Marketplace entries describe local and remote plugins.
 ### Generated marketplace files
 
 The build reads `[marketplace]` and writes two-space JSON with a final newline.
+
+Both catalogs contain this `source` field for the [pinned subdirectory example](authoring.md#list-a-plugin-from-another-git-repository):
+
+```json
+"source": {
+  "path": "plugins/example-tools",
+  "ref": "v1.2.3",
+  "sha": "0123456789abcdef0123456789abcdef01234567",
+  "source": "git-subdir",
+  "url": "https://example.org/team/tools.git"
+}
+```
+
+- A repository-root entry has only `"source": "url"` and `url` in its source object, plus any pins.
 
 | Entry change | Catalog result |
 | --- | --- |
@@ -139,8 +150,10 @@ The build reads `[marketplace]` and writes two-space JSON with a final newline.
 | `name` | Written from the entry. |
 | `source` | Written from the entry. |
 | `category` | Uses the Claude Code category, then the existing Codex category, then `Productivity`. |
-| `policy.installation` | Defaults to `AVAILABLE` in the compatibility fixture. |
-| `policy.authentication` | Defaults to `ON_INSTALL` in the compatibility fixture. |
+| `policy.installation` | Always written as `AVAILABLE`. |
+| `policy.authentication` | Always written as `ON_INSTALL`. |
+
+- The build overwrites handwritten `policy` values.
 
 - The build derives `.codex-mcp.json` from `.mcp.json`.
 - It replaces `${CLAUDE_PLUGIN_ROOT}/` paths with plugin-relative paths.

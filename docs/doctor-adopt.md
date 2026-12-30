@@ -40,11 +40,11 @@ Codex 0.170.0 substitutes the installed plugin folder for both braced root varia
 - Reverse fallback `${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}` works.
 - In double quotes, the shell reads unbraced root variables from the hook environment.
 - `ks` requires the expansion to match exactly.
+- `ks` refuses every other braced expression.
 - `ks` refuses custom defaults and nested defaults.
 - `ks` refuses `${CLAUDE_PLUGIN_DATA}`, which names a separate data directory.
 - Use `ks doctor -v` or `ks doctor --json` to see refused IDs and expressions.
-- In the fixture, Codex displayed `commands/` entries as skills.
-- In the fixture, Codex ran hooks after trust.
+- In the fixture, Codex displayed `commands/` entries as skills and ran hooks after trust. See the [compatibility proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/agent-assumptions.md#4-codex-plugin-parts-partial).
 
 ### Repair
 

@@ -22,7 +22,7 @@ $ ks new --marketplace example-marketplace
 
 - **New plugin.** Start with `skills/<name>/SKILL.md`.
 - Match the frontmatter name to the folder.
-- Keep the name and description on separate lines, one line each.
+- Put the name and description on one line each.
 
 ## Add a plugin to a marketplace
 
@@ -68,7 +68,9 @@ description = "Tools maintained in a separate repository"
 > [!WARNING]
 > The build copies the URL to both catalogs. Check and build reject HTTPS user info and SSH passwords.
 >
-> Tokens elsewhere can escape detection. Use a Git credential helper or `ssh://git@host/...`. Keep credentials out of manifests and catalogs.
+> Tokens elsewhere can escape detection. Keep credentials out of manifests and catalogs.
+
+- Use a Git credential helper or `ssh://git@host/...`.
 
 ## Build the marketplace catalogs
 
@@ -87,7 +89,7 @@ $ ks marketplace build
 
 - Order the catalog entries in `ks.toml`.
 - Edit the local plugin's `[package]` table to set its metadata.
-- **Renaming a plugin.** Rename its entries in both catalogs first to preserve handwritten fields.
+- To preserve handwritten fields, rename the plugin in both catalogs first. Then rename it in `[package]` and rebuild.
 - **Stale files in CI.** Use [`ks marketplace build --check`](commands.md#ks-marketplace-build) to compare without writing.
 - See the [generated catalog rules](manifest.md#generated-marketplace-files).
 
@@ -131,15 +133,20 @@ Key each table by the part's ID. See [table names and value limits](manifest.md#
 | Hook ID, including the Markdown path for a frontmatter hook | `ks info --local <package> -v` |
 | Module ID | Resolve the entry from its hooks file, then use the path relative to the plugin root. |
 
-Declare the module at `./live/register.js` from `hooks/hooks.json` under this table:
+Declare the module at `./live/register.js` from `hooks/hooks.json` and list the access it needs:
 
 ```toml
 [module."hooks/live/register.js"]
+fs.read = ["/etc/hosts"]
+fs.write = ["/tmp/example-tools"]
+net = ["api.example.org"]
+env = ["EXAMPLE_MODE"]
+exec = ["curl"]
 ```
 
 - An empty list adds no grants beyond the base.
 - See [platform enforcement](sandbox.md#what-each-platform-enforces).
-- **Target only Claude Code.** Set `agents = ["claude"]` in `[package]`.
+- For an agent-only plugin, set `agents = ["claude"]` in `[package]`. Codex ignores `agents/`.
 
 > [!WARNING]
 > Declare each `CLAUDE_PLUGIN_OPTION_<KEY>` the part reads. These values can hold secrets.
