@@ -127,7 +127,7 @@ Sync review, `ks why`, and `ks info --local` show the same action descriptions.
 
 **YAML trigger and limits**
 
-- The loader parses a Markdown frontmatter block as YAML when it contains a backslash or the substring `hooks` in any ASCII case.
+- The loader parses a Markdown frontmatter block as YAML if it contains a backslash or `hooks`, ignoring ASCII case.
 - It accepts one document up to 1 MiB and 16 levels of nesting.
 - Mapping keys must be scalars.
 - The loader rejects YAML syntax errors, duplicate keys, anchors, aliases, tags, merge keys, and floats under `hooks`.
@@ -200,7 +200,7 @@ Shared code includes every entry except the regular files in this table.
 | Executable-bit file or symlink | Always its entry kind and original bytes. |
 | Relative symlink that resolves inside the package | Also the target's full contents, even if otherwise excluded. For a directory target, include every entry below it. |
 | Outside or unresolved symlink target | Only the link's own bytes. |
-| Otherwise excluded file named by a part definition or loader remainder | Full bytes when its relative path or base name appears as a case-insensitive substring in a string value of a part definition or loader remainder. Inert manifest fields such as `description` are outside this check. |
+| Otherwise excluded file named by a part definition or loader remainder | Full bytes when a string value there contains its relative path or base name, ignoring case. Inert manifest fields such as `description` are outside this check. |
 | File outside the package tree | No bytes. |
 
 **Markdown frontmatter bytes**
