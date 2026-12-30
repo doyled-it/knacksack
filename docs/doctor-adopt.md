@@ -71,6 +71,7 @@ Codex 0.170.0 substitutes the installed plugin folder for both braced root varia
 
 ### Repair
 
+- Doctor is read-only unless you pass `--fix`. The rules below apply to `--fix`.
 - Print repair actions unless quiet.
 - Rebuild from cached or fetched trees.
 - Report results by agent, then recheck.
@@ -206,10 +207,11 @@ $ ks adopt [<plugin>...] [options]
 - Press `c` to exclude packages.
 - [Full-screen reviews](environment.md#variables) show counts above Decision.
 - After acceptance, scrollback names selections and exclusions.
-- The scrollback points to `ks adopt --dry-run -v` for details behind the counts.
+- The scrollback points to `ks adopt --dry-run -v` for names and details behind the counts.
 - Verbose previews show installed sources and manifest edits.
 - They show known installed and selected versions and revisions.
-- Review disabled copies separately, with No as the default.
+- Every individual review defaults to No.
+- Review disabled copies separately.
 - Always review native Codex hooks separately because inventory lacks trust status.
 - These cases can also trigger individual review:
   - Changed parts.
@@ -258,8 +260,8 @@ $ ks adopt [<plugin>...] [options]
 
 - Record each reinstall command before removal in [state](environment.md#folders) at `adopt-journal.jsonl`.
 - Print the journal path when written.
-- **Claude Code.** Use `--keep-data` for persistent data.
-- **Codex.** Remove the cache. Codex has no equivalent flag.
+- **Claude Code.** `ks` passes `--keep-data` to keep persistent data.
+- **Codex.** Codex removes its cache and has no equivalent flag.
 - Keep marketplace registrations.
 - Restart the named agent to stop removed plugins.
 - **Removal fails.** Keep both copies, journal `"event":"removal_failed"`, and print recovery help.
