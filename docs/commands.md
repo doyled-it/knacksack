@@ -413,21 +413,15 @@ $ ks doctor [options]
 ```
 
 `--fix`
-: Repair managed installations and offer stale project cleanup. The default reports findings only.
+: [Repair managed installations and offer cleanup](doctor-adopt.md#repair). Read-only by default.
 
 `--offline`
-: Skip registry checks and repair from cached trees only. The default permits registry checks and fetching.
+: [Check offline](doctor-adopt.md#ks-doctor). Online checks are enabled by default.
 
 `--yes`
-: Confirm stale project cleanup with `--fix`, including without a terminal. The default requires consent before cleanup.
+: [Confirm stale-project cleanup](doctor-adopt.md#ks-doctor). Cleanup requires confirmation by default.
 
-- Checks for duplicate or stale agent state and for yanks or malware takedowns of locked registry packages.
-- Starts agent processes for inventory and verification.
-- Groups unsupported Codex hook events and substitutions into notes by package.
-- These notes leave a healthy installation at exit 0.
-- Use `-v` or `--json` for hook IDs and expressions.
-
-- See [doctor and adopt](doctor-adopt.md) for scope, repairs and JSON output.
+- See [doctor findings and exit codes](doctor-adopt.md#doctor-results).
 
 ## ks adopt
 
@@ -438,41 +432,24 @@ $ ks adopt [<plugin>...] [options]
 ```
 
 `<plugin>`
-: Native plugin names or `name@marketplace` keys. Omit to scan the scope.
+: See [how adoption selects plugins](doctor-adopt.md#selection-and-resolution). Omit names to scan the scope.
 
 `--dry-run`
-: Preview candidates, manifest entries and blockers. The default can apply changes after confirmation.
+: [Preview adoption](doctor-adopt.md#preview-and-approval). The default applies after confirmation.
 
 `--yes`
-: Confirm adoption and the displayed version changes. The default requires confirmation.
+: [Confirm adoption](doctor-adopt.md#ks-adopt). The default asks for confirmation.
 
 `--trust`
-: Confirm executable parts that need approval. The default requires review.
+: [Approve executable parts](doctor-adopt.md#preview-and-approval). The default reviews them.
 
 `--agent claude|codex`
-: Select one agent. By default, inventory eligible agents in the scope.
+: Limit [native inventory](doctor-adopt.md#selection-and-resolution) to one agent. The default scans all eligible agents in scope.
 
 `--remove-project-scope`
-: Allow removal from shared Claude Code project settings. The default keeps shared project entries.
+: [Permit shared Claude Code removal](doctor-adopt.md#verification-and-removal). The default asks first.
 
-- Add `-v` to a dry run for installed sources, manifest edits and version or revision changes.
-- At a terminal, names packages that match enabled native copies.
-- Press `c` to leave packages out.
-- Reviews these cases individually:
-  - Disabled native copies.
-  - Codex native copies with hooks.
-  - Changed or uncertain code.
-- These reviews default to No.
-- After confirmation, syncs and verifies the managed copy before trying to remove the native one.
-- New declarations allow updates and `ks.lock` records the selected revision.
-- Keeps copies an agent cannot load and excludes them from the confirmation count.
-- **With no eligible copies.** Writes no declaration or lock entry for that package.
-- **New declaration for a Claude Code copy after Codex is skipped.** Sets `agents = ["claude"]`.
-- An unnamed scan notes a skipped copy.
-- A named request for it exits 1.
-- Use `-g` for user-scope plugins, including all Codex native installs.
-
-- See [previewing adoption](migrate.md) and [adopt verification, recovery and exit codes](doctor-adopt.md#ks-adopt).
+- See [previewing adoption](migrate.md) and [adopt results](doctor-adopt.md#adopt-results).
 
 ## ks search
 
